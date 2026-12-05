@@ -1,5 +1,11 @@
 package com.archnote.feature.canvas
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
@@ -76,6 +82,7 @@ import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.InkLayer
 import com.archnote.core.sketch.Point2D
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -111,6 +118,85 @@ fun EditorScreen(
             }
         }
     }
+    val getVisiblePageWidthWorld = remember(cameraState, viewportSizeHolder) {
+        {
+            val sz = viewportSizeHolder.size
+            if (sz.width > 0) {
+                (sz.width.toFloat() / cameraState.worldToScreenScale.coerceAtLeast(1e-4f)).coerceAtMost(2100f)
+            } else {
+                1400f
+            }
+        }
+    }
+
+    var pendingCameraTarget by remember { mutableStateOf<com.archnote.core.domain.CameraCaptureTarget?>(null) }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importImageFromUri(
+                uriString = uri.toString(),
+                viewportCenterWorld = getViewportCenterWorld(),
+                visiblePageWidthWorld = getVisiblePageWidthWorld(),
+            )
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val target = pendingCameraTarget
+        pendingCameraTarget = null
+        if (target != null) {
+            viewModel.onCameraCaptureResult(
+                success = success,
+                contentUri = target.contentUri,
+                tempFilePath = target.tempFilePath,
+                viewportCenterWorld = getViewportCenterWorld(),
+                visiblePageWidthWorld = getVisiblePageWidthWorld(),
+            )
+        }
+    }
+
+    val launchCamera: () -> Unit = {
+        chromeScope.launch {
+            val target = viewModel.createCameraCaptureTarget()
+            pendingCameraTarget = target
+            cameraLauncher.launch(Uri.parse(target.contentUri))
+        }
+    }
+
+    val pasteFromClipboard: () -> Unit = {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = clipboard?.primaryClip
+        var imageUri: Uri? = null
+        if (clip != null && clip.itemCount > 0) {
+            val desc = clip.description
+            val hasImageMime = (0 until desc.mimeTypeCount).any { desc.getMimeType(it).startsWith("image/") }
+            val candidateUri = clip.getItemAt(0).uri
+            if (candidateUri != null && (hasImageMime || (context.contentResolver.getType(candidateUri)?.startsWith("image/") == true))) {
+                imageUri = candidateUri
+            }
+        }
+        if (imageUri != null) {
+            viewModel.importImageFromUri(
+                uriString = imageUri.toString(),
+                viewportCenterWorld = getViewportCenterWorld(),
+                visiblePageWidthWorld = getVisiblePageWidthWorld(),
+            )
+        } else {
+            viewModel.showTransientMessage("No image found in clipboard")
+        }
+    }
+
+    val chromeStateForOverlay by viewModel.chromeState.collectAsStateWithLifecycle()
+    LaunchedEffect(chromeStateForOverlay.transientMessage) {
+        if (chromeStateForOverlay.transientMessage != null) {
+            delay(2000L)
+            viewModel.clearTransientMessage()
+        }
+    }
 
     CompositionLocalProvider(LocalTextureStore provides viewModel.textureStore) {
         Box(
@@ -129,8 +215,14 @@ fun EditorScreen(
                 chromeBoundsRegistry = chromeBoundsRegistry,
             )
 
-            // Sibling 1b: Floating Action Pill anchored near a selected engineering stamp (reads selection bounds)
+            // Sibling 1b: Floating Action Pill anchored near a selected engineering stamp or image
             SelectedStampActionOverlay(
+                viewModel = viewModel,
+                cameraState = cameraState,
+                chromeBoundsRegistry = chromeBoundsRegistry,
+                viewportSizeHolder = viewportSizeHolder,
+            )
+            SelectedImageActionOverlay(
                 viewModel = viewModel,
                 cameraState = cameraState,
                 chromeBoundsRegistry = chromeBoundsRegistry,
@@ -143,6 +235,20 @@ fun EditorScreen(
                 chromeHolder = chromeHolder,
                 chromeBoundsRegistry = chromeBoundsRegistry,
                 getViewportCenterWorld = getViewportCenterWorld,
+                onPickGallery = {
+                    chromeHolder.dismissSurface()
+                    galleryLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+                onLaunchCamera = {
+                    chromeHolder.dismissSurface()
+                    launchCamera()
+                },
+                onPasteImage = {
+                    chromeHolder.dismissSurface()
+                    pasteFromClipboard()
+                },
                 onNavigateBack = onNavigateBack,
                 onOpenSettings = onOpenSettings,
             )
@@ -156,6 +262,38 @@ fun EditorScreen(
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .padding(top = ArchNoteSpacing.topBarHeight + ArchNoteSpacing.space3),
             )
+
+            // Sibling 4: Brief status message pill (e.g. "No image found in clipboard")
+            val msg = chromeStateForOverlay.transientMessage
+            if (msg != null) {
+                val colors = LocalArchNoteColors.current
+                ArchNoteGlassSurface(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(top = ArchNoteSpacing.topBarHeight + 52.dp),
+                    shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+                    surfaceColor = colors.surfacePopover,
+                ) {
+                    Text(
+                        text = msg,
+                        style = ArchNoteTypography.labelMedium,
+                        color = colors.onSurface,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+            }
+
+            // Sibling 5: Full-screen distraction-free Rect / Freehand Crop Mode
+            val croppingImage = chromeStateForOverlay.croppingImage
+            if (croppingImage != null) {
+                ImageCropOverlay(
+                    image = croppingImage,
+                    imageBitmapCache = viewModel.imageBitmapCache,
+                    onApplyCrop = { newCrop -> viewModel.applyImageCrop(newCrop) },
+                    onCancel = { viewModel.cancelCropImage() },
+                )
+            }
         }
     }
 }
@@ -252,6 +390,8 @@ private fun EditorCanvasLayer(
         pageId = pageState.pageId,
         strokesRevision = pageState.strokesRevision,
         strokes = pageState.strokes,
+        images = pageState.images,
+        imageBitmapCache = viewModel.imageBitmapCache,
         selectedStrokeIds = pageState.selectedStrokeIds,
         selectionBoundsWorld = pageState.selectionBoundsWorld,
         lassoDragOffsetWorld = pageState.lassoDragOffsetWorld,
@@ -260,6 +400,7 @@ private fun EditorCanvasLayer(
         handleItemsWorld = pageState.handleItemsWorld,
         stampLabels = pageState.stampLabels,
         isSingleStampSelected = pageState.isSingleStampSelected,
+        isSingleImageSelected = pageState.isSingleImageSelected,
         rotationHandleWorld = pageState.rotationHandleWorld,
         transformBadgeText = pageState.transformBadgeText,
         rulerState = viewModel.rulerState,
@@ -315,6 +456,13 @@ private fun EditorCanvasLayer(
             chromeHolder.onSingleFingerTapOnCanvas(
                 hasActiveSelection = chromeState.hasSelection,
                 onClearSelection = viewModel::clearSelection,
+            )
+        },
+        onSingleFingerTapAt = { worldPt ->
+            viewModel.onSingleFingerTapOnCanvasWorld(
+                worldPoint = worldPt,
+                hasActiveSurface = chromeHolder.activeSurface != null &&
+                    chromeHolder.activeSurface != TransientSurface.SelectionBar,
             )
         },
         onTwoFingerTapUndo = viewModel::undo,
@@ -391,11 +539,78 @@ private fun SelectedStampActionOverlay(
 }
 
 @Composable
+private fun SelectedImageActionOverlay(
+    viewModel: EditorViewModel,
+    cameraState: CameraState,
+    chromeBoundsRegistry: ChromeBoundsRegistry,
+    viewportSizeHolder: ViewportSizeHolder,
+) {
+    val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
+    val pageState by viewModel.pageRenderState.collectAsStateWithLifecycle()
+    val imageInfo = chromeState.selectedImageInfo
+    val bounds = pageState.selectionBoundsWorld
+
+    if (imageInfo != null && bounds != null && chromeState.croppingImage == null) {
+        val density = LocalDensity.current
+        var pillSize by remember { mutableStateOf(IntSize.Zero) }
+        val vp = viewportSizeHolder.size
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            ImageFloatingActionPill(
+                imageInfo = imageInfo,
+                onCrop = { viewModel.startCropSelectedImage() },
+                onDuplicate = { viewModel.duplicateSelectedImage() },
+                onToggleLayer = {
+                    if (imageInfo.isAtBack) {
+                        viewModel.bringSelectedImageToFront()
+                    } else {
+                        viewModel.sendSelectedImageToBack()
+                    }
+                },
+                onDelete = { viewModel.deleteSelection() },
+                onDone = { viewModel.clearSelection() },
+                modifier = Modifier
+                    .onSizeChanged { pillSize = it }
+                    .offset {
+                        val moved = bounds.translated(
+                            pageState.lassoDragOffsetWorld.x,
+                            pageState.lassoDragOffsetWorld.y,
+                        )
+                        val tl = cameraState.worldToScreen(moved.left, moved.top)
+                        val br = cameraState.worldToScreen(moved.right, moved.bottom)
+                        val gapPx = with(density) { 18.dp.toPx() }
+                        val marginPx = with(density) { 16.dp.toPx() }
+                        val topSafePx = with(density) { (ArchNoteSpacing.topBarHeight + 24.dp).toPx() }
+                        val bottomSafePx = with(density) { (ArchNoteSpacing.dockThickness + 36.dp).toPx() }
+                        val pw = pillSize.width.toFloat().coerceAtLeast(1f)
+                        val ph = pillSize.height.toFloat().coerceAtLeast(1f)
+                        val maxX = (vp.width.toFloat() - pw - marginPx).coerceAtLeast(marginPx)
+                        val maxY = (vp.height.toFloat() - ph - bottomSafePx).coerceAtLeast(topSafePx)
+                        val desiredX = ((tl.x + br.x) * 0.5f - pw * 0.5f).coerceIn(marginPx, maxX)
+                        val belowY = br.y + gapPx
+                        val aboveY = tl.y - ph - gapPx * 3.2f
+                        val desiredY = when {
+                            belowY <= maxY -> belowY
+                            aboveY >= topSafePx -> aboveY
+                            else -> maxY
+                        }
+                        IntOffset(desiredX.roundToInt(), desiredY.roundToInt())
+                    }
+                    .registerChromeBounds(chromeBoundsRegistry, "image_action_pill"),
+            )
+        }
+    }
+}
+
+@Composable
 private fun EditorChromeOverlay(
     viewModel: EditorViewModel,
     chromeHolder: ChromeStateHolder,
     chromeBoundsRegistry: ChromeBoundsRegistry,
     getViewportCenterWorld: () -> Point2D,
+    onPickGallery: () -> Unit,
+    onLaunchCamera: () -> Unit,
+    onPasteImage: () -> Unit,
     onNavigateBack: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -518,7 +733,7 @@ private fun EditorChromeOverlay(
 
             val showTransientSurface = surface != null &&
                 !isRetreated &&
-                !(surface == TransientSurface.SelectionBar && state.selectedStampInfo != null)
+                !(surface == TransientSurface.SelectionBar && (state.selectedStampInfo != null || state.selectedImageInfo != null))
 
             AnimatedVisibility(
                 visible = showTransientSurface,
@@ -644,6 +859,13 @@ private fun EditorChromeOverlay(
                             },
                         )
                     }
+                    TransientSurface.ImageInsert -> {
+                        ImageInsertPopover(
+                            onGalleryClick = onPickGallery,
+                            onCameraClick = onLaunchCamera,
+                            onPasteClick = onPasteImage,
+                        )
+                    }
                     TransientSurface.SelectionBar -> {
                         SelectionContextBar(
                             onRecolor = { argb -> viewModel.recolorSelection(argb) },
@@ -678,6 +900,7 @@ private fun EditorChromeOverlay(
             state = state,
             isPinned = isPinned,
             isStampPickerOpen = surface == TransientSurface.StampPicker,
+            isImagePickerOpen = surface == TransientSurface.ImageInsert,
             anchor = effectiveAnchor,
             isCompact = isCompact,
             displayInkMapper = viewModel.displayInkMapper,
@@ -729,6 +952,9 @@ private fun EditorChromeOverlay(
             },
             onStampsClick = {
                 chromeHolder.toggleSurface(TransientSurface.StampPicker)
+            },
+            onImageClick = {
+                chromeHolder.toggleSurface(TransientSurface.ImageInsert)
             },
             onQuickColorClick = { argb ->
                 chromeHolder.onChromeInteraction()

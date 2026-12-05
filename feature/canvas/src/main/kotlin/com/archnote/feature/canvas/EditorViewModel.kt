@@ -18,11 +18,13 @@ import com.archnote.core.common.UuidV7
 import com.archnote.core.designsystem.ArchNoteInkPalette
 import com.archnote.core.domain.EngineeringStamp
 import com.archnote.core.domain.InkStroke
+import com.archnote.core.domain.MediaRepository
 import com.archnote.core.domain.NotebookRepository
 import com.archnote.core.domain.PageContent
 import com.archnote.core.domain.PageDiff
 import com.archnote.core.domain.PageHistory
 import com.archnote.core.domain.PageRepository
+import com.archnote.core.domain.PlacedImage
 import com.archnote.core.domain.VectorShape
 import com.archnote.core.domain.PenSlotRepository
 import com.archnote.core.domain.SettingsRepository
@@ -32,8 +34,10 @@ import com.archnote.core.ink.CameraState
 import com.archnote.core.ink.DisplayInkMapper
 import com.archnote.core.ink.GeometryStrokeFactory
 import com.archnote.core.ink.HandleVisualKind
+import com.archnote.core.ink.ImageBitmapCache
 import com.archnote.core.ink.ProjectedStrokeSample
 import com.archnote.core.ink.RenderHandleItem
+import com.archnote.core.ink.RenderImageItem
 import com.archnote.core.ink.RenderStampLabel
 import com.archnote.core.ink.RenderStrokeItem
 import com.archnote.core.ink.SpatialIndex
@@ -55,6 +59,9 @@ import com.archnote.core.model.StampParams
 import com.archnote.core.model.TemplateType
 import com.archnote.core.model.WorkspaceMode
 import com.archnote.core.model.WorldUnits
+import com.archnote.core.sketch.ImageCrop
+import com.archnote.core.sketch.ImageFrame
+import com.archnote.core.sketch.ImageGeometry
 import com.archnote.core.sketch.Point2D
 import com.archnote.core.sketch.Rect2D
 import com.archnote.core.sketch.RecognizedShape
@@ -98,6 +105,14 @@ data class SelectedStampUiInfo(
     val labelText: String,
 )
 
+@Immutable
+data class SelectedImageUiInfo(
+    val imageId: String,
+    val isAtBack: Boolean,
+    val isAtFront: Boolean,
+    val hasCrop: Boolean,
+)
+
 /**
  * Partitioned high-frequency canvas render state (PROJECT_SPEC §3.3, Law P-1).
  * Changing tools, popovers, or undo/redo flags NEVER emits to this flow.
@@ -107,6 +122,7 @@ data class PageRenderState(
     val pageId: String = "",
     val strokesRevision: Long = 0L,
     val strokes: ImmutableList<RenderStrokeItem> = persistentListOf(),
+    val images: ImmutableList<RenderImageItem> = persistentListOf(),
     val stampLabels: ImmutableList<RenderStampLabel> = persistentListOf(),
     val effectivePaper: PaperType = PaperType.WARM_IVORY,
     val template: TemplateType = TemplateType.GRID_5MM,
@@ -119,6 +135,7 @@ data class PageRenderState(
     val shapeHandlesWorld: ImmutableList<Point2D> = persistentListOf(),
     val handleItemsWorld: ImmutableList<RenderHandleItem> = persistentListOf(),
     val isSingleStampSelected: Boolean = false,
+    val isSingleImageSelected: Boolean = false,
     val rotationHandleWorld: Point2D? = null,
     val transformBadgeText: String? = null,
 )
@@ -146,6 +163,9 @@ data class EditorChromeUiState(
     val settings: AppSettings = AppSettings(),
     val hasSelection: Boolean = false,
     val selectedStampInfo: SelectedStampUiInfo? = null,
+    val selectedImageInfo: SelectedImageUiInfo? = null,
+    val croppingImage: PlacedImage? = null,
+    val transientMessage: String? = null,
     val isEditingDimensionLabel: Boolean = false,
     val isRulerVisible: Boolean = false,
 ) {
@@ -175,6 +195,8 @@ class EditorViewModel @Inject constructor(
     private val pageRepository: PageRepository,
     private val penSlotRepository: PenSlotRepository,
     private val settingsRepository: SettingsRepository,
+    private val mediaRepository: MediaRepository,
+    val imageBitmapCache: ImageBitmapCache,
     val textureStore: AppTextureBitmapStore,
     val brushRegistry: BrushRegistry,
     val displayInkMapper: DisplayInkMapper,
@@ -344,6 +366,7 @@ class EditorViewModel @Inject constructor(
             content.strokes.maxOfOrNull { it.zIndex } ?: 0L,
             content.shapes.maxOfOrNull { it.zIndex } ?: 0L,
             content.stamps.maxOfOrNull { it.zIndex } ?: 0L,
+            content.images.maxOfOrNull { it.zIndex } ?: 0L,
         )
         if (maxStrokeZ >= nextZIndex) nextZIndex = maxStrokeZ + 1L
         history.seed(content)
@@ -375,7 +398,7 @@ class EditorViewModel @Inject constructor(
         resetLassoDragOffset: Boolean = false,
     ) {
         val page = activePage
-        val (items, labels) = withContext(defaultDispatcher) {
+        val (items, renderImages, labels) = withContext(defaultDispatcher) {
             val boxes = ArrayList<Pair<String, ImmutableBox>>(content.strokes.size)
             val renderItems = content.strokes.map { item ->
                 boxes.add(item.id to item.bounds)
@@ -401,6 +424,7 @@ class EditorViewModel @Inject constructor(
                     minY = item.bounds.yMin,
                     maxX = item.bounds.xMax,
                     maxY = item.bounds.yMax,
+                    zIndex = item.zIndex,
                     lineStyle = if (needsDash) item.lineStyle else LineStyle.SOLID,
                     displayColorArgb = if (needsDash) displayStroke.brush.colorIntArgb else 0,
                     strokeWidthUnits = if (needsDash) item.sizeUnits else 0f,
@@ -430,6 +454,7 @@ class EditorViewModel @Inject constructor(
                     minY = shape.bounds.yMin,
                     maxX = shape.bounds.xMax,
                     maxY = shape.bounds.yMax,
+                    zIndex = shape.zIndex,
                     lineStyle = if (needsDash) shape.lineStyle else LineStyle.SOLID,
                     displayColorArgb = if (needsDash) displayStroke.brush.colorIntArgb else 0,
                     strokeWidthUnits = if (needsDash) shape.sizeUnits else 0f,
@@ -453,9 +478,17 @@ class EditorViewModel @Inject constructor(
                         minY = stamp.bounds.yMin,
                         maxX = stamp.bounds.xMax,
                         maxY = stamp.bounds.yMax,
+                        zIndex = stamp.zIndex,
                     )
                 }
             }
+            val imageItems = content.images
+                .sortedBy { it.zIndex }
+                .map { img ->
+                    boxes.add(img.id to img.bounds)
+                    img.toRenderItem()
+                }
+                .toImmutableList()
             val stampLabelsList = content.stamps.flatMap { stamp ->
                 val displayColorArgb = displayInkMapper.mapColor(stamp.trueColorArgb, paper, InkLayer.INK)
                 StampLibrary.worldLabels(
@@ -489,20 +522,23 @@ class EditorViewModel @Inject constructor(
                 content.stamps.forEach { zById[it.id] = it.zIndex }
                 (renderItems + shapeItems + stampItems).sortedBy { zById[it.id] ?: 0L }.toImmutableList()
             }
-            ordered to stampLabelsList
+            Triple(ordered, imageItems, stampLabelsList)
         }
 
         val currentSel = _pageRenderState.value.selectedStrokeIds
         val selStampInfo = selectedStampInfoFor(content, currentSel)
+        val selImageInfo = selectedImageInfoFor(content, currentSel)
         _pageRenderState.update { current ->
             current.copy(
                 pageId = page?.id.orEmpty(),
                 strokesRevision = current.strokesRevision + 1L,
                 strokes = items,
+                images = renderImages,
                 stampLabels = labels,
                 shapeHandlesWorld = handlesFor(content, current.selectedStrokeIds),
                 handleItemsWorld = handleItemsFor(content, current.selectedStrokeIds),
                 isSingleStampSelected = selStampInfo != null,
+                isSingleImageSelected = selImageInfo != null,
                 rotationHandleWorld = rotationHandleFor(content, current.selectedStrokeIds),
                 effectivePaper = paper,
                 template = page?.template ?: current.template,
@@ -512,7 +548,12 @@ class EditorViewModel @Inject constructor(
                 lassoDragOffsetWorld = if (resetLassoDragOffset) Point2D(0f, 0f) else current.lassoDragOffsetWorld,
             )
         }
-        _chromeState.update { it.copy(selectedStampInfo = selStampInfo) }
+        _chromeState.update {
+            it.copy(
+                selectedStampInfo = selStampInfo,
+                selectedImageInfo = selImageInfo,
+            )
+        }
     }
 
     private fun rebuildWetBrush() {
@@ -734,6 +775,7 @@ class EditorViewModel @Inject constructor(
                 pageId = newPage.id,
                 strokesRevision = current.strokesRevision + 1L,
                 strokes = persistentListOf(),
+                images = persistentListOf(),
                 stampLabels = persistentListOf(),
                 effectivePaper = effectivePaper,
                 template = newPage.template,
@@ -746,6 +788,7 @@ class EditorViewModel @Inject constructor(
                 shapeHandlesWorld = persistentListOf(),
                 handleItemsWorld = persistentListOf(),
                 isSingleStampSelected = false,
+                isSingleImageSelected = false,
                 rotationHandleWorld = null,
                 transformBadgeText = null,
             )
@@ -760,6 +803,8 @@ class EditorViewModel @Inject constructor(
                 canRedo = false,
                 hasSelection = false,
                 selectedStampInfo = null,
+                selectedImageInfo = null,
+                croppingImage = null,
                 isEditingDimensionLabel = false,
                 isRulerVisible = false,
             )
@@ -991,6 +1036,224 @@ class EditorViewModel @Inject constructor(
         )
     }
 
+    // --- Image Insertion, Selection, Manipulation, Layering & Crop (Phase 3A) ---
+
+    suspend fun createCameraCaptureTarget(): com.archnote.core.domain.CameraCaptureTarget =
+        mediaRepository.createTempCameraOutput()
+
+    fun showTransientMessage(message: String) {
+        _chromeState.update { it.copy(transientMessage = message) }
+    }
+
+    fun clearTransientMessage() {
+        _chromeState.update { it.copy(transientMessage = null) }
+    }
+
+    fun onCameraCaptureResult(
+        success: Boolean,
+        contentUri: String,
+        tempFilePath: String,
+        viewportCenterWorld: Point2D,
+        visiblePageWidthWorld: Float,
+    ) {
+        if (!success) {
+            viewModelScope.launch { mediaRepository.deleteTempFile(tempFilePath) }
+            return
+        }
+        viewModelScope.launch {
+            importImageFromUriInternal(contentUri, viewportCenterWorld, visiblePageWidthWorld)
+            mediaRepository.deleteTempFile(tempFilePath)
+        }
+    }
+
+    fun importImageFromUri(
+        uriString: String,
+        viewportCenterWorld: Point2D,
+        visiblePageWidthWorld: Float,
+    ) {
+        viewModelScope.launch {
+            importImageFromUriInternal(uriString, viewportCenterWorld, visiblePageWidthWorld)
+        }
+    }
+
+    private suspend fun importImageFromUriInternal(
+        uriString: String,
+        viewportCenterWorld: Point2D,
+        visiblePageWidthWorld: Float,
+    ) {
+        val page = activePage ?: return
+        val imported = mediaRepository.importFromUri(uriString)
+        if (imported == null) {
+            showTransientMessage("Could not import image")
+            return
+        }
+        val aspect = (imported.widthPx.toFloat() / imported.heightPx.toFloat().coerceAtLeast(1f)).coerceIn(0.1f, 10f)
+        val targetW = (visiblePageWidthWorld * 0.60f).coerceIn(220f, page.widthUnits * 0.85f)
+        var w = targetW
+        var h = w / aspect
+        if (h > page.heightUnits * 0.72f) {
+            h = page.heightUnits * 0.72f
+            w = h * aspect
+        }
+        val x = (viewportCenterWorld.x - w * 0.5f).coerceIn(40f, (page.widthUnits - w - 40f).coerceAtLeast(40f))
+        val y = (viewportCenterWorld.y - h * 0.5f).coerceIn(40f, (page.heightUnits - h - 40f).coerceAtLeast(40f))
+        val now = clock.nowMillis()
+        val z = nextZIndex++
+        val frame = ImageFrame(x, y, w, h, 0f)
+        val b = ImageGeometry.worldBounds(frame)
+        val placed = PlacedImage(
+            id = UuidV7.next(now + z),
+            zIndex = z,
+            bounds = ImmutableBox.fromTwoPoints(ImmutableVec(b.left, b.top), ImmutableVec(b.right, b.bottom)),
+            mediaSha256 = imported.sha256,
+            filePath = imported.filePath,
+            x = x,
+            y = y,
+            width = w,
+            height = h,
+            rotationDeg = 0f,
+            crop = ImageCrop(),
+            updatedAt = now,
+        )
+        val before = history.current
+        val after = before.copy(images = before.images.add(placed))
+        selectSingleImageState(placed, after)
+        commitMutation(page.id, before, after)
+    }
+
+    /**
+     * Tapping directly on an image on the canvas selects it immediately (works in both Study & Engineering modes).
+     * Returns true when an image was selected; false otherwise.
+     */
+    fun onSingleFingerTapOnCanvasWorld(
+        worldPoint: Point2D,
+        hasActiveSurface: Boolean,
+    ): Boolean {
+        if (hasActiveSurface) return false
+        if (_chromeState.value.hasSelection) return false
+        return selectImageAt(worldPoint)
+    }
+
+    private fun selectImageAt(worldPoint: Point2D): Boolean {
+        val content = history.current
+        // Topmost image first (highest zIndex)
+        val hit = content.images
+            .sortedByDescending { it.zIndex }
+            .firstOrNull { img ->
+                ImageGeometry.hitTestWorld(
+                    frame = img.toImageFrame(),
+                    worldPoint = worldPoint,
+                    marginUnits = 16f,
+                )
+            } ?: return false
+        selectSingleImageState(hit, content)
+        return true
+    }
+
+    private fun selectSingleImageState(image: PlacedImage, content: PageContent) {
+        val ids = persistentSetOf(image.id)
+        val info = imageUiInfo(image, content)
+        _pageRenderState.update {
+            it.copy(
+                selectedStrokeIds = ids,
+                selectionBoundsWorld = Rect2D(image.bounds.xMin, image.bounds.yMin, image.bounds.xMax, image.bounds.yMax),
+                shapeHandlesWorld = imageCornerHandles(image),
+                handleItemsWorld = imageHandleItems(image),
+                isSingleStampSelected = false,
+                isSingleImageSelected = true,
+                rotationHandleWorld = imageRotationHandle(image),
+                lassoDragOffsetWorld = Point2D(0f, 0f),
+                transformBadgeText = null,
+            )
+        }
+        _chromeState.update {
+            it.copy(
+                hasSelection = true,
+                selectedStampInfo = null,
+                selectedImageInfo = info,
+                isEditingDimensionLabel = false,
+            )
+        }
+    }
+
+    fun duplicateSelectedImage() {
+        val page = activePage ?: return
+        val image = singleSelectedImage() ?: return
+        val before = history.current
+        val now = clock.nowMillis()
+        val z = nextZIndex++
+        val offset = 70f
+        val nx = (image.x + offset).coerceIn(20f, (page.widthUnits - image.width - 20f).coerceAtLeast(20f))
+        val ny = (image.y + offset).coerceIn(20f, (page.heightUnits - image.height - 20f).coerceAtLeast(20f))
+        val clone = rebuildImage(
+            image = image.copy(id = UuidV7.next(now + z), zIndex = z),
+            frame = ImageFrame(nx, ny, image.width, image.height, image.rotationDeg),
+            now = now,
+        )
+        val after = before.copy(images = before.images.add(clone))
+        selectSingleImageState(clone, after)
+        commitMutation(page.id, before, after)
+    }
+
+    fun sendSelectedImageToBack() {
+        val page = activePage ?: return
+        val image = singleSelectedImage() ?: return
+        val before = history.current
+        val minZ = minOf(
+            before.strokes.minOfOrNull { it.zIndex } ?: 0L,
+            before.shapes.minOfOrNull { it.zIndex } ?: 0L,
+            before.stamps.minOfOrNull { it.zIndex } ?: 0L,
+            before.images.minOfOrNull { it.zIndex } ?: 0L,
+        )
+        val targetZ = minOf(0L, minZ) - 1L
+        val updated = image.copy(zIndex = targetZ, updatedAt = clock.nowMillis())
+        val after = before.copy(images = before.images.map { if (it.id == updated.id) updated else it }.toPersistentList())
+        _chromeState.update { it.copy(selectedImageInfo = imageUiInfo(updated, after)) }
+        commitMutation(page.id, before, after)
+    }
+
+    fun bringSelectedImageToFront() {
+        val page = activePage ?: return
+        val image = singleSelectedImage() ?: return
+        val before = history.current
+        val targetZ = nextZIndex++
+        val updated = image.copy(zIndex = targetZ, updatedAt = clock.nowMillis())
+        val after = before.copy(images = before.images.map { if (it.id == updated.id) updated else it }.toPersistentList())
+        _chromeState.update { it.copy(selectedImageInfo = imageUiInfo(updated, after)) }
+        commitMutation(page.id, before, after)
+    }
+
+    fun startCropSelectedImage() {
+        val image = singleSelectedImage() ?: return
+        _chromeState.update { it.copy(croppingImage = image) }
+    }
+
+    fun cancelCropImage() {
+        _chromeState.update { it.copy(croppingImage = null) }
+    }
+
+    fun applyImageCrop(newCrop: ImageCrop) {
+        val page = activePage ?: return
+        val cropping = _chromeState.value.croppingImage ?: return
+        val before = history.current
+        val current = before.images.firstOrNull { it.id == cropping.id } ?: return
+        val (newFrame, resolvedCrop) = ImageGeometry.applyCropAdjustingFrame(
+            frame = current.toImageFrame(),
+            oldCrop = current.crop,
+            newCrop = newCrop,
+        )
+        val updated = rebuildImage(
+            image = current,
+            frame = newFrame,
+            crop = resolvedCrop,
+            now = clock.nowMillis(),
+        )
+        val after = before.copy(images = before.images.map { if (it.id == updated.id) updated else it }.toPersistentList())
+        _chromeState.update { it.copy(croppingImage = null) }
+        selectSingleImageState(updated, after)
+        commitMutation(page.id, before, after)
+    }
+
     fun placeStamp(kind: StampKind, viewportCenterWorld: Point2D) {
         val page = activePage ?: return
         val state = _chromeState.value
@@ -1195,6 +1458,12 @@ class EditorViewModel @Inject constructor(
         PARAMETRIC_HANDLE,
     }
 
+    private enum class ImageTransformMode {
+        NONE,
+        RESIZE_CORNER,
+        ROTATE,
+    }
+
     private var activeHandleIndex = -1
     private var handleDragBase: VectorShape? = null
     private var liveShape: VectorShape? = null
@@ -1204,6 +1473,11 @@ class EditorViewModel @Inject constructor(
     private var liveStamp: EngineeringStamp? = null
     private var stampScaleBaseDist = 1f
     private var stampRotateStartAngleDeg = 0f
+    private var imageTransformMode = ImageTransformMode.NONE
+    private var imageCornerIndex = -1
+    private var imageDragBase: PlacedImage? = null
+    private var liveImage: PlacedImage? = null
+    private var imageRotateStartAngleDeg = 0f
     private var lassoHitRadiusWorld = 60f
 
     private fun singleSelectedShape(): VectorShape? {
@@ -1218,6 +1492,66 @@ class EditorViewModel @Inject constructor(
         if (ids.size != 1) return null
         val id = ids.first()
         return history.current.stamps.firstOrNull { it.id == id }
+    }
+
+    private fun singleSelectedImage(): PlacedImage? {
+        val ids = _pageRenderState.value.selectedStrokeIds
+        if (ids.size != 1) return null
+        val id = ids.first()
+        return history.current.images.firstOrNull { it.id == id }
+    }
+
+    private fun PlacedImage.toImageFrame(): ImageFrame =
+        ImageFrame(x = x, y = y, width = width, height = height, rotationDeg = rotationDeg)
+
+    private fun PlacedImage.toRenderItem(): RenderImageItem = RenderImageItem(
+        id = id,
+        zIndex = zIndex,
+        mediaSha256 = mediaSha256,
+        filePath = filePath,
+        x = x,
+        y = y,
+        width = width,
+        height = height,
+        rotationDeg = rotationDeg,
+        crop = crop,
+        minX = bounds.xMin,
+        minY = bounds.yMin,
+        maxX = bounds.xMax,
+        maxY = bounds.yMax,
+    )
+
+    private fun imageUiInfo(image: PlacedImage, content: PageContent): SelectedImageUiInfo {
+        val allZ = content.strokes.map { it.zIndex } +
+            content.shapes.map { it.zIndex } +
+            content.stamps.map { it.zIndex } +
+            content.images.map { it.zIndex }
+        val minZ = allZ.minOrNull() ?: image.zIndex
+        val maxZ = allZ.maxOrNull() ?: image.zIndex
+        return SelectedImageUiInfo(
+            imageId = image.id,
+            isAtBack = image.zIndex <= minZ,
+            isAtFront = image.zIndex >= maxZ,
+            hasCrop = !image.crop.isFullImage,
+        )
+    }
+
+    private fun selectedImageInfoFor(content: PageContent, ids: Set<String>): SelectedImageUiInfo? {
+        if (ids.size != 1) return null
+        val id = ids.first()
+        val img = content.images.firstOrNull { it.id == id } ?: return null
+        return imageUiInfo(img, content)
+    }
+
+    private fun imageCornerHandles(image: PlacedImage): ImmutableList<Point2D> =
+        ImageGeometry.cornersWorld(image.toImageFrame()).toImmutableList()
+
+    private fun imageHandleItems(image: PlacedImage): ImmutableList<RenderHandleItem> =
+        imageCornerHandles(image).map { RenderHandleItem(it, HandleVisualKind.ENDPOINT) }.toImmutableList()
+
+    private fun imageRotationHandle(image: PlacedImage): Point2D {
+        val b = ImageGeometry.worldBounds(image.toImageFrame())
+        return Point2D((b.left + b.right) * 0.5f, b.top - 80f)
     }
 
     private fun stampUiInfo(stamp: EngineeringStamp): SelectedStampUiInfo = SelectedStampUiInfo(
@@ -1289,6 +1623,9 @@ class EditorViewModel @Inject constructor(
         content.stamps.firstOrNull { it.id == id }?.let { stamp ->
             return stampHandleItems(stamp)
         }
+        content.images.firstOrNull { it.id == id }?.let { image ->
+            return imageHandleItems(image)
+        }
         return persistentListOf()
     }
 
@@ -1301,14 +1638,18 @@ class EditorViewModel @Inject constructor(
         content.stamps.firstOrNull { it.id == id }?.let { stamp ->
             return stampScaleHandles(stamp)
         }
+        content.images.firstOrNull { it.id == id }?.let { image ->
+            return imageCornerHandles(image)
+        }
         return persistentListOf()
     }
 
     private fun rotationHandleFor(content: PageContent, ids: Set<String>): Point2D? {
         if (ids.size != 1) return null
         val id = ids.first()
-        val stamp = content.stamps.firstOrNull { it.id == id } ?: return null
-        return stampRotationHandle(stamp)
+        content.stamps.firstOrNull { it.id == id }?.let { return stampRotationHandle(it) }
+        content.images.firstOrNull { it.id == id }?.let { return imageRotationHandle(it) }
+        return null
     }
 
     // --- External Selection Handles (Side Move Grip, Rotation Handle, Parametric Handles, accessible regardless of tool) ---
@@ -1335,14 +1676,29 @@ class EditorViewModel @Inject constructor(
     }
 
     fun onExternalRotateHandleDown(worldPoint: Point2D) {
-        val selectedStamp = singleSelectedStamp() ?: return
-        stampTransformMode = StampTransformMode.ROTATE
-        stampDragBase = selectedStamp
-        liveStamp = selectedStamp
-        stampRotateStartAngleDeg = Math.toDegrees(
+        val selectedStamp = singleSelectedStamp()
+        if (selectedStamp != null) {
+            stampTransformMode = StampTransformMode.ROTATE
+            stampDragBase = selectedStamp
+            liveStamp = selectedStamp
+            stampRotateStartAngleDeg = Math.toDegrees(
+                kotlin.math.atan2(
+                    (worldPoint.y - selectedStamp.anchor.y).toDouble(),
+                    (worldPoint.x - selectedStamp.anchor.x).toDouble(),
+                ),
+            ).toFloat()
+            isDraggingSelection = false
+            return
+        }
+        val selectedImage = singleSelectedImage() ?: return
+        val center = ImageGeometry.center(selectedImage.toImageFrame())
+        imageTransformMode = ImageTransformMode.ROTATE
+        imageDragBase = selectedImage
+        liveImage = selectedImage
+        imageRotateStartAngleDeg = Math.toDegrees(
             kotlin.math.atan2(
-                (worldPoint.y - selectedStamp.anchor.y).toDouble(),
-                (worldPoint.x - selectedStamp.anchor.x).toDouble(),
+                (worldPoint.y - center.y).toDouble(),
+                (worldPoint.x - center.x).toDouble(),
             ),
         ).toFloat()
         isDraggingSelection = false
@@ -1407,6 +1763,27 @@ class EditorViewModel @Inject constructor(
                 activeHandleIndex = idx
                 handleDragBase = shape
                 liveShape = shape
+                isDraggingSelection = false
+                return true
+            }
+        }
+        val image = singleSelectedImage()
+        if (image != null) {
+            val corners = imageCornerHandles(image)
+            var idx = -1
+            var best = hitRadiusWorld
+            corners.forEachIndexed { i, c ->
+                val d = kotlin.math.hypot((c.x - worldPoint.x).toDouble(), (c.y - worldPoint.y).toDouble()).toFloat()
+                if (d <= best) {
+                    best = d
+                    idx = i
+                }
+            }
+            if (idx >= 0) {
+                imageTransformMode = ImageTransformMode.RESIZE_CORNER
+                imageCornerIndex = idx
+                imageDragBase = image
+                liveImage = image
                 isDraggingSelection = false
                 return true
             }
@@ -1580,6 +1957,19 @@ class EditorViewModel @Inject constructor(
             return
         }
 
+        val selectedImage = singleSelectedImage()
+        if (selectedImage != null) {
+            val rotHandle = imageRotationHandle(selectedImage)
+            val rotDist = kotlin.math.hypot((rotHandle.x - worldPoint.x).toDouble(), (rotHandle.y - worldPoint.y).toDouble()).toFloat()
+            if (rotDist <= hitRadiusWorld) {
+                onExternalRotateHandleDown(worldPoint)
+                return
+            }
+            if (onParametricHandleDown(worldPoint, hitRadiusWorld)) {
+                return
+            }
+        }
+
         val bounds = _pageRenderState.value.selectionBoundsWorld
         val selected = _pageRenderState.value.selectedStrokeIds
         if (selected.isNotEmpty() && bounds != null &&
@@ -1603,6 +1993,7 @@ class EditorViewModel @Inject constructor(
                     shapeHandlesWorld = persistentListOf(),
                     handleItemsWorld = persistentListOf(),
                     isSingleStampSelected = false,
+                    isSingleImageSelected = false,
                     rotationHandleWorld = null,
                     transformBadgeText = null,
                     lassoDragOffsetWorld = Point2D(0f, 0f),
@@ -1613,6 +2004,7 @@ class EditorViewModel @Inject constructor(
                 it.copy(
                     hasSelection = false,
                     selectedStampInfo = null,
+                    selectedImageInfo = null,
                     isEditingDimensionLabel = false,
                 )
             }
@@ -1620,6 +2012,40 @@ class EditorViewModel @Inject constructor(
     }
 
     fun onLassoMove(worldPoint: Point2D) {
+        if (imageTransformMode != ImageTransformMode.NONE) {
+            val base = imageDragBase ?: return
+            val now = clock.nowMillis()
+            val (updated, badge) = when (imageTransformMode) {
+                ImageTransformMode.ROTATE -> {
+                    val center = ImageGeometry.center(base.toImageFrame())
+                    val curAng = Math.toDegrees(
+                        kotlin.math.atan2(
+                            (worldPoint.y - center.y).toDouble(),
+                            (worldPoint.x - center.x).toDouble(),
+                        ),
+                    ).toFloat()
+                    val delta = RulerMath.normalizeDeltaDeg(curAng - imageRotateStartAngleDeg)
+                    val snap = RulerMath.snapAngle(base.rotationDeg + delta, windowDeg = 3.5f)
+                    val rebuilt = rebuildImage(base, base.toImageFrame().copy(rotationDeg = snap.angleDeg), now = now)
+                    val displayDeg = ((-snap.angleDeg) % 360f + 360f) % 360f
+                    val label = String.format(java.util.Locale.ROOT, "%.0f°", displayDeg)
+                    rebuilt to label
+                }
+                ImageTransformMode.RESIZE_CORNER -> {
+                    val resizedFrame = ImageGeometry.resizeByCorner(
+                        frame = base.toImageFrame(),
+                        cornerIndex = imageCornerIndex,
+                        targetWorld = worldPoint,
+                    )
+                    val rebuilt = rebuildImage(base, resizedFrame, now = now)
+                    rebuilt to null
+                }
+                ImageTransformMode.NONE -> return
+            }
+            liveImage = updated
+            publishLiveImage(updated, badge)
+            return
+        }
         if (stampTransformMode != StampTransformMode.NONE) {
             val base = stampDragBase ?: return
             val now = clock.nowMillis()
@@ -1715,6 +2141,25 @@ class EditorViewModel @Inject constructor(
     fun onLassoUp() {
         val page = activePage ?: return
 
+        // Image resize / rotate commit: ONE undo step
+        if (imageTransformMode != ImageTransformMode.NONE) {
+            val base = imageDragBase
+            val live = liveImage
+            imageTransformMode = ImageTransformMode.NONE
+            imageCornerIndex = -1
+            imageDragBase = null
+            liveImage = null
+            _pageRenderState.update { it.copy(transformBadgeText = null) }
+            if (base != null && live != null && live !== base) {
+                val before = history.current
+                val after = before.copy(
+                    images = before.images.map { if (it.id == live.id) live else it }.toPersistentList(),
+                )
+                commitMutation(page.id, before, after)
+            }
+            return
+        }
+
         // Stamp scale / rotate / parametric handle commit: ONE undo step
         if (stampTransformMode != StampTransformMode.NONE) {
             val base = stampDragBase
@@ -1764,7 +2209,7 @@ class EditorViewModel @Inject constructor(
             if (selectedIds.isNotEmpty() && (delta.x != 0f || delta.y != 0f)) {
                 viewModelScope.launch {
                     val before = history.current
-                    val (movedStrokes, movedShapes, movedStamps) = withContext(defaultDispatcher) {
+                    val (movedStrokes, movedShapes, movedStamps, movedImages) = withContext(defaultDispatcher) {
                         val strokes = before.strokes.map { item ->
                             if (item.id in selectedIds) {
                                 val moved = GeometryStrokeFactory.translateStroke(item.stroke, delta.x, delta.y)
@@ -1786,15 +2231,25 @@ class EditorViewModel @Inject constructor(
                         val stamps = before.stamps.map { stamp ->
                             if (stamp.id in selectedIds) translateStamp(stamp, delta.x, delta.y) else stamp
                         }.toPersistentList()
-                        Triple(strokes, shapes, stamps)
+                        val images = before.images.map { img ->
+                            if (img.id in selectedIds) translateImage(img, delta.x, delta.y) else img
+                        }.toPersistentList()
+                        Quadruple(strokes, shapes, stamps, images)
                     }
-                    val after = before.copy(strokes = movedStrokes, shapes = movedShapes, stamps = movedStamps)
+                    val after = before.copy(
+                        strokes = movedStrokes,
+                        shapes = movedShapes,
+                        stamps = movedStamps,
+                        images = movedImages,
+                    )
                     val newBounds = Rect2D.unionOf(
                         after.strokes.filter { it.id in selectedIds }.map {
                             Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)
                         } + after.shapes.filter { it.id in selectedIds }.map {
                             Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)
                         } + after.stamps.filter { it.id in selectedIds }.map {
+                            Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)
+                        } + after.images.filter { it.id in selectedIds }.map {
                             Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)
                         },
                     )
@@ -1832,9 +2287,9 @@ class EditorViewModel @Inject constructor(
         lassoPolygonPoints.clear()
         _pageRenderState.update { it.copy(activeLassoPolygonWorld = persistentListOf()) }
         if (polygon.size < 3) {
-            // Tap: select the vector shape or engineering stamp under the stylus (reveals handles)
+            // Tap: select the vector shape, engineering stamp, or image under the stylus (reveals handles)
             val tap = polygon.firstOrNull()
-            if (tap == null || (!selectShapeAt(tap) && !selectStampAt(tap))) clearSelection()
+            if (tap == null || (!selectShapeAt(tap) && !selectStampAt(tap) && !selectImageAt(tap))) clearSelection()
             return
         }
 
@@ -1864,9 +2319,17 @@ class EditorViewModel @Inject constructor(
                         hitRects.add(Rect2D(stamp.bounds.xMin, stamp.bounds.yMin, stamp.bounds.xMax, stamp.bounds.yMax))
                     }
                 }
+                for (img in content.images) {
+                    val corners = ImageGeometry.cornersWorld(img.toImageFrame())
+                    if (SketchGeometry.isStrokeSelectedByLasso(corners, polygon)) {
+                        hits.add(img.id)
+                        hitRects.add(Rect2D(img.bounds.xMin, img.bounds.yMin, img.bounds.xMax, img.bounds.yMax))
+                    }
+                }
                 hits.toImmutableSet() to Rect2D.unionOf(hitRects)
             }
             val selStampInfo = selectedStampInfoFor(content, selectedIds)
+            val selImageInfo = selectedImageInfoFor(content, selectedIds)
             _pageRenderState.update {
                 it.copy(
                     selectedStrokeIds = selectedIds,
@@ -1874,6 +2337,7 @@ class EditorViewModel @Inject constructor(
                     shapeHandlesWorld = handlesFor(content, selectedIds),
                     handleItemsWorld = handleItemsFor(content, selectedIds),
                     isSingleStampSelected = selStampInfo != null,
+                    isSingleImageSelected = selImageInfo != null,
                     rotationHandleWorld = rotationHandleFor(content, selectedIds),
                 )
             }
@@ -1881,6 +2345,7 @@ class EditorViewModel @Inject constructor(
                 it.copy(
                     hasSelection = selectedIds.isNotEmpty(),
                     selectedStampInfo = selStampInfo,
+                    selectedImageInfo = selImageInfo,
                     isEditingDimensionLabel = false,
                 )
             }
@@ -2073,6 +2538,25 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    /** Live (uncommitted) image resize/rotate edit: swap render item in place; Undo/Room only on lift. */
+    private fun publishLiveImage(updated: PlacedImage, badge: String?) {
+        _pageRenderState.update { cur ->
+            val item = updated.toRenderItem()
+            val idx = cur.images.indexOfFirst { it.id == updated.id }
+            val list = if (idx >= 0) cur.images.toPersistentList().set(idx, item) else cur.images
+            cur.copy(
+                images = list,
+                selectionBoundsWorld = Rect2D(updated.bounds.xMin, updated.bounds.yMin, updated.bounds.xMax, updated.bounds.yMax),
+                shapeHandlesWorld = imageCornerHandles(updated),
+                handleItemsWorld = imageHandleItems(updated),
+                isSingleStampSelected = false,
+                isSingleImageSelected = true,
+                rotationHandleWorld = imageRotationHandle(updated),
+                transformBadgeText = badge,
+            )
+        }
+    }
+
     fun deleteSelection() {
         val page = activePage ?: return
         val selectedIds = _pageRenderState.value.selectedStrokeIds
@@ -2082,6 +2566,7 @@ class EditorViewModel @Inject constructor(
             strokes = before.strokes.filterNot { it.id in selectedIds }.toPersistentList(),
             shapes = before.shapes.filterNot { it.id in selectedIds }.toPersistentList(),
             stamps = before.stamps.filterNot { it.id in selectedIds }.toPersistentList(),
+            images = before.images.filterNot { it.id in selectedIds }.toPersistentList(),
         )
         clearSelection()
         commitMutation(page.id, before, after)
@@ -2134,6 +2619,10 @@ class EditorViewModel @Inject constructor(
         stampParamHandleIndex = -1
         stampDragBase = null
         liveStamp = null
+        imageTransformMode = ImageTransformMode.NONE
+        imageCornerIndex = -1
+        imageDragBase = null
+        liveImage = null
         _pageRenderState.update {
             it.copy(
                 selectedStrokeIds = persistentSetOf(),
@@ -2141,6 +2630,7 @@ class EditorViewModel @Inject constructor(
                 shapeHandlesWorld = persistentListOf(),
                 handleItemsWorld = persistentListOf(),
                 isSingleStampSelected = false,
+                isSingleImageSelected = false,
                 rotationHandleWorld = null,
                 transformBadgeText = null,
                 lassoDragOffsetWorld = Point2D(0f, 0f),
@@ -2151,6 +2641,8 @@ class EditorViewModel @Inject constructor(
             it.copy(
                 hasSelection = false,
                 selectedStampInfo = null,
+                selectedImageInfo = null,
+                croppingImage = null,
                 isEditingDimensionLabel = false,
             )
         }
@@ -2314,5 +2806,31 @@ class EditorViewModel @Inject constructor(
         return list.take(5).toImmutableList()
     }
 
+    private fun rebuildImage(
+        image: PlacedImage,
+        frame: ImageFrame,
+        crop: ImageCrop = image.crop,
+        now: Long = clock.nowMillis(),
+    ): PlacedImage {
+        val b = ImageGeometry.worldBounds(frame)
+        return image.copy(
+            x = frame.x,
+            y = frame.y,
+            width = frame.width,
+            height = frame.height,
+            rotationDeg = frame.rotationDeg,
+            crop = crop,
+            bounds = ImmutableBox.fromTwoPoints(ImmutableVec(b.left, b.top), ImmutableVec(b.right, b.bottom)),
+            updatedAt = now,
+        )
+    }
+
+    private fun translateImage(image: PlacedImage, dx: Float, dy: Float): PlacedImage =
+        rebuildImage(
+            image = image,
+            frame = ImageFrame(image.x + dx, image.y + dy, image.width, image.height, image.rotationDeg),
+        )
+
     private data class Tuple5<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
+    private data class Quadruple<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 }

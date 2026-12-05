@@ -13,6 +13,7 @@ import com.archnote.core.common.DefaultDispatcher
 import com.archnote.core.common.IoDispatcher
 import com.archnote.core.common.UuidV7
 import com.archnote.core.database.DatabaseSeedFactory
+import com.archnote.core.database.dao.MediaDao
 import com.archnote.core.database.dao.NotebookDao
 import com.archnote.core.database.dao.PageContentDao
 import com.archnote.core.database.dao.PageDao
@@ -57,6 +58,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -260,7 +262,9 @@ class NotebookRepositoryImpl @Inject constructor(
 
 @Singleton
 class PageRepositoryImpl @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val pageContentDao: PageContentDao,
+    private val mediaDao: MediaDao,
     private val brushRegistry: BrushRegistry,
     private val writeQueue: PageWriteQueue,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
@@ -268,12 +272,18 @@ class PageRepositoryImpl @Inject constructor(
 ) : PageRepository {
 
     override suspend fun loadPageContent(pageId: String): PageContent {
-        val (entities, shapeEntities, stampEntities) = withContext(ioDispatcher) {
-            Triple(
-                pageContentDao.loadStrokes(pageId),
-                pageContentDao.loadShapes(pageId),
-                pageContentDao.loadStamps(pageId),
-            )
+        val (entities, shapeEntities, stampEntities, imageEntities, mediaByHash) = withContext(ioDispatcher) {
+            val strokes = pageContentDao.loadStrokes(pageId)
+            val shapes = pageContentDao.loadShapes(pageId)
+            val stamps = pageContentDao.loadStamps(pageId)
+            val images = pageContentDao.loadImages(pageId)
+            val hashes = images.map { it.mediaSha256 }.distinct()
+            val mediaMap = if (hashes.isEmpty()) {
+                emptyMap()
+            } else {
+                mediaDao.getByHashes(hashes).associateBy { it.sha256 }
+            }
+            Quintuple(strokes, shapes, stamps, images, mediaMap)
         }
         return withContext(defaultDispatcher) {
             val decoded = entities.mapNotNull { entity ->
@@ -313,13 +323,22 @@ class PageRepositoryImpl @Inject constructor(
                     createdAt = entity.createdAt,
                 )
             }
+            val images = imageEntities.mapNotNull { img ->
+                val rel = mediaByHash[img.mediaSha256]?.relativePath
+                    ?: "media/images/${img.mediaSha256}.webp"
+                val file = File(context.filesDir, rel)
+                ImageMapping.toDomain(img, file.absolutePath)
+            }
             PageContent(
                 strokes = decoded.toPersistentList(),
                 shapes = shapeEntities.mapNotNull { ShapeMapping.toDomain(it, brushRegistry) }.toPersistentList(),
                 stamps = stampEntities.mapNotNull { StampMapping.toDomain(it, brushRegistry) }.toPersistentList(),
+                images = images.toPersistentList(),
             )
         }
     }
+
+    private data class Quintuple<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
 
     override fun enqueueDiff(diff: PageDiff) {
         writeQueue.enqueue(diff)

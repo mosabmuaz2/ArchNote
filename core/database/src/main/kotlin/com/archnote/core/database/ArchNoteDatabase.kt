@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import com.archnote.core.database.dao.MediaDao
 import com.archnote.core.database.dao.NotebookDao
 import com.archnote.core.database.dao.PageContentDao
 import com.archnote.core.database.dao.PageDao
@@ -94,6 +95,7 @@ abstract class ArchNoteDatabase : RoomDatabase() {
     abstract fun pageDao(): PageDao
     abstract fun pageContentDao(): PageContentDao
     abstract fun penSlotDao(): PenSlotDao
+    abstract fun mediaDao(): MediaDao
 }
 
 object DatabaseSeedFactory {
@@ -303,4 +305,5 @@ object DatabaseModule {
     @Provides fun providePageDao(db: ArchNoteDatabase): PageDao = db.pageDao()
     @Provides fun providePageContentDao(db: ArchNoteDatabase): PageContentDao = db.pageContentDao()
     @Provides fun providePenSlotDao(db: ArchNoteDatabase): PenSlotDao = db.penSlotDao()
+    @Provides fun provideMediaDao(db: ArchNoteDatabase): MediaDao = db.mediaDao()
 }

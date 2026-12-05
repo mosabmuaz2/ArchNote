@@ -4,11 +4,13 @@ import android.graphics.DashPathEffect as AndroidDashPathEffect
 import android.graphics.Matrix as AndroidMatrix
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Path as AndroidPath
+import android.graphics.RectF as AndroidRectF
 import android.graphics.Typeface
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -16,9 +18,12 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import com.archnote.core.model.LineStyle
 import com.archnote.core.sketch.DashedStrokeGeometry
+import com.archnote.core.sketch.ImageCrop
+import com.archnote.core.sketch.ImageGeometry
 import com.archnote.core.sketch.RecognizedShape
 import com.archnote.core.sketch.RulerState
 import com.archnote.core.sketch.ShapeGeometry
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.Canvas
@@ -89,10 +94,29 @@ data class RenderStrokeItem(
     val minY: Float,
     val maxX: Float,
     val maxY: Float,
+    val zIndex: Long = 0L,
     val lineStyle: LineStyle = LineStyle.SOLID,
     val displayColorArgb: Int = 0,
     val strokeWidthUnits: Float = 0f,
     val dashPolyline: ImmutableList<Point2D>? = null,
+)
+
+@Immutable
+data class RenderImageItem(
+    val id: String,
+    val zIndex: Long,
+    val mediaSha256: String,
+    val filePath: String,
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val rotationDeg: Float,
+    val crop: ImageCrop,
+    val minX: Float,
+    val minY: Float,
+    val maxX: Float,
+    val maxY: Float,
 )
 
 @Immutable
@@ -147,6 +171,8 @@ fun DrawingSurface(
     pageId: String,
     strokesRevision: Long,
     strokes: ImmutableList<RenderStrokeItem>,
+    images: ImmutableList<RenderImageItem> = kotlinx.collections.immutable.persistentListOf(),
+    imageBitmapCache: ImageBitmapCache? = null,
     selectedStrokeIds: ImmutableSet<String>,
     selectionBoundsWorld: Rect2D?,
     lassoDragOffsetWorld: Point2D,
@@ -155,6 +181,7 @@ fun DrawingSurface(
     handleItemsWorld: ImmutableList<RenderHandleItem> = kotlinx.collections.immutable.persistentListOf(),
     stampLabels: ImmutableList<RenderStampLabel> = kotlinx.collections.immutable.persistentListOf(),
     isSingleStampSelected: Boolean = false,
+    isSingleImageSelected: Boolean = false,
     rotationHandleWorld: Point2D? = null,
     transformBadgeText: String? = null,
     rulerState: State<RulerState>,
@@ -197,6 +224,7 @@ fun DrawingSurface(
     onLassoMove: (Point2D) -> Unit,
     onLassoUp: () -> Unit,
     onSingleFingerTap: () -> Unit,
+    onSingleFingerTapAt: (Point2D) -> Boolean = { false },
     onTwoFingerTapUndo: () -> Unit,
     onThreeFingerTapRedo: () -> Unit,
     modifier: Modifier = Modifier,
@@ -206,6 +234,18 @@ fun DrawingSurface(
     val context = LocalContext.current
     val density = LocalDensity.current
     val cacheGen by textureStore.generation.collectAsStateWithLifecycle()
+    val imageCacheGenState = imageBitmapCache?.generation?.collectAsStateWithLifecycle()
+    val imageCacheGen = imageCacheGenState?.value ?: 0
+
+    LaunchedEffect(images, imageBitmapCache) {
+        if (imageBitmapCache != null && images.isNotEmpty()) {
+            for (img in images) {
+                if (imageBitmapCache.getCached(img.mediaSha256) == null) {
+                    imageBitmapCache.loadIfNeeded(img.mediaSha256, img.filePath, Dispatchers.IO)
+                }
+            }
+        }
+    }
 
     val renderer = remember(textureStore, cacheGen) {
         CanvasStrokeRenderer.create(textureStore)
@@ -243,6 +283,11 @@ fun DrawingSurface(
         }
     }
     val dashEffectCache = remember { HashMap<Long, AndroidDashPathEffect>() }
+    val imageClipPath = remember { AndroidPath() }
+    val imageDestRect = remember { AndroidRectF() }
+    val imagePaint = remember {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
+    }
     val stampLabelPaint = remember {
         AndroidPaint().apply {
             isAntiAlias = true
@@ -294,6 +339,7 @@ fun DrawingSurface(
     val latestOnLassoMove by rememberUpdatedState(onLassoMove)
     val latestOnLassoUp by rememberUpdatedState(onLassoUp)
     val latestOnSingleTap by rememberUpdatedState(onSingleFingerTap)
+    val latestOnSingleTapAt by rememberUpdatedState(onSingleFingerTapAt)
     val latestOnUndo by rememberUpdatedState(onTwoFingerTapUndo)
     val latestOnRedo by rememberUpdatedState(onThreeFingerTapRedo)
     val latestPageW by rememberUpdatedState(pageWidthUnits)
@@ -305,6 +351,7 @@ fun DrawingSurface(
     val latestSelectionBounds by rememberUpdatedState(selectionBoundsWorld)
     val latestSelectedIds by rememberUpdatedState(selectedStrokeIds)
     val latestIsSingleStampSelected by rememberUpdatedState(isSingleStampSelected)
+    val latestIsSingleImageSelected by rememberUpdatedState(isSingleImageSelected)
     val latestShapeHandles by rememberUpdatedState(shapeHandlesWorld)
     val latestHandleItems by rememberUpdatedState(handleItemsWorld)
     val latestStampLabels by rememberUpdatedState(stampLabels)
@@ -391,6 +438,38 @@ fun DrawingSurface(
             val highlightPaint = if (paperType == PaperType.SMART_DARK) highlightDarkPaint else highlightLightPaint
 
             if (clipRight > clipLeft && clipBottom > clipTop) {
+                // Touch imageCacheGen in draw scope so Canvas invalidates immediately when async bitmap decode completes
+                @Suppress("UNUSED_VARIABLE")
+                val cacheTick = imageCacheGen
+                val minHighlightOrInkZ = strokes.minOfOrNull { it.zIndex } ?: Long.MAX_VALUE
+
+                // Layer 2b: Background Images (zIndex <= minStrokeZ — behind highlighters & ink)
+                if (images.isNotEmpty() && imageBitmapCache != null) {
+                    nativeCanvas.withSave {
+                        clipRect(clipLeft, clipTop, clipRight, clipBottom)
+                        images.fastForEach { img ->
+                            if (img.zIndex < minHighlightOrInkZ) {
+                                val isSel = img.id in selectedStrokeIds
+                                val dx = if (isSel) lassoDragOffsetWorld.x else 0f
+                                val dy = if (isSel) lassoDragOffsetWorld.y else 0f
+                                if (isSel || (img.maxX >= cullMinX && img.minX <= cullMaxX && img.maxY >= cullMinY && img.minY <= cullMaxY)) {
+                                    imageBitmapCache.getCached(img.mediaSha256)?.let { bmp ->
+                                        drawPlacedImageNative(
+                                            nativeCanvas = this,
+                                            bitmap = bmp,
+                                            img = img,
+                                            mat = if (isSel && hasDragOffset) selectedMoveMatrix else worldToScreenMatrix,
+                                            clipPath = imageClipPath,
+                                            destRect = imageDestRect,
+                                            paint = imagePaint,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Layer 3: Behind-ink Smart Highlighters composited in one saveLayer, clipped strictly to paper bounds
                 val hasHighlights = strokes.any { it.layer == InkLayer.HIGHLIGHT } ||
                     pendingStrokes.any { it.layer == InkLayer.HIGHLIGHT }
@@ -459,10 +538,37 @@ fun DrawingSurface(
                     }
                 }
 
-                // Layer 4: Standard Dry Ink (always ABOVE highlighters, clipped strictly to paper bounds)
+                // Layer 4: Standard Dry Ink + Foreground Images (interleaved by zIndex, clipped strictly to paper bounds)
                 nativeCanvas.withSave {
                     clipRect(clipLeft, clipTop, clipRight, clipBottom)
-                    if (!hasDragOffset) {
+                    val fgImages = if (images.isNotEmpty() && imageBitmapCache != null) {
+                        images.filter { it.zIndex >= minHighlightOrInkZ }
+                    } else {
+                        emptyList()
+                    }
+                    var fgIdx = 0
+
+                    fun flushForegroundImagesUpTo(targetZ: Long) {
+                        while (fgIdx < fgImages.size && fgImages[fgIdx].zIndex <= targetZ) {
+                            val img = fgImages[fgIdx++]
+                            val isSel = img.id in selectedStrokeIds
+                            if (isSel || (img.maxX >= cullMinX && img.minX <= cullMaxX && img.maxY >= cullMinY && img.minY <= cullMaxY)) {
+                                imageBitmapCache?.getCached(img.mediaSha256)?.let { bmp ->
+                                    drawPlacedImageNative(
+                                        nativeCanvas = this,
+                                        bitmap = bmp,
+                                        img = img,
+                                        mat = if (isSel && hasDragOffset) selectedMoveMatrix else worldToScreenMatrix,
+                                        clipPath = imageClipPath,
+                                        destRect = imageDestRect,
+                                        paint = imagePaint,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (!hasDragOffset && fgImages.isEmpty()) {
                         concat(worldToScreenMatrix)
                         strokes.fastForEach { item ->
                             if (item.layer == InkLayer.INK &&
@@ -518,8 +624,9 @@ fun DrawingSurface(
                     } else {
                         strokes.fastForEach { item ->
                             if (item.layer == InkLayer.INK) {
+                                flushForegroundImagesUpTo(item.zIndex)
                                 val isSelected = item.id in selectedStrokeIds
-                                val mat = if (isSelected) selectedMoveMatrix else worldToScreenMatrix
+                                val mat = if (isSelected && hasDragOffset) selectedMoveMatrix else worldToScreenMatrix
                                 val visible = isSelected ||
                                     (item.maxX >= cullMinX && item.minX <= cullMaxX &&
                                         item.maxY >= cullMinY && item.minY <= cullMaxY)
@@ -550,6 +657,7 @@ fun DrawingSurface(
                                 }
                             }
                         }
+                        flushForegroundImagesUpTo(Long.MAX_VALUE)
                         pendingStrokes.fastForEach { pending ->
                             if (pending.layer == InkLayer.INK) {
                                 withSave {
@@ -693,8 +801,9 @@ fun DrawingSurface(
                     }
                 }
 
-                // External Side Move Handle + External Rotation Handle for selected engineering stamps
-                if (isSingleStampSelected) {
+                // External Side Move Handle + External Rotation Handle for selected engineering stamps or images
+                val showExternalControls = isSingleStampSelected || isSingleImageSelected
+                if (showExternalControls) {
                     val sideOffsetPx = 42f * density.density
                     val placeOnLeft = (br.x + sideOffsetPx + 24f * density.density) > size.width
                     val moveAnchorX = if (placeOnLeft) tl.x else br.x
@@ -732,10 +841,10 @@ fun DrawingSurface(
                     drawLine(archColors.primary, Offset(moveScr.x + tip, moveScr.y + arm - tip), Offset(moveScr.x, moveScr.y + arm), strokeWidth = 1.6f * density.density, cap = StrokeCap.Round)
                 }
 
-                // Stamp / selection rotation handle (offset cleanly above top-center, DESIGN_SYSTEM §9.6)
-                if (rotationHandleWorld != null || isSingleStampSelected) {
+                // Stamp / image / selection rotation handle (offset cleanly above top-center, DESIGN_SYSTEM §9.6)
+                if (rotationHandleWorld != null || showExternalControls) {
                     val topCenter = Offset((tl.x + br.x) * 0.5f, tl.y)
-                    val rotScreen = if (isSingleStampSelected) {
+                    val rotScreen = if (showExternalControls) {
                         Offset(topCenter.x, (tl.y - 38f * density.density).coerceAtLeast(24f * density.density))
                     } else {
                         cameraState.worldToScreen(
@@ -749,7 +858,7 @@ fun DrawingSurface(
                         end = rotScreen,
                         strokeWidth = 1.5f * density.density,
                     )
-                    val rotR = if (isSingleStampSelected) 13f * density.density else handleRadius * 1.1f
+                    val rotR = if (showExternalControls) 13f * density.density else handleRadius * 1.1f
                     drawCircle(color = archColors.surface, radius = rotR, center = rotScreen)
                     drawCircle(
                         color = archColors.primary,
@@ -757,7 +866,7 @@ fun DrawingSurface(
                         center = rotScreen,
                         style = ComposeStrokeStyle(width = 2f * density.density),
                     )
-                    if (isSingleStampSelected) {
+                    if (showExternalControls) {
                         val arcR = 5.5f * density.density
                         drawArc(
                             color = archColors.primary,
@@ -942,7 +1051,7 @@ fun DrawingSurface(
                         val worldPt = cameraState.screenToWorld(screenPos.x, screenPos.y)
                         val hitWorld = hitPx / cameraState.worldToScreenScale.coerceAtLeast(1e-4f)
 
-                        if (latestIsSingleStampSelected) {
+                        if (latestIsSingleStampSelected || latestIsSingleImageSelected) {
                             val tl = cameraState.worldToScreen(bounds.left, bounds.top)
                             val br = cameraState.worldToScreen(bounds.right, bounds.bottom)
                             val sideOffsetPx = 42f * density.density
@@ -1100,7 +1209,12 @@ fun DrawingSurface(
                                 }
                             }
                         },
-                        onSingleFingerTap = { latestOnSingleTap() },
+                        onSingleFingerTap = { pos ->
+                            val worldPt = cameraState.screenToWorld(pos.x, pos.y)
+                            if (!latestOnSingleTapAt(worldPt)) {
+                                latestOnSingleTap()
+                            }
+                        },
                         onDoubleFingerTap = {
                             val vp = latestViewportSize
                             cameraState.toggleFitWidth(
@@ -1220,6 +1334,47 @@ private enum class ActiveExternalHandle {
     ROTATE,
     PARAMETRIC,
     LABEL_TAP,
+}
+
+private fun drawPlacedImageNative(
+    nativeCanvas: android.graphics.Canvas,
+    bitmap: android.graphics.Bitmap,
+    img: RenderImageItem,
+    mat: AndroidMatrix,
+    clipPath: AndroidPath,
+    destRect: AndroidRectF,
+    paint: AndroidPaint,
+) {
+    val cx = img.x + img.width * 0.5f
+    val cy = img.y + img.height * 0.5f
+    val hw = img.width * 0.5f
+    val hh = img.height * 0.5f
+    val srcRect = ImageGeometry.fullSourceRectInFrameLocal(img.width, img.height, img.crop)
+
+    nativeCanvas.withSave {
+        concat(mat)
+        translate(cx, cy)
+        if (img.rotationDeg != 0f) rotate(img.rotationDeg)
+
+        val poly = img.crop.freehandPolygon
+        if (poly != null && poly.size >= 3) {
+            val fullW = srcRect.width
+            val fullH = srcRect.height
+            clipPath.reset()
+            poly.forEachIndexed { idx, p ->
+                val lx = srcRect.left + p.x * fullW
+                val ly = srcRect.top + p.y * fullH
+                if (idx == 0) clipPath.moveTo(lx, ly) else clipPath.lineTo(lx, ly)
+            }
+            clipPath.close()
+            clipPath(clipPath)
+        } else {
+            clipRect(-hw, -hh, hw, hh)
+        }
+
+        destRect.set(srcRect.left, srcRect.top, srcRect.right, srcRect.bottom)
+        drawBitmap(bitmap, null, destRect, paint)
+    }
 }
 
 private fun drawDashedPolylineNative(

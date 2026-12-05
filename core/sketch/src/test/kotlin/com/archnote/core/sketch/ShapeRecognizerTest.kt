@@ -89,6 +89,61 @@ class ShapeRecognizerTest {
         assertThat(shape.arrowHeadUnits).isNotNull()
     }
 
+    @Test
+    fun fastBowedAsymmetricArrowIsDetected() {
+        // Bowed shaft + asymmetric V-head drawn in one rapid stroke
+        val pts = path(
+            p(0f, 0f),
+            p(160f, -18f),
+            p(320f, 3f),
+            p(255f, -45f),
+            p(318f, 4f),
+            p(235f, 65f),
+        )
+        val shape = recognizer.recognize(pts)
+        assertThat(shape?.kind).isEqualTo(ShapeKind.ARROW)
+        assertThat(shape!!.points[1].x).isWithin(12f).of(320f)
+    }
+
+    @Test
+    fun loopedTriangularHeadArrowIsDetected() {
+        // Shaft -> upper barb -> across to lower barb -> back near tip
+        val pts = path(
+            p(50f, 300f),
+            p(420f, 300f),
+            p(350f, 240f),
+            p(360f, 355f),
+            p(418f, 304f),
+        )
+        val shape = recognizer.recognize(pts)
+        assertThat(shape?.kind).isEqualTo(ShapeKind.ARROW)
+    }
+
+    @Test
+    fun oneSidedHarpoonHookArrowIsDetected() {
+        // Fast single-stroke harpoon/hook arrow (shaft + one backward barb)
+        val pts = path(
+            p(100f, 200f),
+            p(450f, 200f),
+            p(375f, 150f),
+        )
+        val shape = recognizer.recognize(pts)
+        assertThat(shape?.kind).isEqualTo(ShapeKind.ARROW)
+        assertThat(shape!!.points[1].x).isWithin(8f).of(450f)
+    }
+
+    @Test
+    fun rightAngleLCornerIsNotMisclassifiedAsArrow() {
+        // 90-degree corner (not an acute backward hook) must not become an arrow
+        val pts = path(
+            p(100f, 100f),
+            p(400f, 100f),
+            p(400f, 300f),
+        )
+        val shape = recognizer.recognize(pts)
+        assertThat(shape?.kind).isNotEqualTo(ShapeKind.ARROW)
+    }
+
     // ---- Circle / Ellipse ----
 
     @Test
@@ -146,6 +201,58 @@ class ShapeRecognizerTest {
     @Test
     fun nearlySquareBecomesExactSquare() {
         val shape = recognizer.recognize(path(p(0f, 0f), p(250f, 0f), p(250f, 242f), p(0f, 242f), p(0f, 0f)))
+        assertThat(shape?.kind).isEqualTo(ShapeKind.RECTANGLE)
+        val pts = shape!!.points
+        val w = hypot((pts[1].x - pts[0].x).toDouble(), (pts[1].y - pts[0].y).toDouble())
+        val h = hypot((pts[3].x - pts[0].x).toDouble(), (pts[3].y - pts[0].y).toDouble())
+        assertThat(w).isWithin(0.5).of(h)
+    }
+
+    @Test
+    fun fastRoundedCornerRectangleSnapsToExactNinetyDegrees() {
+        // Fast hand-drawn rectangle with bevelled/rounded corners (8 vertices)
+        val pts = path(
+            p(25f, 0f),
+            p(275f, 0f),
+            p(300f, 25f),
+            p(300f, 175f),
+            p(275f, 200f),
+            p(25f, 200f),
+            p(0f, 175f),
+            p(0f, 25f),
+            p(25f, 0f),
+        )
+        val shape = recognizer.recognize(pts)
+        assertThat(shape?.kind).isEqualTo(ShapeKind.RECTANGLE)
+    }
+
+    @Test
+    fun fastRectangleWithOpenGapAndOvershootSnapsCleanly() {
+        // Open gap at closure + overshoot tail past start corner
+        val openGap = recognizer.recognize(
+            path(p(0f, 0f), p(320f, 4f), p(315f, 210f), p(5f, 205f), p(8f, 35f)),
+        )
+        assertThat(openGap?.kind).isEqualTo(ShapeKind.RECTANGLE)
+
+        val overshoot = recognizer.recognize(
+            path(p(0f, 0f), p(300f, 0f), p(300f, 200f), p(0f, 200f), p(0f, 0f), p(90f, 2f)),
+        )
+        assertThat(overshoot?.kind).isEqualTo(ShapeKind.RECTANGLE)
+    }
+
+    @Test
+    fun skewedFourSidedRectangleWithSeventyToOneTenAnglesSnapsToRectangle() {
+        val shape = recognizer.recognize(
+            path(p(0f, 0f), p(320f, 10f), p(290f, 220f), p(15f, 215f), p(0f, 0f)),
+        )
+        assertThat(shape?.kind).isEqualTo(ShapeKind.RECTANGLE)
+    }
+
+    @Test
+    fun nearSquareWithinFifteenPercentSnapsToExactSquare() {
+        val shape = recognizer.recognize(
+            path(p(0f, 0f), p(260f, 0f), p(260f, 230f), p(0f, 230f), p(0f, 0f)),
+        )
         assertThat(shape?.kind).isEqualTo(ShapeKind.RECTANGLE)
         val pts = shape!!.points
         val w = hypot((pts[1].x - pts[0].x).toDouble(), (pts[1].y - pts[0].y).toDouble())

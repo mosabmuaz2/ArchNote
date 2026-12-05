@@ -477,4 +477,80 @@ object ArchNoteIcons {
             }
         }
     }
+
+    val Image: ImageVector by lazy {
+        icon("Image") {
+            strokePath {
+                moveTo(4f, 5f)
+                horizontalLineTo(20f)
+                verticalLineTo(19f)
+                horizontalLineTo(4f)
+                close()
+                moveTo(4.5f, 16.5f)
+                lineTo(9.5f, 11.5f)
+                lineTo(13.5f, 15.5f)
+                lineTo(16f, 13f)
+                lineTo(19.5f, 16.5f)
+            }
+            strokePath(fill = true) {
+                moveTo(10f, 8.5f)
+                arcTo(1.2f, 1.2f, 0f, true, true, 7.6f, 8.5f)
+                arcTo(1.2f, 1.2f, 0f, true, true, 10f, 8.5f)
+            }
+        }
+    }
+
+    val Camera: ImageVector by lazy {
+        icon("Camera") {
+            strokePath {
+                moveTo(4f, 8f)
+                horizontalLineTo(7.5f)
+                lineTo(9f, 5.5f)
+                horizontalLineTo(15f)
+                lineTo(16.5f, 8f)
+                horizontalLineTo(20f)
+                verticalLineTo(18.5f)
+                horizontalLineTo(4f)
+                close()
+                moveTo(15f, 13f)
+                arcTo(3f, 3f, 0f, true, true, 9f, 13f)
+                arcTo(3f, 3f, 0f, true, true, 15f, 13f)
+            }
+        }
+    }
+
+    val Paste: ImageVector by lazy {
+        icon("Paste") {
+            strokePath {
+                moveTo(9f, 4.5f)
+                horizontalLineTo(15f)
+                verticalLineTo(7f)
+                horizontalLineTo(9f)
+                close()
+                moveTo(9f, 5.5f)
+                horizontalLineTo(6f)
+                verticalLineTo(20f)
+                horizontalLineTo(18f)
+                verticalLineTo(5.5f)
+                horizontalLineTo(15f)
+                moveTo(9f, 11.5f)
+                horizontalLineTo(15f)
+                moveTo(9f, 15f)
+                horizontalLineTo(13.5f)
+            }
+        }
+    }
+
+    val Crop: ImageVector by lazy {
+        icon("Crop") {
+            strokePath {
+                moveTo(7f, 3.5f)
+                verticalLineTo(17f)
+                horizontalLineTo(20.5f)
+                moveTo(3.5f, 7f)
+                horizontalLineTo(17f)
+                verticalLineTo(20.5f)
+            }
+        }
+    }
 }

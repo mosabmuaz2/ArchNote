@@ -64,3 +64,21 @@ interface SettingsRepository {
     suspend fun setPressureSensitivity(sensitivity: PressureSensitivity)
     suspend fun setScribbleToErase(enabled: Boolean)
 }
+
+data class ImportedImageMedia(
+    val sha256: String,
+    val filePath: String,
+    val widthPx: Int,
+    val heightPx: Int,
+)
+
+data class CameraCaptureTarget(
+    val contentUri: String,
+    val tempFilePath: String,
+)
+
+interface MediaRepository {
+    suspend fun importFromUri(uriString: String): ImportedImageMedia?
+    suspend fun createTempCameraOutput(): CameraCaptureTarget
+    suspend fun deleteTempFile(tempFilePath: String)
+}

@@ -8,6 +8,7 @@ import com.archnote.core.database.entity.StrokeEntity
 import com.archnote.core.domain.EngineeringStamp
 import com.archnote.core.domain.InkStroke
 import com.archnote.core.domain.PageDiff
+import com.archnote.core.domain.PlacedImage
 import com.archnote.core.domain.VectorShape
 import com.archnote.core.ink.StrokeCodec
 import kotlinx.coroutines.CompletableDeferred
@@ -130,6 +131,14 @@ class PageWriteQueue @Inject constructor(
             batch.stampDeletes.remove(stamp.id)
             batch.stampUpserts[stamp.id] = stamp
         }
+        for (removedId in diff.removedImageIds) {
+            batch.imageUpserts.remove(removedId)
+            batch.imageDeletes.add(removedId)
+        }
+        for (img in diff.addedImages + diff.updatedImages) {
+            batch.imageDeletes.remove(img.id)
+            batch.imageUpserts[img.id] = img
+        }
     }
 
     private suspend fun persistBatch(batch: MutablePageBatch) {
@@ -140,6 +149,9 @@ class PageWriteQueue @Inject constructor(
                 batch.stampUpserts.values.map { StampMapping.toEntity(batch.pageId, it) },
             )
         }
+        val imageEntities = withContext(defaultDispatcher) {
+            batch.imageUpserts.values.map { ImageMapping.toEntity(batch.pageId, it) }
+        }
         withContext(ioDispatcher) {
             pageContentDao.applyContentDiff(
                 pageId = batch.pageId,
@@ -149,6 +161,8 @@ class PageWriteQueue @Inject constructor(
                 shapeIdsToDelete = batch.shapeDeletes.toList(),
                 stampsToUpsert = stampEntities,
                 stampIdsToDelete = batch.stampDeletes.toList(),
+                imagesToUpsert = imageEntities,
+                imageIdsToDelete = batch.imageDeletes.toList(),
                 nextZIndex = batch.nextZIndex,
                 now = clock.nowMillis(),
             )
@@ -183,6 +197,8 @@ class PageWriteQueue @Inject constructor(
         val shapeDeletes: LinkedHashSet<String> = LinkedHashSet(),
         val stampUpserts: LinkedHashMap<String, EngineeringStamp> = LinkedHashMap(),
         val stampDeletes: LinkedHashSet<String> = LinkedHashSet(),
+        val imageUpserts: LinkedHashMap<String, PlacedImage> = LinkedHashMap(),
+        val imageDeletes: LinkedHashSet<String> = LinkedHashSet(),
     )
 
     companion object {

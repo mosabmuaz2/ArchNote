@@ -8,6 +8,7 @@ import com.archnote.core.model.LineStyle
 import com.archnote.core.model.ShapeKind
 import com.archnote.core.model.StampKind
 import com.archnote.core.model.StampParams
+import com.archnote.core.sketch.ImageCrop
 import com.archnote.core.sketch.Point2D
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.persistentListOf
@@ -78,12 +79,32 @@ data class EngineeringStamp(
     val updatedAt: Long,
 ) : CanvasObject
 
+/**
+ * Placed image (Phase 3A) referencing content-addressed media in `files/media/images/{sha256}.webp`.
+ * [crop] holds normalized `[0, 1]` bounds + optional freehand clip polygon (original pixels retained).
+ */
+data class PlacedImage(
+    override val id: ObjectId,
+    override val zIndex: Long,
+    override val bounds: ImmutableBox,
+    val mediaSha256: String,
+    val filePath: String,
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val rotationDeg: Float,
+    val crop: ImageCrop = ImageCrop(),
+    val updatedAt: Long,
+) : CanvasObject
+
 data class PageContent(
     val strokes: PersistentList<InkStroke> = persistentListOf(),
     val shapes: PersistentList<VectorShape> = persistentListOf(),
     val stamps: PersistentList<EngineeringStamp> = persistentListOf(),
+    val images: PersistentList<PlacedImage> = persistentListOf(),
 ) {
-    val isEmpty: Boolean get() = strokes.isEmpty() && shapes.isEmpty() && stamps.isEmpty()
+    val isEmpty: Boolean get() = strokes.isEmpty() && shapes.isEmpty() && stamps.isEmpty() && images.isEmpty()
 }
 
 data class PageDiff(
@@ -98,11 +119,15 @@ data class PageDiff(
     val addedStamps: List<EngineeringStamp> = emptyList(),
     val removedStampIds: List<ObjectId> = emptyList(),
     val updatedStamps: List<EngineeringStamp> = emptyList(),
+    val addedImages: List<PlacedImage> = emptyList(),
+    val removedImageIds: List<ObjectId> = emptyList(),
+    val updatedImages: List<PlacedImage> = emptyList(),
 ) {
     val isEmpty: Boolean
         get() = addedStrokes.isEmpty() && removedStrokeIds.isEmpty() && updatedStrokes.isEmpty() &&
             addedShapes.isEmpty() && removedShapeIds.isEmpty() && updatedShapes.isEmpty() &&
-            addedStamps.isEmpty() && removedStampIds.isEmpty() && updatedStamps.isEmpty()
+            addedStamps.isEmpty() && removedStampIds.isEmpty() && updatedStamps.isEmpty() &&
+            addedImages.isEmpty() && removedImageIds.isEmpty() && updatedImages.isEmpty()
 
     companion object {
         private fun <T : CanvasObject> diffLists(
@@ -137,6 +162,7 @@ data class PageDiff(
             val (addedStrokes, removedStrokes, updatedStrokes) = diffLists(previous.strokes, current.strokes)
             val (addedShapes, removedShapes, updatedShapes) = diffLists(previous.shapes, current.shapes)
             val (addedStamps, removedStamps, updatedStamps) = diffLists(previous.stamps, current.stamps)
+            val (addedImages, removedImages, updatedImages) = diffLists(previous.images, current.images)
 
             return PageDiff(
                 pageId = pageId,
@@ -150,6 +176,9 @@ data class PageDiff(
                 addedStamps = addedStamps,
                 removedStampIds = removedStamps,
                 updatedStamps = updatedStamps,
+                addedImages = addedImages,
+                removedImageIds = removedImages,
+                updatedImages = updatedImages,
             )
         }
     }

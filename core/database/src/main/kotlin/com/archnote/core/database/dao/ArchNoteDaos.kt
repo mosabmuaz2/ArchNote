@@ -6,6 +6,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
+import com.archnote.core.database.entity.ImageEntity
+import com.archnote.core.database.entity.MediaEntity
 import com.archnote.core.database.entity.NotebookEntity
 import com.archnote.core.database.entity.PageEntity
 import com.archnote.core.database.entity.PenSlotEntity
@@ -125,6 +127,15 @@ interface PageContentDao {
     @Query("DELETE FROM stamps WHERE id IN (:ids)")
     suspend fun deleteStamps(ids: List<String>)
 
+    @Query("SELECT * FROM images WHERE page_id = :pageId ORDER BY z_index ASC")
+    suspend fun loadImages(pageId: String): List<ImageEntity>
+
+    @Upsert
+    suspend fun upsertImages(images: List<ImageEntity>)
+
+    @Query("DELETE FROM images WHERE id IN (:ids)")
+    suspend fun deleteImages(ids: List<String>)
+
     @Transaction
     suspend fun applyContentDiff(
         pageId: String,
@@ -134,15 +145,19 @@ interface PageContentDao {
         shapeIdsToDelete: List<String>,
         stampsToUpsert: List<StampEntity> = emptyList(),
         stampIdsToDelete: List<String> = emptyList(),
+        imagesToUpsert: List<ImageEntity> = emptyList(),
+        imageIdsToDelete: List<String> = emptyList(),
         nextZIndex: Long,
         now: Long,
     ) {
         strokeIdsToDelete.chunked(500).forEach { deleteStrokes(it) }
         shapeIdsToDelete.chunked(500).forEach { deleteShapes(it) }
         stampIdsToDelete.chunked(500).forEach { deleteStamps(it) }
+        imageIdsToDelete.chunked(500).forEach { deleteImages(it) }
         if (strokesToUpsert.isNotEmpty()) upsertStrokes(strokesToUpsert)
         if (shapesToUpsert.isNotEmpty()) upsertShapes(shapesToUpsert)
         if (stampsToUpsert.isNotEmpty()) upsertStamps(stampsToUpsert)
+        if (imagesToUpsert.isNotEmpty()) upsertImages(imagesToUpsert)
         bumpPageVersion(pageId, nextZIndex, now)
     }
 
@@ -180,4 +195,16 @@ interface PenSlotDao {
 
     @Upsert
     suspend fun upsert(slot: PenSlotEntity)
+}
+
+@Dao
+interface MediaDao {
+    @Upsert
+    suspend fun upsert(media: MediaEntity)
+
+    @Query("SELECT * FROM media WHERE sha256 = :sha256")
+    suspend fun getByHash(sha256: String): MediaEntity?
+
+    @Query("SELECT * FROM media WHERE sha256 IN (:hashes)")
+    suspend fun getByHashes(hashes: List<String>): List<MediaEntity>
 }

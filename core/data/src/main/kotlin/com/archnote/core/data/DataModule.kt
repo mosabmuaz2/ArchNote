@@ -6,6 +6,7 @@ import com.archnote.core.common.DefaultDispatcher
 import com.archnote.core.common.IoDispatcher
 import com.archnote.core.common.MainDispatcher
 import com.archnote.core.common.SystemClock
+import com.archnote.core.domain.MediaRepository
 import com.archnote.core.domain.NotebookRepository
 import com.archnote.core.domain.PageRepository
 import com.archnote.core.domain.PenSlotRepository
@@ -13,6 +14,7 @@ import com.archnote.core.domain.SettingsRepository
 import com.archnote.core.ink.AppTextureBitmapStore
 import com.archnote.core.ink.BrushRegistry
 import com.archnote.core.ink.DisplayInkMapper
+import com.archnote.core.ink.ImageBitmapCache
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -41,6 +43,10 @@ abstract class DataBindingsModule {
     @Binds
     @Singleton
     abstract fun bindSettingsRepository(impl: SettingsRepositoryImpl): SettingsRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindMediaRepository(impl: MediaRepositoryImpl): MediaRepository
 }
 
 @Module
@@ -77,4 +83,8 @@ object CoreProvidesModule {
     @Provides
     @Singleton
     fun provideDisplayInkMapper(): DisplayInkMapper = DisplayInkMapper()
+
+    @Provides
+    @Singleton
+    fun provideImageBitmapCache(): ImageBitmapCache = ImageBitmapCache()
 }

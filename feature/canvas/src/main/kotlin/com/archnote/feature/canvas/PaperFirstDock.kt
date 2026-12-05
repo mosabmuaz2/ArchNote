@@ -70,6 +70,7 @@ fun FloatingPenDock(
     state: EditorChromeUiState,
     isPinned: Boolean,
     isStampPickerOpen: Boolean,
+    isImagePickerOpen: Boolean = false,
     anchor: DockAnchor,
     isCompact: Boolean,
     displayInkMapper: DisplayInkMapper,
@@ -81,6 +82,7 @@ fun FloatingPenDock(
     onRulerClick: () -> Unit,
     onLineStyleClick: () -> Unit,
     onStampsClick: () -> Unit,
+    onImageClick: () -> Unit = {},
     onQuickColorClick: (Int) -> Unit,
     onTogglePin: () -> Unit,
     modifier: Modifier = Modifier,
@@ -242,7 +244,22 @@ fun FloatingPenDock(
                 onClick = onLassoClick,
             )
 
-            // Engineering cluster: Ruler, Line Style (when supported), & Stamps — Engineering Mode only
+            // Image insertion tool (available in BOTH Study & Engineering modes per Phase 3A)
+            if (!isEngineering) {
+                DockSeparator(
+                    isVertical = isVertical,
+                    modifier = dockItemPad,
+                )
+                DockIconButton(
+                    icon = ArchNoteIcons.Image,
+                    contentDesc = "Insert image",
+                    selected = isImagePickerOpen,
+                    onClick = onImageClick,
+                    modifier = dockItemPad,
+                )
+            }
+
+            // Engineering cluster: Ruler, Line Style (when supported), Stamps & Image — Engineering Mode only
             if (isEngineering) {
                 DockSeparator(
                     isVertical = isVertical,
@@ -269,6 +286,13 @@ fun FloatingPenDock(
                     contentDesc = "Engineering stamps",
                     selected = isStampPickerOpen,
                     onClick = onStampsClick,
+                    modifier = dockItemPad,
+                )
+                DockIconButton(
+                    icon = ArchNoteIcons.Image,
+                    contentDesc = "Insert image",
+                    selected = isImagePickerOpen,
+                    onClick = onImageClick,
                     modifier = dockItemPad,
                 )
             }
