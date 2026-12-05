@@ -1,0 +1,467 @@
+package com.archnote.core.ink
+
+import android.graphics.Matrix as AndroidMatrix
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.toRect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStrokeStyle
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.withSaveLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.util.fastForEach
+import androidx.core.graphics.withSave
+import androidx.ink.authoring.compose.InProgressStrokes
+import androidx.ink.brush.Brush
+import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import androidx.ink.strokes.Stroke
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.archnote.core.designsystem.LocalArchNoteColors
+import com.archnote.core.designsystem.PaperPalettes
+import com.archnote.core.ink.PaperTemplateRenderer.drawPageAndTemplate
+import com.archnote.core.model.InkLayer
+import com.archnote.core.model.PaperType
+import com.archnote.core.model.TemplateType
+import com.archnote.core.sketch.Point2D
+import com.archnote.core.sketch.Rect2D
+import com.archnote.core.sketch.SketchGeometry
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentSetOf
+
+@Immutable
+data class RenderStrokeItem(
+    val id: String,
+    val displayStroke: Stroke,
+    val layer: InkLayer,
+    val minX: Float,
+    val minY: Float,
+    val maxX: Float,
+    val maxY: Float,
+)
+
+/**
+ * Flicker-free Wet + Dry Ink Canvas with verified Spike S-1 Hardware Palm Rejection.
+ *
+ * Layer stack (PROJECT_SPEC §4.2):
+ * 0. Desk background
+ * 1. Paper surface + shadow
+ * 2. Crisp zoom-independent template (Blank / 5mm Grid / Dotted / Ruled / Isometric 30°)
+ * 3. Behind-ink Smart Highlighter dry layer (`BlendMode.Multiply` light / `BlendMode.Screen` Smart Dark)
+ * 4. Standard Dry Ink layer (spatial viewport culling + synchronous pending handoff buffer)
+ * 5. Selection & Eraser overlay (draw-phase state reads, zero recompositions)
+ * 6. Wet ink (`InProgressStrokes` front-buffered low-latency layer)
+ * 7. Top `InputRouter` with `pointerInputWithSiblingFallthrough` (hardware palm rejection!)
+ */
+@Composable
+fun DrawingSurface(
+    strokes: ImmutableList<RenderStrokeItem>,
+    selectedStrokeIds: ImmutableSet<String>,
+    selectionBoundsWorld: Rect2D?,
+    lassoDragOffsetWorld: Point2D,
+    activeLassoPolygonWorld: ImmutableList<Point2D>,
+    paperType: PaperType,
+    templateType: TemplateType,
+    pageWidthUnits: Float,
+    pageHeightUnits: Float,
+    cameraState: CameraState,
+    textureStore: AppTextureBitmapStore,
+    currentWetBrush: Brush,
+    isStylusInkingTool: Boolean,
+    isHighlighterTool: Boolean,
+    isEraserTool: Boolean,
+    isLassoTool: Boolean,
+    eraserRadiusUnits: Float,
+    onStrokesFinished: (List<Stroke>) -> Unit,
+    onStylusDown: () -> Unit,
+    onEraseStart: (Point2D) -> Unit,
+    onEraseMove: (Point2D) -> Unit,
+    onEraseEnd: () -> Unit,
+    onLassoDown: (Point2D) -> Unit,
+    onLassoMove: (Point2D) -> Unit,
+    onLassoUp: () -> Unit,
+    onSingleFingerTap: () -> Unit,
+    onTwoFingerTapUndo: () -> Unit,
+    onThreeFingerTapRedo: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val archColors = LocalArchNoteColors.current
+    val paperPalette = PaperPalettes.forPaper(paperType)
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val cacheGen by textureStore.generation.collectAsStateWithLifecycle()
+
+    val renderer = remember(textureStore, cacheGen) {
+        CanvasStrokeRenderer.create(textureStore)
+    }
+
+    // Synchronous wet -> dry handoff buffer preventing 1-frame flicker (Ink skill mandatory rule)
+    var pendingStrokes by remember { mutableStateOf<List<Pair<Stroke, InkLayer>>>(emptyList()) }
+
+    SideEffect {
+        if (pendingStrokes.isNotEmpty()) {
+            val committedRefs = strokes.mapTo(HashSet(strokes.size)) { it.displayStroke }
+            val remaining = pendingStrokes.filter { (stroke, _) -> stroke !in committedRefs }
+            if (remaining.size != pendingStrokes.size) {
+                pendingStrokes = remaining
+            }
+        }
+    }
+
+    // Hoisted draw-loop objects (ZERO allocations inside onDraw per compose-expert skill)
+    val worldToScreenMatrix = remember { AndroidMatrix() }
+    val selectedMoveMatrix = remember { AndroidMatrix() }
+    val highlightLightPaint = remember { Paint().apply { blendMode = BlendMode.Multiply } }
+    val highlightDarkPaint = remember { Paint().apply { blendMode = BlendMode.Screen } }
+    val lassoPath = remember { Path() }
+    val lassoDashEffect = remember(density) {
+        PathEffect.dashPathEffect(floatArrayOf(6f * density.density, 4f * density.density), 0f)
+    }
+
+    // High-frequency eraser cursor state read ONLY in draw scope (never triggers recomposition)
+    val eraserCursorScreen = remember { mutableStateOf<Offset?>(null) }
+
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var initializedFit by remember { mutableStateOf(false) }
+
+    val xdpi = remember(context) { context.resources.displayMetrics.xdpi.takeIf { it > 0f } ?: 264f }
+    val routerState = remember(xdpi) { InputRouterState(xdpi = xdpi) }
+
+    // Stable remembered callbacks for long-lived pointerInput
+    val latestIsInking by rememberUpdatedState(isStylusInkingTool)
+    val latestIsHighlighter by rememberUpdatedState(isHighlighterTool)
+    val latestIsEraser by rememberUpdatedState(isEraserTool)
+    val latestIsLasso by rememberUpdatedState(isLassoTool)
+    val latestWetBrush by rememberUpdatedState(currentWetBrush)
+    val latestOnFinished by rememberUpdatedState(onStrokesFinished)
+    val latestOnStylusDown by rememberUpdatedState(onStylusDown)
+    val latestOnEraseStart by rememberUpdatedState(onEraseStart)
+    val latestOnEraseMove by rememberUpdatedState(onEraseMove)
+    val latestOnEraseEnd by rememberUpdatedState(onEraseEnd)
+    val latestOnLassoDown by rememberUpdatedState(onLassoDown)
+    val latestOnLassoMove by rememberUpdatedState(onLassoMove)
+    val latestOnLassoUp by rememberUpdatedState(onLassoUp)
+    val latestOnSingleTap by rememberUpdatedState(onSingleFingerTap)
+    val latestOnUndo by rememberUpdatedState(onTwoFingerTapUndo)
+    val latestOnRedo by rememberUpdatedState(onThreeFingerTapRedo)
+    val latestPageW by rememberUpdatedState(pageWidthUnits)
+    val latestPageH by rememberUpdatedState(pageHeightUnits)
+
+    val pointerToWorldMatrix = remember(cameraState.settledVersion, cameraState.pxPerUnit) {
+        cameraState.buildPointerEventToWorldComposeMatrix()
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(archColors.desk)
+            .onSizeChanged { newSize ->
+                viewportSize = newSize
+                if (!initializedFit && newSize.width > 0 && newSize.height > 0) {
+                    initializedFit = true
+                    cameraState.fitPageToWidth(
+                        viewportWidth = newSize.width.toFloat(),
+                        viewportHeight = newSize.height.toFloat(),
+                        pageWidthUnits = pageWidthUnits,
+                    )
+                }
+            },
+    ) {
+        // Layers 1..4: Paper, Template, Behind-Ink Highlighters, and Dry Ink
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val scale = cameraState.worldToScreenScale
+            val panX = cameraState.panX
+            val panY = cameraState.panY
+
+            // Layers 1 & 2: Paper + Crisp zoom-independent template with LOD
+            drawPageAndTemplate(
+                pageWidthUnits = pageWidthUnits,
+                pageHeightUnits = pageHeightUnits,
+                scale = scale,
+                panX = panX,
+                panY = panY,
+                palette = paperPalette,
+                template = templateType,
+            )
+
+            // Viewport bounds in world space for fast culling
+            val cullMinX = (0f - panX) / scale - 100f
+            val cullMinY = (0f - panY) / scale - 100f
+            val cullMaxX = (size.width - panX) / scale + 100f
+            val cullMaxY = (size.height - panY) / scale + 100f
+
+            cameraState.populateWorldToScreen(worldToScreenMatrix)
+            val hasDragOffset = lassoDragOffsetWorld.x != 0f || lassoDragOffsetWorld.y != 0f
+            if (hasDragOffset) {
+                selectedMoveMatrix.set(worldToScreenMatrix)
+                selectedMoveMatrix.preTranslate(lassoDragOffsetWorld.x, lassoDragOffsetWorld.y)
+            }
+
+            val nativeCanvas = drawContext.canvas.nativeCanvas
+            val canvasBounds = drawContext.size.toRect()
+            val highlightPaint = if (paperType == PaperType.SMART_DARK) highlightDarkPaint else highlightLightPaint
+
+            // Layer 5: Behind-ink Smart Highlighters composited in one saveLayer
+            val hasHighlights = strokes.any { it.layer == InkLayer.HIGHLIGHT } ||
+                pendingStrokes.any { it.second == InkLayer.HIGHLIGHT }
+            if (hasHighlights) {
+                drawContext.canvas.withSaveLayer(canvasBounds, highlightPaint) {
+                    strokes.fastForEach { item ->
+                        if (item.layer == InkLayer.HIGHLIGHT) {
+                            val isSelected = item.id in selectedStrokeIds
+                            val mat = if (isSelected && hasDragOffset) selectedMoveMatrix else worldToScreenMatrix
+                            val visible = isSelected ||
+                                (item.maxX >= cullMinX && item.minX <= cullMaxX && item.maxY >= cullMinY && item.minY <= cullMaxY)
+                            if (visible) {
+                                nativeCanvas.withSave {
+                                    renderer.draw(
+                                        canvas = this,
+                                        stroke = item.displayStroke,
+                                        strokeToScreenTransform = mat,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    pendingStrokes.fastForEach { (stroke, layer) ->
+                        if (layer == InkLayer.HIGHLIGHT) {
+                            nativeCanvas.withSave {
+                                renderer.draw(
+                                    canvas = this,
+                                    stroke = stroke,
+                                    strokeToScreenTransform = worldToScreenMatrix,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Layer 6: Standard Dry Ink (always ABOVE highlighters so ink stays crisp!)
+            strokes.fastForEach { item ->
+                if (item.layer == InkLayer.INK) {
+                    val isSelected = item.id in selectedStrokeIds
+                    val mat = if (isSelected && hasDragOffset) selectedMoveMatrix else worldToScreenMatrix
+                    val visible = isSelected ||
+                        (item.maxX >= cullMinX && item.minX <= cullMaxX && item.maxY >= cullMinY && item.minY <= cullMaxY)
+                    if (visible) {
+                        nativeCanvas.withSave {
+                            renderer.draw(
+                                canvas = this,
+                                stroke = item.displayStroke,
+                                strokeToScreenTransform = mat,
+                            )
+                        }
+                    }
+                }
+            }
+            pendingStrokes.fastForEach { (stroke, layer) ->
+                if (layer == InkLayer.INK) {
+                    nativeCanvas.withSave {
+                        renderer.draw(
+                            canvas = this,
+                            stroke = stroke,
+                            strokeToScreenTransform = worldToScreenMatrix,
+                        )
+                    }
+                }
+            }
+
+            // Layer 7: Lasso polygon, Selection bounding box, & Eraser cursor (draw-phase only)
+            if (activeLassoPolygonWorld.size >= 2) {
+                lassoPath.reset()
+                val first = cameraState.worldToScreen(activeLassoPolygonWorld[0].x, activeLassoPolygonWorld[0].y)
+                lassoPath.moveTo(first.x, first.y)
+                for (i in 1 until activeLassoPolygonWorld.size) {
+                    val pt = cameraState.worldToScreen(activeLassoPolygonWorld[i].x, activeLassoPolygonWorld[i].y)
+                    lassoPath.lineTo(pt.x, pt.y)
+                }
+                lassoPath.close()
+                drawPath(path = lassoPath, color = archColors.selectionTint)
+                drawPath(
+                    path = lassoPath,
+                    color = archColors.selectionStroke,
+                    style = ComposeStrokeStyle(width = 1.5f * density.density, pathEffect = lassoDashEffect),
+                )
+            }
+
+            if (selectionBoundsWorld != null) {
+                val moved = selectionBoundsWorld.translated(lassoDragOffsetWorld.x, lassoDragOffsetWorld.y)
+                val tl = cameraState.worldToScreen(moved.left, moved.top)
+                val br = cameraState.worldToScreen(moved.right, moved.bottom)
+                val boxSize = Size((br.x - tl.x).coerceAtLeast(4f), (br.y - tl.y).coerceAtLeast(4f))
+                drawRect(color = archColors.selectionTint, topLeft = tl, size = boxSize)
+                drawRect(
+                    color = archColors.selectionStroke,
+                    topLeft = tl,
+                    size = boxSize,
+                    style = ComposeStrokeStyle(width = 1.5f * density.density, pathEffect = lassoDashEffect),
+                )
+                // Corner visual handles (DESIGN_SYSTEM §9.6)
+                val handleRadius = 5f * density.density
+                val corners = listOf(
+                    tl,
+                    Offset(br.x, tl.y),
+                    Offset(tl.x, br.y),
+                    br,
+                )
+                corners.forEach { corner ->
+                    drawCircle(color = archColors.surface, radius = handleRadius, center = corner)
+                    drawCircle(
+                        color = archColors.selectionStroke,
+                        radius = handleRadius,
+                        center = corner,
+                        style = ComposeStrokeStyle(width = 1.5f * density.density),
+                    )
+                }
+            }
+
+            val eraserCenter = eraserCursorScreen.value
+            if (eraserCenter != null) {
+                val screenRadius = (eraserRadiusUnits * scale).coerceAtLeast(8f * density.density)
+                drawCircle(
+                    color = archColors.onSurfaceVariant,
+                    radius = screenRadius,
+                    center = eraserCenter,
+                    style = ComposeStrokeStyle(width = 1.25f * density.density),
+                )
+            }
+        }
+
+        // Layer 9: Front-buffered Wet Ink (`InProgressStrokes` 1.0.0 stable)
+        // Kept mounted so front-buffered surface stays warm; only stylus pen/highlighter events
+        // reach it unconsumed (verified by Spike S-1 + double-defense nextBrush gate).
+        key(cacheGen) {
+            InProgressStrokes(
+                defaultBrush = if (isStylusInkingTool) currentWetBrush else null,
+                nextBrush = {
+                    if (latestIsInking && routerState.allowNextStylusBrush) {
+                        latestWetBrush
+                    } else {
+                        null
+                    }
+                },
+                pointerEventToWorldTransform = pointerToWorldMatrix,
+                textureBitmapStore = textureStore,
+                onStrokesFinished = { finished ->
+                    val layer = if (latestIsHighlighter) InkLayer.HIGHLIGHT else InkLayer.INK
+                    val straightEndpoints = if (latestIsHighlighter) {
+                        routerState.consumeStraightenedHighlighterEndpoints()
+                    } else {
+                        null
+                    }
+                    val finalStrokes = if (straightEndpoints != null && finished.size == 1) {
+                        val (s, e) = SketchGeometry.straightenHighlighterEndpoints(
+                            straightEndpoints.first,
+                            straightEndpoints.second,
+                        )
+                        listOf(
+                            GeometryStrokeFactory.createStraightSegmentStroke(
+                                start = s,
+                                end = e,
+                                brush = finished.first().brush,
+                            ),
+                        )
+                    } else {
+                        finished
+                    }
+                    // Synchronous same-frame Snapshot State handoff (ZERO flicker!)
+                    pendingStrokes = pendingStrokes + finalStrokes.map { it to layer }
+                    latestOnFinished(finalStrokes)
+                },
+            )
+        }
+
+        // Layer 10 (Top sibling): InputRouter with sibling fallthrough (Spike S-1)
+        // Placed AFTER InProgressStrokes so Compose hit-tests it FIRST in Initial pass.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInputWithSiblingFallthrough(Unit) {
+                    val callbacks = InputRouterState.Callbacks(
+                        isStylusInkingTool = { latestIsInking },
+                        isHighlighterTool = { latestIsHighlighter },
+                        isLassoTool = { latestIsLasso },
+                        isEraserTool = { latestIsEraser },
+                        screenToWorld = { offset -> cameraState.screenToWorld(offset.x, offset.y) },
+                        onStylusDown = { latestOnStylusDown() },
+                        onEraseStart = { pos ->
+                            eraserCursorScreen.value = pos
+                            latestOnEraseStart(cameraState.screenToWorld(pos.x, pos.y))
+                        },
+                        onEraseMove = { pos ->
+                            eraserCursorScreen.value = pos
+                            latestOnEraseMove(cameraState.screenToWorld(pos.x, pos.y))
+                        },
+                        onEraseEnd = {
+                            eraserCursorScreen.value = null
+                            latestOnEraseEnd()
+                        },
+                        onLassoDown = { pos ->
+                            latestOnLassoDown(cameraState.screenToWorld(pos.x, pos.y))
+                        },
+                        onLassoMove = { pos ->
+                            latestOnLassoMove(cameraState.screenToWorld(pos.x, pos.y))
+                        },
+                        onLassoUp = { latestOnLassoUp() },
+                        onPanZoomStart = { cameraState.beginGesture() },
+                        onPanZoom = { centroid, panDelta, zoomFactor ->
+                            cameraState.applyPanZoom(
+                                centroid = centroid,
+                                panDelta = panDelta,
+                                zoomFactor = zoomFactor,
+                                viewportWidth = viewportSize.width.toFloat(),
+                                viewportHeight = viewportSize.height.toFloat(),
+                                pageWidthUnits = latestPageW,
+                                pageHeightUnits = latestPageH,
+                            )
+                        },
+                        onPanZoomEnd = { cameraState.endGesture() },
+                        onSingleFingerTap = { latestOnSingleTap() },
+                        onDoubleFingerTap = {
+                            cameraState.toggleFitWidth(
+                                viewportWidth = viewportSize.width.toFloat(),
+                                viewportHeight = viewportSize.height.toFloat(),
+                                pageWidthUnits = latestPageW,
+                            )
+                        },
+                        onTwoFingerTapUndo = { latestOnUndo() },
+                        onThreeFingerTapRedo = { latestOnRedo() },
+                    )
+
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            routerState.processInitialPass(
+                                event = event,
+                                nowMs = System.currentTimeMillis(),
+                                callbacks = callbacks,
+                            )
+                        }
+                    }
+                },
+        )
+    }
+}

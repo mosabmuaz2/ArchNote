@@ -1,0 +1,236 @@
+package com.archnote.feature.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import com.archnote.core.designsystem.ArchNoteIcons
+import com.archnote.core.designsystem.ArchNoteRadius
+import com.archnote.core.designsystem.ArchNoteSpacing
+import com.archnote.core.designsystem.ArchNoteTypography
+import com.archnote.core.designsystem.LocalArchNoteColors
+import com.archnote.core.domain.SettingsRepository
+import com.archnote.core.model.AppSettings
+import com.archnote.core.model.DockAnchor
+import com.archnote.core.model.EraserSize
+import com.archnote.core.model.Handedness
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+@HiltViewModel
+class SettingsViewModel @Inject constructor(
+    private val settingsRepository: SettingsRepository,
+) : ViewModel() {
+
+    val settings: StateFlow<AppSettings> = settingsRepository.settings.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = AppSettings(),
+    )
+
+    fun setHandedness(handedness: Handedness) = viewModelScope.launch {
+        settingsRepository.setHandedness(handedness)
+    }
+
+    fun setDockAnchor(anchor: DockAnchor) = viewModelScope.launch {
+        settingsRepository.setDockAnchor(anchor)
+    }
+
+    fun setPaperFollowsSystemNight(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setPaperFollowsSystemNight(enabled)
+    }
+
+    fun setEraserSize(size: EraserSize) = viewModelScope.launch {
+        settingsRepository.setEraserSize(size)
+    }
+}
+
+/**
+ * Minimal Phase 1 Settings screen (PROJECT_SPEC §7 Phase 1 item 12):
+ * Handedness, Dock Anchor, Paper follows system night, Eraser size.
+ */
+@Composable
+fun SettingsScreen(
+    onBack: () -> Unit,
+    viewModel: SettingsViewModel = hiltViewModel(),
+) {
+    val state by viewModel.settings.collectAsStateWithLifecycle()
+    val colors = LocalArchNoteColors.current
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.desk)
+            .statusBarsPadding(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(ArchNoteSpacing.space6),
+            verticalArrangement = Arrangement.spacedBy(ArchNoteSpacing.space4),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ArchNoteSpacing.space2),
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = ArchNoteIcons.Back,
+                        contentDescription = "Back",
+                        tint = colors.onSurface,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Text("Settings", style = ArchNoteTypography.titleLarge, color = colors.onSurface)
+            }
+
+            SettingsCard(title = "Writing Handedness") {
+                SegmentedChoiceRow(
+                    options = listOf(Handedness.RIGHT to "Right-Handed", Handedness.LEFT to "Left-Handed"),
+                    selected = state.handedness,
+                    onSelect = viewModel::setHandedness,
+                )
+            }
+
+            SettingsCard(title = "Floating Pen Dock Position (Expanded Tablet)") {
+                SegmentedChoiceRow(
+                    options = listOf(
+                        DockAnchor.BOTTOM to "Bottom",
+                        DockAnchor.LEFT to "Left Edge",
+                        DockAnchor.RIGHT to "Right Edge",
+                    ),
+                    selected = state.dockAnchor,
+                    onSelect = viewModel::setDockAnchor,
+                )
+            }
+
+            SettingsCard(title = "Default Stroke Eraser Size") {
+                SegmentedChoiceRow(
+                    options = EraserSize.entries.map { it to "${it.name.lowercase().replaceFirstChar { c -> c.uppercase() }} (${it.label})" },
+                    selected = state.eraserSize,
+                    onSelect = viewModel::setEraserSize,
+                )
+            }
+
+            SettingsCard(title = "Eye-Comfort Paper") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Follow system dark theme at night",
+                            style = ArchNoteTypography.bodyLarge,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = "Displays Smart Dark Paper (#1A1B1E) with screen-only ink luminance inversion while preserving true ink colors.",
+                            style = ArchNoteTypography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.size(12.dp))
+                    Switch(
+                        checked = state.paperFollowsSystemNight,
+                        onCheckedChange = viewModel::setPaperFollowsSystemNight,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    content: @Composable () -> Unit,
+) {
+    val colors = LocalArchNoteColors.current
+    val shape = RoundedCornerShape(ArchNoteRadius.radiusMd)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.outlineHairline, shape)
+            .padding(ArchNoteSpacing.space4),
+        verticalArrangement = Arrangement.spacedBy(ArchNoteSpacing.space3),
+    ) {
+        Text(title, style = ArchNoteTypography.titleMedium, color = colors.onSurface)
+        content()
+    }
+}
+
+@Composable
+private fun <T> SegmentedChoiceRow(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+) {
+    val colors = LocalArchNoteColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        options.forEach { (value, label) ->
+            val isSelected = value == selected
+            val shape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clip(shape)
+                    .background(if (isSelected) colors.primaryContainer else colors.desk)
+                    .border(
+                        width = 1.dp,
+                        color = if (isSelected) colors.primary else colors.outlineHairline,
+                        shape = shape,
+                    )
+                    .clickable { onSelect(value) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    style = ArchNoteTypography.labelMedium,
+                    color = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
+                )
+            }
+        }
+    }
+}

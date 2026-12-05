@@ -1,0 +1,62 @@
+package com.archnote.core.domain
+
+import com.archnote.core.model.AppSettings
+import com.archnote.core.model.DockAnchor
+import com.archnote.core.model.EraserSize
+import com.archnote.core.model.Handedness
+import com.archnote.core.model.Notebook
+import com.archnote.core.model.Page
+import com.archnote.core.model.PaperType
+import com.archnote.core.model.PenSlot
+import com.archnote.core.model.Subject
+import com.archnote.core.model.TemplateType
+import com.archnote.core.model.WorkspaceMode
+import kotlinx.coroutines.flow.Flow
+
+interface NotebookRepository {
+    fun observeSubjects(): Flow<List<Subject>>
+    fun observeNotebooks(subjectId: String?): Flow<List<Notebook>>
+    fun observeNotebook(notebookId: String): Flow<Notebook?>
+    fun observePages(notebookId: String): Flow<List<Page>>
+    suspend fun getNotebook(notebookId: String): Notebook?
+    suspend fun getPages(notebookId: String): List<Page>
+    suspend fun createNotebook(
+        subjectId: String,
+        title: String,
+        paperType: PaperType = PaperType.WARM_IVORY,
+        template: TemplateType = TemplateType.GRID_5MM,
+        mode: WorkspaceMode = WorkspaceMode.STUDY,
+        isQuickNote: Boolean = false,
+    ): Notebook
+    suspend fun renameNotebook(notebookId: String, newTitle: String)
+    suspend fun deleteNotebook(notebookId: String)
+    suspend fun updateNotebookPaper(notebookId: String, paperType: PaperType)
+    suspend fun updateNotebookMode(notebookId: String, mode: WorkspaceMode)
+    suspend fun touchLastOpened(notebookId: String)
+    suspend fun addPage(notebookId: String, template: TemplateType): Page
+    suspend fun deletePage(pageId: String)
+    suspend fun updatePageTemplate(pageId: String, template: TemplateType)
+    suspend fun updatePagePaperOverride(pageId: String, paperType: PaperType?)
+    suspend fun ensureSeeded(): String
+}
+
+interface PageRepository {
+    suspend fun loadPageContent(pageId: String): PageContent
+    fun enqueueDiff(diff: PageDiff)
+    suspend fun flush()
+}
+
+interface PenSlotRepository {
+    fun observeSlots(mode: WorkspaceMode): Flow<List<PenSlot>>
+    suspend fun getSlots(mode: WorkspaceMode): List<PenSlot>
+    suspend fun updateSlot(slot: PenSlot)
+}
+
+interface SettingsRepository {
+    val settings: Flow<AppSettings>
+    suspend fun setHandedness(handedness: Handedness)
+    suspend fun setDockAnchor(anchor: DockAnchor)
+    suspend fun setPaperFollowsSystemNight(enabled: Boolean)
+    suspend fun setHideSystemBarsWhileWriting(enabled: Boolean)
+    suspend fun setEraserSize(size: EraserSize)
+}

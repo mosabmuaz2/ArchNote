@@ -1,0 +1,142 @@
+package com.archnote.core.database.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Upsert
+import com.archnote.core.database.entity.NotebookEntity
+import com.archnote.core.database.entity.PageEntity
+import com.archnote.core.database.entity.PenSlotEntity
+import com.archnote.core.database.entity.StrokeEntity
+import com.archnote.core.database.entity.SubjectEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface SubjectDao {
+    @Query("SELECT * FROM subjects ORDER BY sort_order ASC")
+    fun observeAll(): Flow<List<SubjectEntity>>
+
+    @Query("SELECT COUNT(*) FROM subjects")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAll(subjects: List<SubjectEntity>)
+}
+
+@Dao
+interface NotebookDao {
+    @Query("SELECT * FROM notebooks WHERE is_archived = 0 ORDER BY last_opened_at DESC")
+    fun observeAllActive(): Flow<List<NotebookEntity>>
+
+    @Query("SELECT * FROM notebooks WHERE subject_id = :subjectId AND is_archived = 0 ORDER BY last_opened_at DESC")
+    fun observeBySubject(subjectId: String): Flow<List<NotebookEntity>>
+
+    @Query("SELECT * FROM notebooks WHERE id = :notebookId")
+    fun observeById(notebookId: String): Flow<NotebookEntity?>
+
+    @Query("SELECT * FROM notebooks WHERE id = :notebookId")
+    suspend fun getById(notebookId: String): NotebookEntity?
+
+    @Query("SELECT COUNT(*) FROM notebooks")
+    suspend fun count(): Int
+
+    @Upsert
+    suspend fun upsert(notebook: NotebookEntity)
+
+    @Query("UPDATE notebooks SET title = :title, updated_at = :now WHERE id = :notebookId")
+    suspend fun rename(notebookId: String, title: String, now: Long)
+
+    @Query("UPDATE notebooks SET paper_type = :paperType, updated_at = :now WHERE id = :notebookId")
+    suspend fun updatePaperType(notebookId: String, paperType: String, now: Long)
+
+    @Query("UPDATE notebooks SET workspace_mode = :mode, updated_at = :now WHERE id = :notebookId")
+    suspend fun updateWorkspaceMode(notebookId: String, mode: String, now: Long)
+
+    @Query("UPDATE notebooks SET last_opened_at = :now WHERE id = :notebookId")
+    suspend fun touchLastOpened(notebookId: String, now: Long)
+
+    @Query("DELETE FROM notebooks WHERE id = :notebookId")
+    suspend fun deleteById(notebookId: String)
+}
+
+@Dao
+interface PageDao {
+    @Query("SELECT * FROM pages WHERE notebook_id = :notebookId ORDER BY position ASC")
+    fun observeByNotebook(notebookId: String): Flow<List<PageEntity>>
+
+    @Query("SELECT * FROM pages WHERE notebook_id = :notebookId ORDER BY position ASC")
+    suspend fun getByNotebook(notebookId: String): List<PageEntity>
+
+    @Query("SELECT * FROM pages WHERE id = :pageId")
+    suspend fun getById(pageId: String): PageEntity?
+
+    @Upsert
+    suspend fun upsert(page: PageEntity)
+
+    @Query("UPDATE pages SET template = :template, updated_at = :now WHERE id = :pageId")
+    suspend fun updateTemplate(pageId: String, template: String, now: Long)
+
+    @Query("UPDATE pages SET paper_override = :paperOverride, updated_at = :now WHERE id = :pageId")
+    suspend fun updatePaperOverride(pageId: String, paperOverride: String?, now: Long)
+
+    @Query("UPDATE pages SET next_z_index = :nextZIndex, content_version = content_version + 1, updated_at = :now WHERE id = :pageId")
+    suspend fun bumpVersion(pageId: String, nextZIndex: Long, now: Long)
+
+    @Query("DELETE FROM pages WHERE id = :pageId")
+    suspend fun deleteById(pageId: String)
+
+    @Query("UPDATE pages SET position = :position WHERE id = :pageId")
+    suspend fun updatePosition(pageId: String, position: Int)
+}
+
+@Dao
+interface PageContentDao {
+    @Query("SELECT * FROM strokes WHERE page_id = :pageId ORDER BY z_index ASC")
+    suspend fun loadStrokes(pageId: String): List<StrokeEntity>
+
+    @Upsert
+    suspend fun upsertStrokes(strokes: List<StrokeEntity>)
+
+    @Query("DELETE FROM strokes WHERE id IN (:ids)")
+    suspend fun deleteStrokes(ids: List<String>)
+
+    @Query("UPDATE pages SET next_z_index = :nextZIndex, content_version = content_version + 1, updated_at = :now WHERE id = :pageId")
+    suspend fun bumpPageVersion(pageId: String, nextZIndex: Long, now: Long)
+
+    @Transaction
+    suspend fun applyStrokeDiff(
+        pageId: String,
+        toUpsert: List<StrokeEntity>,
+        toDeleteIds: List<String>,
+        nextZIndex: Long,
+        now: Long,
+    ) {
+        if (toDeleteIds.isNotEmpty()) {
+            toDeleteIds.chunked(500).forEach { deleteStrokes(it) }
+        }
+        if (toUpsert.isNotEmpty()) {
+            upsertStrokes(toUpsert)
+        }
+        bumpPageVersion(pageId, nextZIndex, now)
+    }
+}
+
+@Dao
+interface PenSlotDao {
+    @Query("SELECT * FROM pen_slots WHERE mode = :mode ORDER BY slot_index ASC")
+    fun observeByMode(mode: String): Flow<List<PenSlotEntity>>
+
+    @Query("SELECT * FROM pen_slots WHERE mode = :mode ORDER BY slot_index ASC")
+    suspend fun getByMode(mode: String): List<PenSlotEntity>
+
+    @Query("SELECT COUNT(*) FROM pen_slots")
+    suspend fun count(): Int
+
+    @Upsert
+    suspend fun upsertAll(slots: List<PenSlotEntity>)
+
+    @Upsert
+    suspend fun upsert(slot: PenSlotEntity)
+}

@@ -1,0 +1,399 @@
+package com.archnote.core.designsystem
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathBuilder
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.unit.dp
+
+/**
+ * Unified thin-stroke 24 dp icon library (DESIGN_SYSTEM §5.3: 24dp grid, 1.5dp stroke, round caps & joins).
+ */
+object ArchNoteIcons {
+    private val strokeBrush = SolidColor(Color.Black)
+
+    private inline fun icon(
+        name: String,
+        crossinline block: ImageVector.Builder.() -> Unit,
+    ): ImageVector = ImageVector.Builder(
+        name = name,
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply(block).build()
+
+    private inline fun ImageVector.Builder.strokePath(
+        strokeWidth: Float = 1.5f,
+        fill: Boolean = false,
+        crossinline pathBuilder: PathBuilder.() -> Unit,
+    ) {
+        path(
+            fill = if (fill) strokeBrush else null,
+            stroke = strokeBrush,
+            strokeLineWidth = strokeWidth,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+            pathBuilder = pathBuilder,
+        )
+    }
+
+    val StudyMode: ImageVector by lazy {
+        icon("StudyMode") {
+            strokePath {
+                moveTo(3f, 6f)
+                curveTo(6f, 5f, 9f, 5.5f, 12f, 7f)
+                curveTo(15f, 5.5f, 18f, 5f, 21f, 6f)
+                verticalLineTo(18f)
+                curveTo(18f, 17f, 15f, 17.5f, 12f, 19f)
+                curveTo(9f, 17.5f, 6f, 17f, 3f, 18f)
+                close()
+                moveTo(12f, 7f)
+                verticalLineTo(19f)
+            }
+        }
+    }
+
+    val EngineeringMode: ImageVector by lazy {
+        icon("EngineeringMode") {
+            // Drafting compass glyph
+            strokePath {
+                moveTo(12f, 3f)
+                verticalLineTo(5f)
+                moveTo(12f, 7f)
+                lineTo(6.5f, 20.5f)
+                moveTo(12f, 7f)
+                lineTo(17.5f, 20.5f)
+                moveTo(8.5f, 15f)
+                curveTo(10.5f, 16.2f, 13.5f, 16.2f, 15.5f, 15f)
+            }
+            strokePath {
+                moveTo(14f, 6.5f)
+                arcTo(2f, 2f, 0f, true, true, 10f, 6.5f)
+                arcTo(2f, 2f, 0f, true, true, 14f, 6.5f)
+            }
+        }
+    }
+
+    val FountainPen: ImageVector by lazy {
+        icon("FountainPen") {
+            strokePath {
+                moveTo(12f, 3f)
+                lineTo(17f, 11.5f)
+                lineTo(14.5f, 18f)
+                horizontalLineTo(9.5f)
+                lineTo(7f, 11.5f)
+                close()
+                moveTo(12f, 3f)
+                verticalLineTo(11f)
+                moveTo(9f, 20.5f)
+                horizontalLineTo(15f)
+            }
+        }
+    }
+
+    val BallpointPen: ImageVector by lazy {
+        icon("BallpointPen") {
+            strokePath {
+                moveTo(17.5f, 3.5f)
+                lineTo(20.5f, 6.5f)
+                lineTo(8.5f, 18.5f)
+                lineTo(4f, 20f)
+                lineTo(5.5f, 15.5f)
+                close()
+                moveTo(14.5f, 6.5f)
+                lineTo(17.5f, 9.5f)
+            }
+        }
+    }
+
+    val FinelinerPen: ImageVector by lazy {
+        icon("FinelinerPen") {
+            // Technical drafting pen with stepped collar & needle nib
+            strokePath {
+                moveTo(12f, 2.5f)
+                verticalLineTo(5.5f)
+                moveTo(10.5f, 5.5f)
+                horizontalLineTo(13.5f)
+                lineTo(14.5f, 9.5f)
+                horizontalLineTo(9.5f)
+                close()
+                moveTo(9.5f, 9.5f)
+                verticalLineTo(20.5f)
+                horizontalLineTo(14.5f)
+                verticalLineTo(9.5f)
+                moveTo(9.5f, 13.5f)
+                horizontalLineTo(14.5f)
+            }
+        }
+    }
+
+    val GraphitePencil: ImageVector by lazy {
+        icon("GraphitePencil") {
+            strokePath {
+                moveTo(16.5f, 3.5f)
+                lineTo(20.5f, 7.5f)
+                lineTo(9f, 19f)
+                lineTo(4f, 20f)
+                lineTo(5f, 15f)
+                close()
+                moveTo(5f, 15f)
+                lineTo(9f, 19f)
+                moveTo(14f, 6f)
+                lineTo(18f, 10f)
+            }
+        }
+    }
+
+    val Highlighter: ImageVector by lazy {
+        icon("Highlighter") {
+            strokePath {
+                moveTo(15f, 4f)
+                lineTo(20f, 9f)
+                lineTo(11f, 18f)
+                lineTo(6f, 13f)
+                close()
+                moveTo(6f, 13f)
+                lineTo(4f, 19f)
+                lineTo(9f, 19f)
+                lineTo(11f, 18f)
+                moveTo(4f, 21f)
+                horizontalLineTo(18f)
+            }
+        }
+    }
+
+    val Eraser: ImageVector by lazy {
+        icon("Eraser") {
+            strokePath {
+                moveTo(14.5f, 4.5f)
+                lineTo(20f, 10f)
+                lineTo(11f, 19f)
+                horizontalLineTo(6.5f)
+                lineTo(4f, 16.5f)
+                lineTo(14.5f, 4.5f)
+                close()
+                moveTo(9.5f, 9.5f)
+                lineTo(15f, 15f)
+                moveTo(6.5f, 19f)
+                horizontalLineTo(19f)
+            }
+        }
+    }
+
+    val Lasso: ImageVector by lazy {
+        icon("Lasso") {
+            strokePath {
+                moveTo(7f, 16f)
+                curveTo(3.5f, 14f, 3.5f, 8.5f, 7.5f, 6f)
+                curveTo(11.5f, 3.5f, 18f, 4.5f, 19.5f, 8.5f)
+                curveTo(21f, 12.5f, 17f, 17f, 12f, 16.5f)
+                moveTo(9.5f, 17f)
+                arcTo(2f, 2f, 0f, true, true, 5.5f, 17f)
+                arcTo(2f, 2f, 0f, true, true, 9.5f, 17f)
+                moveTo(8f, 19f)
+                curveTo(8.5f, 20.5f, 10.5f, 21f, 12f, 20.5f)
+            }
+        }
+    }
+
+    val LineSolid: ImageVector by lazy {
+        icon("LineSolid") {
+            strokePath(strokeWidth = 2f) {
+                moveTo(3f, 12f)
+                horizontalLineTo(21f)
+            }
+        }
+    }
+
+    val LineDashed: ImageVector by lazy {
+        icon("LineDashed") {
+            strokePath(strokeWidth = 2f) {
+                moveTo(3f, 12f)
+                horizontalLineTo(7.5f)
+                moveTo(10f, 12f)
+                horizontalLineTo(14.5f)
+                moveTo(17f, 12f)
+                horizontalLineTo(21f)
+            }
+        }
+    }
+
+    val LineDotted: ImageVector by lazy {
+        icon("LineDotted") {
+            strokePath(strokeWidth = 2.4f) {
+                moveTo(4f, 12f); lineTo(4.01f, 12f)
+                moveTo(9.3f, 12f); lineTo(9.31f, 12f)
+                moveTo(14.6f, 12f); lineTo(14.61f, 12f)
+                moveTo(20f, 12f); lineTo(20.01f, 12f)
+            }
+        }
+    }
+
+    val LineDashDot: ImageVector by lazy {
+        icon("LineDashDot") {
+            strokePath(strokeWidth = 2f) {
+                moveTo(3f, 12f); horizontalLineTo(9.5f)
+                moveTo(13f, 12f); lineTo(13.01f, 12f)
+                moveTo(16.5f, 12f); horizontalLineTo(21f)
+            }
+        }
+    }
+
+    val PinOutline: ImageVector by lazy {
+        icon("PinOutline") {
+            strokePath {
+                moveTo(9f, 4f)
+                horizontalLineTo(15f)
+                lineTo(14f, 10f)
+                lineTo(17f, 13f)
+                verticalLineTo(14.5f)
+                horizontalLineTo(7f)
+                verticalLineTo(13f)
+                lineTo(10f, 10f)
+                close()
+                moveTo(12f, 14.5f)
+                verticalLineTo(20.5f)
+            }
+        }
+    }
+
+    val PinFilled: ImageVector by lazy {
+        icon("PinFilled") {
+            strokePath(fill = true) {
+                moveTo(9f, 4f)
+                horizontalLineTo(15f)
+                lineTo(14f, 10f)
+                lineTo(17f, 13f)
+                verticalLineTo(14.5f)
+                horizontalLineTo(7f)
+                verticalLineTo(13f)
+                lineTo(10f, 10f)
+                close()
+            }
+            strokePath {
+                moveTo(12f, 14.5f)
+                verticalLineTo(20.5f)
+            }
+        }
+    }
+
+    val Undo: ImageVector by lazy {
+        icon("Undo") {
+            strokePath {
+                moveTo(9f, 7f)
+                lineTo(4.5f, 11.5f)
+                lineTo(9f, 16f)
+                moveTo(5f, 11.5f)
+                horizontalLineTo(14.5f)
+                curveTo(17.5f, 11.5f, 19.5f, 13.5f, 19.5f, 16f)
+                curveTo(19.5f, 17.5f, 18.8f, 18.5f, 17.8f, 19f)
+            }
+        }
+    }
+
+    val Redo: ImageVector by lazy {
+        icon("Redo") {
+            strokePath {
+                moveTo(15f, 7f)
+                lineTo(19.5f, 11.5f)
+                lineTo(15f, 16f)
+                moveTo(19f, 11.5f)
+                horizontalLineTo(9.5f)
+                curveTo(6.5f, 11.5f, 4.5f, 13.5f, 4.5f, 16f)
+                curveTo(4.5f, 17.5f, 5.2f, 18.5f, 6.2f, 19f)
+            }
+        }
+    }
+
+    val Back: ImageVector by lazy {
+        icon("Back") {
+            strokePath {
+                moveTo(15f, 5f)
+                lineTo(8f, 12f)
+                lineTo(15f, 19f)
+            }
+        }
+    }
+
+    val PaperSettings: ImageVector by lazy {
+        icon("PaperSettings") {
+            strokePath {
+                moveTo(6f, 3.5f)
+                horizontalLineTo(15f)
+                lineTo(18.5f, 7f)
+                verticalLineTo(20.5f)
+                horizontalLineTo(6f)
+                close()
+                moveTo(15f, 3.5f)
+                verticalLineTo(7f)
+                horizontalLineTo(18.5f)
+                moveTo(9f, 11f); horizontalLineTo(15.5f)
+                moveTo(9f, 14.5f); horizontalLineTo(15.5f)
+                moveTo(9f, 18f); horizontalLineTo(13f)
+            }
+        }
+    }
+
+    val Add: ImageVector by lazy {
+        icon("Add") {
+            strokePath {
+                moveTo(12f, 5f); verticalLineTo(19f)
+                moveTo(5f, 12f); horizontalLineTo(19f)
+            }
+        }
+    }
+
+    val Delete: ImageVector by lazy {
+        icon("Delete") {
+            strokePath {
+                moveTo(4.5f, 7f); horizontalLineTo(19.5f)
+                moveTo(9.5f, 4f); horizontalLineTo(14.5f)
+                moveTo(6.5f, 7f); lineTo(7.5f, 19.5f); horizontalLineTo(16.5f); lineTo(17.5f, 7f)
+                moveTo(10f, 11f); verticalLineTo(16.5f)
+                moveTo(14f, 11f); verticalLineTo(16.5f)
+            }
+        }
+    }
+
+    val Settings: ImageVector by lazy {
+        icon("Settings") {
+            strokePath {
+                moveTo(15f, 12f)
+                arcTo(3f, 3f, 0f, true, true, 9f, 12f)
+                arcTo(3f, 3f, 0f, true, true, 15f, 12f)
+                moveTo(12f, 3.5f); verticalLineTo(5.5f)
+                moveTo(12f, 18.5f); verticalLineTo(20.5f)
+                moveTo(3.5f, 12f); horizontalLineTo(5.5f)
+                moveTo(18.5f, 12f); horizontalLineTo(20.5f)
+                moveTo(6f, 6f); lineTo(7.5f, 7.5f)
+                moveTo(16.5f, 16.5f); lineTo(18f, 18f)
+                moveTo(18f, 6f); lineTo(16.5f, 7.5f)
+                moveTo(7.5f, 16.5f); lineTo(6f, 18f)
+            }
+        }
+    }
+
+    val MoreHoriz: ImageVector by lazy {
+        icon("MoreHoriz") {
+            strokePath(strokeWidth = 2.4f) {
+                moveTo(6f, 12f); lineTo(6.01f, 12f)
+                moveTo(12f, 12f); lineTo(12.01f, 12f)
+                moveTo(18f, 12f); lineTo(18.01f, 12f)
+            }
+        }
+    }
+
+    val Check: ImageVector by lazy {
+        icon("Check") {
+            strokePath {
+                moveTo(5f, 12.5f)
+                lineTo(9.5f, 17f)
+                lineTo(19f, 7.5f)
+            }
+        }
+    }
+}

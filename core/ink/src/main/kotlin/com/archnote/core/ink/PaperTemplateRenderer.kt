@@ -1,0 +1,235 @@
+package com.archnote.core.ink
+
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import com.archnote.core.designsystem.PaperPalette
+import com.archnote.core.model.TemplateType
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.sqrt
+
+/**
+ * Crisp, zoom-independent vector paper & engineering/study template renderer
+ * (DESIGN_SYSTEM §3.1, Law P-4 LOD: hide minor lines when on-screen spacing < 6 dp).
+ * Zero allocations inside onDraw.
+ */
+object PaperTemplateRenderer {
+
+    fun DrawScope.drawPageAndTemplate(
+        pageWidthUnits: Float,
+        pageHeightUnits: Float,
+        scale: Float,
+        panX: Float,
+        panY: Float,
+        palette: PaperPalette,
+        template: TemplateType,
+    ) {
+        val left = panX
+        val top = panY
+        val widthPx = pageWidthUnits * scale
+        val heightPx = pageHeightUnits * scale
+        val cornerPx = 2f * density
+
+        // Soft page edge shadow (DESIGN_SYSTEM §3.1: y 1dp, subtle spread)
+        drawRoundRect(
+            color = palette.pageShadowColor,
+            topLeft = Offset(left - 1f * density, top + 2f * density),
+            size = Size(widthPx + 2f * density, heightPx + 2f * density),
+            cornerRadius = CornerRadius(cornerPx, cornerPx),
+        )
+
+        // Page background fill
+        drawRoundRect(
+            color = palette.background,
+            topLeft = Offset(left, top),
+            size = Size(widthPx, heightPx),
+            cornerRadius = CornerRadius(cornerPx, cornerPx),
+        )
+
+        if (template == TemplateType.BLANK) return
+
+        val minorStrokePx = (0.75f * density).coerceAtLeast(1f)
+        val majorStrokePx = (1.15f * density).coerceAtLeast(1.5f)
+        val minSpacingPx = 6f * density // Law P-4: hide minor lines when screen spacing < 6 dp
+
+        clipRect(
+            left = left.coerceAtLeast(0f),
+            top = top.coerceAtLeast(0f),
+            right = (left + widthPx).coerceAtMost(size.width),
+            bottom = (top + heightPx).coerceAtMost(size.height),
+        ) {
+            val visWorldLeft = ((0f - panX) / scale).coerceIn(0f, pageWidthUnits)
+            val visWorldTop = ((0f - panY) / scale).coerceIn(0f, pageHeightUnits)
+            val visWorldRight = ((size.width - panX) / scale).coerceIn(0f, pageWidthUnits)
+            val visWorldBottom = ((size.height - panY) / scale).coerceIn(0f, pageHeightUnits)
+
+            when (template) {
+                TemplateType.GRID_5MM, TemplateType.MILLIMETER -> {
+                    val minorStep = if (template == TemplateType.MILLIMETER) 10f else 50f
+                    val majorStep = if (template == TemplateType.MILLIMETER) 100f else 250f
+                    val drawMinor = minorStep * scale >= minSpacingPx
+
+                    // Vertical lines
+                    val startIdxX = floor(visWorldLeft / minorStep).toInt().coerceAtLeast(0)
+                    val endIdxX = ceil(visWorldRight / minorStep).toInt()
+                    val majorEvery = (majorStep / minorStep).toInt().coerceAtLeast(1)
+                    for (i in startIdxX..endIdxX) {
+                        val wx = i * minorStep
+                        if (wx <= 0f || wx >= pageWidthUnits) continue
+                        val isMajor = (i % majorEvery == 0)
+                        if (!isMajor && !drawMinor) continue
+                        val sx = wx * scale + panX
+                        drawLine(
+                            color = if (isMajor) palette.majorLine else palette.minorLine,
+                            start = Offset(sx, top.coerceAtLeast(0f)),
+                            end = Offset(sx, (top + heightPx).coerceAtMost(size.height)),
+                            strokeWidth = if (isMajor) majorStrokePx else minorStrokePx,
+                        )
+                    }
+
+                    // Horizontal lines
+                    val startIdxY = floor(visWorldTop / minorStep).toInt().coerceAtLeast(0)
+                    val endIdxY = ceil(visWorldBottom / minorStep).toInt()
+                    for (j in startIdxY..endIdxY) {
+                        val wy = j * minorStep
+                        if (wy <= 0f || wy >= pageHeightUnits) continue
+                        val isMajor = (j % majorEvery == 0)
+                        if (!isMajor && !drawMinor) continue
+                        val sy = wy * scale + panY
+                        drawLine(
+                            color = if (isMajor) palette.majorLine else palette.minorLine,
+                            start = Offset(left.coerceAtLeast(0f), sy),
+                            end = Offset((left + widthPx).coerceAtMost(size.width), sy),
+                            strokeWidth = if (isMajor) majorStrokePx else minorStrokePx,
+                        )
+                    }
+                }
+
+                TemplateType.DOT_5MM -> {
+                    val step = 50f // 5 mm
+                    val actualStep = if (step * scale >= minSpacingPx) step else step * 2f
+                    val dotRadius = (0.9f * density).coerceAtLeast(1.2f)
+                    val startX = ceil(visWorldLeft / actualStep).toInt().coerceAtLeast(1)
+                    val endX = floor(visWorldRight / actualStep).toInt()
+                    val startY = ceil(visWorldTop / actualStep).toInt().coerceAtLeast(1)
+                    val endY = floor(visWorldBottom / actualStep).toInt()
+
+                    for (iy in startY..endY) {
+                        val wy = iy * actualStep
+                        if (wy >= pageHeightUnits) continue
+                        val sy = wy * scale + panY
+                        for (ix in startX..endX) {
+                            val wx = ix * actualStep
+                            if (wx >= pageWidthUnits) continue
+                            val sx = wx * scale + panX
+                            drawCircle(
+                                color = palette.majorLine,
+                                radius = dotRadius,
+                                center = Offset(sx, sy),
+                            )
+                        }
+                    }
+                }
+
+                TemplateType.LINED_8MM, TemplateType.CORNELL, TemplateType.VOCAB_2COL -> {
+                    val step = 80f // 8 mm
+                    val topMargin = 200f // 20 mm
+                    val leftMargin = 250f // 25 mm
+
+                    if (step * scale >= minSpacingPx) {
+                        val startY = floor(((visWorldTop - topMargin).coerceAtLeast(0f)) / step).toInt()
+                        val endY = ceil((visWorldBottom - topMargin) / step).toInt()
+                        for (j in startY..endY) {
+                            val wy = topMargin + j * step
+                            if (wy < topMargin || wy >= pageHeightUnits) continue
+                            val sy = wy * scale + panY
+                            drawLine(
+                                color = palette.minorLine,
+                                start = Offset(left.coerceAtLeast(0f), sy),
+                                end = Offset((left + widthPx).coerceAtMost(size.width), sy),
+                                strokeWidth = minorStrokePx,
+                            )
+                        }
+                    }
+                    // Left margin line
+                    val marginSx = leftMargin * scale + panX
+                    drawLine(
+                        color = palette.majorLine,
+                        start = Offset(marginSx, top.coerceAtLeast(0f)),
+                        end = Offset(marginSx, (top + heightPx).coerceAtMost(size.height)),
+                        strokeWidth = majorStrokePx,
+                    )
+                }
+
+                TemplateType.ISOMETRIC_30 -> {
+                    // Lines at 90°, 30°, and 150° with 5 mm (50 units) perpendicular spacing, major every 25 mm
+                    val perpStep = 50f
+                    val drawMinor = perpStep * scale >= minSpacingPx
+                    val dxVert = perpStep / (sqrt(3f) * 0.5f) // vertical spacing along x = step / cos(30°)
+                    val tan30 = 1f / sqrt(3f) // ~0.57735
+
+                    // 1. Vertical lines (90°)
+                    val startV = floor(visWorldLeft / dxVert).toInt().coerceAtLeast(0)
+                    val endV = ceil(visWorldRight / dxVert).toInt()
+                    for (i in startV..endV) {
+                        val isMajor = (i % 5 == 0)
+                        if (!isMajor && !drawMinor) continue
+                        val wx = i * dxVert
+                        if (wx <= 0f || wx >= pageWidthUnits) continue
+                        val sx = wx * scale + panX
+                        drawLine(
+                            color = if (isMajor) palette.majorLine else palette.minorLine,
+                            start = Offset(sx, top.coerceAtLeast(0f)),
+                            end = Offset(sx, (top + heightPx).coerceAtMost(size.height)),
+                            strokeWidth = if (isMajor) majorStrokePx else minorStrokePx,
+                        )
+                    }
+
+                    // 2. 30° diagonals: y - x * tan30 = k * dyStep
+                    val dyStep = perpStep / (sqrt(3f) * 0.5f)
+                    val minC1 = visWorldTop - visWorldRight * tan30
+                    val maxC1 = visWorldBottom - visWorldLeft * tan30
+                    val start1 = floor(minC1 / dyStep).toInt()
+                    val end1 = ceil(maxC1 / dyStep).toInt()
+                    for (k in start1..end1) {
+                        val isMajor = (k % 5 == 0)
+                        if (!isMajor && !drawMinor) continue
+                        val c = k * dyStep
+                        val yAtLeft = c + visWorldLeft * tan30
+                        val yAtRight = c + visWorldRight * tan30
+                        drawLine(
+                            color = if (isMajor) palette.majorLine else palette.minorLine,
+                            start = Offset(visWorldLeft * scale + panX, yAtLeft * scale + panY),
+                            end = Offset(visWorldRight * scale + panX, yAtRight * scale + panY),
+                            strokeWidth = if (isMajor) majorStrokePx else minorStrokePx,
+                        )
+                    }
+
+                    // 3. 150° diagonals: y + x * tan30 = k * dyStep
+                    val minC2 = visWorldTop + visWorldLeft * tan30
+                    val maxC2 = visWorldBottom + visWorldRight * tan30
+                    val start2 = floor(minC2 / dyStep).toInt()
+                    val end2 = ceil(maxC2 / dyStep).toInt()
+                    for (k in start2..end2) {
+                        val isMajor = (k % 5 == 0)
+                        if (!isMajor && !drawMinor) continue
+                        val c = k * dyStep
+                        val yAtLeft = c - visWorldLeft * tan30
+                        val yAtRight = c - visWorldRight * tan30
+                        drawLine(
+                            color = if (isMajor) palette.majorLine else palette.minorLine,
+                            start = Offset(visWorldLeft * scale + panX, yAtLeft * scale + panY),
+                            end = Offset(visWorldRight * scale + panX, yAtRight * scale + panY),
+                            strokeWidth = if (isMajor) majorStrokePx else minorStrokePx,
+                        )
+                    }
+                }
+
+                TemplateType.BLANK -> Unit
+            }
+        }
+    }
+}

@@ -1,0 +1,161 @@
+package com.archnote.core.data
+
+import com.archnote.core.common.Clock
+import com.archnote.core.common.DefaultDispatcher
+import com.archnote.core.common.IoDispatcher
+import com.archnote.core.database.dao.PageContentDao
+import com.archnote.core.database.entity.StrokeEntity
+import com.archnote.core.domain.InkStroke
+import com.archnote.core.domain.PageDiff
+import com.archnote.core.ink.StrokeCodec
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Single-consumer durability write queue (PROJECT_SPEC §4.9).
+ * Coalesces consecutive diffs within 100 ms into one atomic Room transaction on Dispatchers.IO,
+ * meeting the <= 500 ms stroke durability SLA without relying on ViewModel.onCleared.
+ */
+@Singleton
+class PageWriteQueue @Inject constructor(
+    private val pageContentDao: PageContentDao,
+    @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val clock: Clock,
+) {
+    private sealed interface Command {
+        data class Enqueue(val diff: PageDiff) : Command
+        data class Flush(val done: CompletableDeferred<Unit>) : Command
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val channel = Channel<Command>(Channel.UNLIMITED)
+
+    init {
+        scope.launch {
+            processLoop()
+        }
+    }
+
+    fun enqueue(diff: PageDiff) {
+        if (diff.isEmpty) return
+        channel.trySend(Command.Enqueue(diff))
+    }
+
+    suspend fun flush() {
+        val done = CompletableDeferred<Unit>()
+        channel.trySend(Command.Flush(done))
+        done.await()
+    }
+
+    private suspend fun processLoop() {
+        val pendingByPage = LinkedHashMap<String, MutablePageBatch>()
+        while (true) {
+            val first = channel.receive()
+            var flushWaiter: CompletableDeferred<Unit>? = null
+            when (first) {
+                is Command.Enqueue -> mergeIntoBatch(pendingByPage, first.diff)
+                is Command.Flush -> flushWaiter = first.done
+            }
+
+            if (flushWaiter == null) {
+                // Short coalescing window (<= 100 ms) so rapid edits commit in one SQLite transaction
+                delay(COALESCE_WINDOW_MS)
+            }
+
+            while (true) {
+                val next = channel.tryReceive().getOrNull() ?: break
+                when (next) {
+                    is Command.Enqueue -> mergeIntoBatch(pendingByPage, next.diff)
+                    is Command.Flush -> {
+                        flushWaiter?.complete(Unit)
+                        flushWaiter = next.done
+                    }
+                }
+            }
+
+            if (pendingByPage.isNotEmpty()) {
+                val batches = pendingByPage.values.toList()
+                pendingByPage.clear()
+                for (batch in batches) {
+                    persistBatch(batch)
+                }
+            }
+            flushWaiter?.complete(Unit)
+        }
+    }
+
+    private fun mergeIntoBatch(
+        map: MutableMap<String, MutablePageBatch>,
+        diff: PageDiff,
+    ) {
+        val batch = map.getOrPut(diff.pageId) { MutablePageBatch(diff.pageId, diff.nextZIndex) }
+        batch.nextZIndex = maxOf(batch.nextZIndex, diff.nextZIndex)
+
+        for (removedId in diff.removedStrokeIds) {
+            batch.upserts.remove(removedId)
+            batch.deletes.add(removedId)
+        }
+        for (added in diff.addedStrokes) {
+            batch.deletes.remove(added.id)
+            batch.upserts[added.id] = added
+        }
+        for (updated in diff.updatedStrokes) {
+            batch.deletes.remove(updated.id)
+            batch.upserts[updated.id] = updated
+        }
+    }
+
+    private suspend fun persistBatch(batch: MutablePageBatch) {
+        val entities = withContext(defaultDispatcher) {
+            batch.upserts.values.map { stroke -> stroke.toEntity(batch.pageId) }
+        }
+        withContext(ioDispatcher) {
+            pageContentDao.applyStrokeDiff(
+                pageId = batch.pageId,
+                toUpsert = entities,
+                toDeleteIds = batch.deletes.toList(),
+                nextZIndex = batch.nextZIndex,
+                now = clock.nowMillis(),
+            )
+        }
+    }
+
+    private fun InkStroke.toEntity(pageId: String): StrokeEntity = StrokeEntity(
+        id = id,
+        pageId = pageId,
+        layer = layer.name,
+        zIndex = zIndex,
+        brushKind = brushKind.name,
+        brushFamilyId = brushFamilyId,
+        colorArgb = trueColorArgb,
+        sizeUnits = sizeUnits,
+        epsilon = epsilon,
+        lineStyle = lineStyle.name,
+        inputs = StrokeCodec.encodeInputs(stroke.inputs),
+        bboxLeft = bounds.xMin,
+        bboxTop = bounds.yMin,
+        bboxRight = bounds.xMax,
+        bboxBottom = bounds.yMax,
+        createdAt = createdAt,
+    )
+
+    private class MutablePageBatch(
+        val pageId: String,
+        var nextZIndex: Long,
+        val upserts: LinkedHashMap<String, InkStroke> = LinkedHashMap(),
+        val deletes: LinkedHashSet<String> = LinkedHashSet(),
+    )
+
+    companion object {
+        private const val COALESCE_WINDOW_MS = 80L
+    }
+}

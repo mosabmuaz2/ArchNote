@@ -1,0 +1,456 @@
+package com.archnote.feature.canvas
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.mandatorySystemGestures
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.window.core.layout.WindowWidthSizeClass
+import com.archnote.core.designsystem.ArchNoteMotion
+import com.archnote.core.designsystem.ArchNoteSpacing
+import com.archnote.core.ink.CameraState
+import com.archnote.core.ink.DrawingSurface
+import com.archnote.core.ink.LocalTextureStore
+import com.archnote.core.model.ActiveTool
+import com.archnote.core.model.DockAnchor
+import com.archnote.core.model.Handedness
+
+/**
+ * ArchNote Editor Screen implementing strict Wet/Dry isolation (Law P-1),
+ * Adaptive Tablet WindowSizeClass placement (§4.3), and all Paper-First Laws (Z-*, R-*, IR-*).
+ */
+@Composable
+fun EditorScreen(
+    onNavigateBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+    viewModel: EditorViewModel = hiltViewModel(),
+) {
+    val isSystemDark = isSystemInDarkTheme()
+    LaunchedEffect(isSystemDark) {
+        viewModel.updateSystemDarkTheme(isSystemDark)
+    }
+
+    val context = LocalContext.current
+    val xdpi = remember(context) { context.resources.displayMetrics.xdpi.takeIf { it > 0f } ?: 264f }
+    val cameraState = remember(xdpi) { CameraState(pxPerUnit = xdpi / 254f) }
+
+    val chromeScope = rememberCoroutineScope()
+    val chromeHolder = remember(chromeScope) { ChromeStateHolder(chromeScope) }
+
+    CompositionLocalProvider(LocalTextureStore provides viewModel.textureStore) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Sibling 1: Dry + Wet Ink Canvas (reads ONLY pageRenderState — never recomposes on chrome changes!)
+            EditorCanvasLayer(
+                viewModel = viewModel,
+                cameraState = cameraState,
+                chromeHolder = chromeHolder,
+            )
+
+            // Sibling 2: Paper-First Chrome Overlay (reads ONLY chromeState & ChromeStateHolder)
+            EditorChromeOverlay(
+                viewModel = viewModel,
+                chromeHolder = chromeHolder,
+                onNavigateBack = onNavigateBack,
+                onOpenSettings = onOpenSettings,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EditorCanvasLayer(
+    viewModel: EditorViewModel,
+    cameraState: CameraState,
+    chromeHolder: ChromeStateHolder,
+) {
+    val pageState by viewModel.pageRenderState.collectAsStateWithLifecycle()
+    val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
+    val wetBrush by viewModel.currentWetBrush.collectAsStateWithLifecycle()
+
+    DrawingSurface(
+        strokes = pageState.strokes,
+        selectedStrokeIds = pageState.selectedStrokeIds,
+        selectionBoundsWorld = pageState.selectionBoundsWorld,
+        lassoDragOffsetWorld = pageState.lassoDragOffsetWorld,
+        activeLassoPolygonWorld = pageState.activeLassoPolygonWorld,
+        paperType = pageState.effectivePaper,
+        templateType = pageState.template,
+        pageWidthUnits = pageState.pageWidthUnits,
+        pageHeightUnits = pageState.pageHeightUnits,
+        cameraState = cameraState,
+        textureStore = viewModel.textureStore,
+        currentWetBrush = wetBrush,
+        isStylusInkingTool = chromeState.isStylusInkingTool,
+        isHighlighterTool = chromeState.isHighlighterTool,
+        isEraserTool = chromeState.isEraserTool,
+        isLassoTool = chromeState.isLassoTool,
+        eraserRadiusUnits = chromeState.eraserSize.radiusUnits,
+        onStrokesFinished = viewModel::onStrokesFinished,
+        onStylusDown = {
+            chromeHolder.onStylusDownOnCanvas(
+                mode = chromeState.workspaceMode,
+                hasActiveSelection = chromeState.hasSelection,
+            )
+        },
+        onEraseStart = viewModel::onEraseStart,
+        onEraseMove = viewModel::onEraseMove,
+        onEraseEnd = viewModel::onEraseEnd,
+        onLassoDown = viewModel::onLassoDown,
+        onLassoMove = viewModel::onLassoMove,
+        onLassoUp = viewModel::onLassoUp,
+        onSingleFingerTap = {
+            chromeHolder.onSingleFingerTapOnCanvas(
+                hasActiveSelection = chromeState.hasSelection,
+                onClearSelection = viewModel::clearSelection,
+            )
+        },
+        onTwoFingerTapUndo = viewModel::undo,
+        onThreeFingerTapRedo = viewModel::redo,
+    )
+}
+
+@Composable
+private fun EditorChromeOverlay(
+    viewModel: EditorViewModel,
+    chromeHolder: ChromeStateHolder,
+    onNavigateBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val state by viewModel.chromeState.collectAsStateWithLifecycle()
+    val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
+    val density = LocalDensity.current
+
+    LaunchedEffect(state.hasSelection) {
+        chromeHolder.syncSelectionState(state.hasSelection)
+    }
+
+    // Adaptive placement strictly via WindowSizeClass (DESIGN_SYSTEM §4.3)
+    val isExpanded = windowSizeClass.windowWidthSizeClass == WindowWidthSizeClass.EXPANDED
+    val isCompact = windowSizeClass.windowWidthSizeClass == WindowWidthSizeClass.COMPACT
+    val effectiveAnchor = when {
+        !isExpanded -> if (state.settings.handedness == Handedness.LEFT) DockAnchor.LEFT else DockAnchor.RIGHT
+        else -> state.settings.dockAnchor
+    }
+    val isVerticalDock = effectiveAnchor == DockAnchor.LEFT || effectiveAnchor == DockAnchor.RIGHT
+    val isRetreated = chromeHolder.dockVisibility == DockVisibility.RETREATED
+    val isPinned = chromeHolder.isPinned(state.workspaceMode)
+
+    // Law R-2 & IR-3 motion: graphicsLayer-only translation + alpha (zero layout thrash!)
+    val dockProgress by animateFloatAsState(
+        targetValue = if (isRetreated) 0f else 1f,
+        animationSpec = if (isRetreated) ArchNoteMotion.dockRetreat() else ArchNoteMotion.dockRecall(),
+        label = "dockTranslation",
+    )
+    val dockAlpha by animateFloatAsState(
+        targetValue = if (isRetreated) 0f else 1f,
+        animationSpec = if (isRetreated) ArchNoteMotion.dockRetreat() else ArchNoteMotion.dockRecallAlpha(),
+        label = "dockAlpha",
+    )
+    val handleAlpha by animateFloatAsState(
+        targetValue = if (isRetreated) 1f else 0f,
+        animationSpec = if (isRetreated) ArchNoteMotion.handleFadeIn() else ArchNoteMotion.handleFadeOut(),
+        label = "edgeHandleAlpha",
+    )
+
+    val retreatDistancePx = with(density) { (ArchNoteSpacing.dockThickness + 48.dp).toPx() }
+    val topBarRetreatPx = with(density) { (ArchNoteSpacing.topBarHeight + 24.dp).toPx() }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Floating Top Bar (retreats & recalls together with the dock per §4.7)
+        EditorTopBar(
+            state = state,
+            isCompact = isCompact,
+            onBack = {
+                chromeHolder.onChromeInteraction()
+                onNavigateBack()
+            },
+            onUndo = {
+                chromeHolder.onChromeInteraction()
+                viewModel.undo()
+            },
+            onRedo = {
+                chromeHolder.onChromeInteraction()
+                viewModel.redo()
+            },
+            onPaperClick = { chromeHolder.toggleSurface(TransientSurface.PaperAndTemplate) },
+            onPrevPage = {
+                chromeHolder.onChromeInteraction()
+                viewModel.goToPage(state.pageIndex - 1)
+            },
+            onNextPage = {
+                chromeHolder.onChromeInteraction()
+                viewModel.goToPage(state.pageIndex + 1)
+            },
+            onAddPage = {
+                chromeHolder.onChromeInteraction()
+                viewModel.addNewPage()
+            },
+            onOpenSettings = {
+                chromeHolder.onChromeInteraction()
+                onOpenSettings()
+            },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = ArchNoteSpacing.space2, start = ArchNoteSpacing.space4, end = ArchNoteSpacing.space4)
+                .graphicsLayer {
+                    translationY = -(1f - dockProgress) * topBarRetreatPx
+                    alpha = dockAlpha.coerceIn(0f, 1f)
+                },
+        )
+
+        // Single Transient Surface Host (Zero-Overlap Law Z-1 & Stylus Instant Dismiss Law Z-2)
+        val surface = chromeHolder.activeSurface
+        val surfaceAlignment = when (surface) {
+            TransientSurface.PaperAndTemplate -> Alignment.TopEnd
+            TransientSurface.SelectionBar -> Alignment.TopCenter
+            else -> when (effectiveAnchor) {
+                DockAnchor.BOTTOM -> Alignment.BottomCenter
+                DockAnchor.LEFT -> Alignment.CenterStart
+                DockAnchor.RIGHT -> Alignment.CenterEnd
+            }
+        }
+        val surfacePadding = when (surface) {
+            TransientSurface.PaperAndTemplate -> Modifier
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = ArchNoteSpacing.topBarHeight + ArchNoteSpacing.space4, end = ArchNoteSpacing.space4)
+            TransientSurface.SelectionBar -> Modifier
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = ArchNoteSpacing.topBarHeight + ArchNoteSpacing.space4)
+            else -> when (effectiveAnchor) {
+                DockAnchor.BOTTOM -> Modifier
+                    .windowInsetsPadding(WindowInsets.mandatorySystemGestures)
+                    .padding(bottom = ArchNoteSpacing.dockThickness + ArchNoteSpacing.space6 + ArchNoteSpacing.space1)
+                DockAnchor.LEFT -> Modifier.padding(start = ArchNoteSpacing.dockThickness + ArchNoteSpacing.space6)
+                DockAnchor.RIGHT -> Modifier.padding(end = ArchNoteSpacing.dockThickness + ArchNoteSpacing.space6)
+            }
+        }
+
+        AnimatedVisibility(
+            visible = surface != null && !isRetreated,
+            enter = fadeIn(ArchNoteMotion.popoverEnter()) + scaleIn(
+                initialScale = 0.92f,
+                transformOrigin = TransformOrigin.Center,
+                animationSpec = ArchNoteMotion.popoverEnter(),
+            ),
+            exit = if (chromeHolder.lastDismissedByStylus) {
+                fadeOut(ArchNoteMotion.popoverExitStylus())
+            } else {
+                fadeOut(ArchNoteMotion.popoverExitNormal()) + scaleOut(
+                    targetScale = 0.96f,
+                    animationSpec = ArchNoteMotion.popoverExitNormal(),
+                )
+            },
+            modifier = Modifier
+                .align(surfaceAlignment)
+                .then(surfacePadding),
+        ) {
+            when (val currentSurface = surface) {
+                is TransientSurface.PenConfig -> {
+                    val slot = state.penSlots.getOrNull(currentSurface.slotIndex)
+                    if (slot != null) {
+                        PenConfigPopover(
+                            slot = slot,
+                            paperType = state.effectivePaper,
+                            recentColors = state.recentColors,
+                            brushRegistry = viewModel.brushRegistry,
+                            displayInkMapper = viewModel.displayInkMapper,
+                            textureStore = viewModel.textureStore,
+                            onUpdate = { kind, color, size, style, hardness ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.updatePenSlot(
+                                    slotIndex = currentSurface.slotIndex,
+                                    brushKind = kind,
+                                    colorArgb = color,
+                                    sizeUnits = size,
+                                    lineStyle = style,
+                                    graphiteHardness = hardness,
+                                )
+                            },
+                        )
+                    }
+                }
+                TransientSurface.HighlighterConfig -> {
+                    HighlighterConfigPopover(
+                        colorArgb = state.highlighterColorArgb,
+                        sizeUnits = state.highlighterSizeUnits,
+                        paperType = state.effectivePaper,
+                        brushRegistry = viewModel.brushRegistry,
+                        displayInkMapper = viewModel.displayInkMapper,
+                        textureStore = viewModel.textureStore,
+                        onUpdate = { color, size ->
+                            chromeHolder.onChromeInteraction()
+                            viewModel.updateHighlighter(color, size)
+                        },
+                    )
+                }
+                TransientSurface.EraserConfig -> {
+                    EraserConfigPopover(
+                        selectedSize = state.eraserSize,
+                        onSelectSize = { size ->
+                            chromeHolder.onChromeInteraction()
+                            viewModel.setEraserSize(size)
+                        },
+                    )
+                }
+                TransientSurface.LineStylePicker -> {
+                    val currentStyle = state.activePenSlot?.effectiveLineStyle() ?: com.archnote.core.model.LineStyle.SOLID
+                    LineStylePopover(
+                        selectedStyle = currentStyle,
+                        onSelect = { style ->
+                            chromeHolder.onChromeInteraction()
+                            viewModel.setActiveLineStyle(style)
+                            chromeHolder.dismissSurface()
+                        },
+                    )
+                }
+                TransientSurface.PaperAndTemplate -> {
+                    PaperAndTemplatePopover(
+                        currentPaper = state.effectivePaper,
+                        currentTemplate = state.template,
+                        onSelectPaper = { paper ->
+                            chromeHolder.onChromeInteraction()
+                            viewModel.setPaperType(paper)
+                        },
+                        onSelectTemplate = { tpl ->
+                            chromeHolder.onChromeInteraction()
+                            viewModel.setTemplateType(tpl)
+                        },
+                    )
+                }
+                TransientSurface.SelectionBar -> {
+                    SelectionContextBar(
+                        onRecolor = { argb -> viewModel.recolorSelection(argb) },
+                        onDelete = { viewModel.deleteSelection() },
+                        onDone = { viewModel.clearSelection() },
+                    )
+                }
+                TransientSurface.PageMenu, null -> Unit
+            }
+        }
+
+        // Floating Pen Dock
+        val dockAlignment = when (effectiveAnchor) {
+            DockAnchor.BOTTOM -> Alignment.BottomCenter
+            DockAnchor.LEFT -> Alignment.CenterStart
+            DockAnchor.RIGHT -> Alignment.CenterEnd
+        }
+        val dockPaddingModifier = when (effectiveAnchor) {
+            DockAnchor.BOTTOM -> Modifier
+                .windowInsetsPadding(WindowInsets.mandatorySystemGestures)
+                .padding(bottom = ArchNoteSpacing.space4)
+            DockAnchor.LEFT -> Modifier.padding(start = ArchNoteSpacing.space4)
+            DockAnchor.RIGHT -> Modifier.padding(end = ArchNoteSpacing.space4)
+        }
+
+        FloatingPenDock(
+            state = state,
+            isPinned = isPinned,
+            isVertical = isVerticalDock,
+            displayInkMapper = viewModel.displayInkMapper,
+            onToggleMode = {
+                chromeHolder.onChromeInteraction()
+                chromeHolder.dismissSurface()
+                viewModel.toggleWorkspaceMode()
+            },
+            onPenSlotClick = { idx ->
+                val targetTool = when (idx) {
+                    0 -> ActiveTool.PEN_SLOT_0
+                    1 -> ActiveTool.PEN_SLOT_1
+                    else -> ActiveTool.PEN_SLOT_2
+                }
+                if (state.activeTool == targetTool) {
+                    chromeHolder.toggleSurface(TransientSurface.PenConfig(idx))
+                } else {
+                    chromeHolder.onChromeInteraction()
+                    chromeHolder.dismissSurface()
+                    viewModel.selectTool(targetTool)
+                }
+            },
+            onHighlighterClick = {
+                if (state.activeTool == ActiveTool.HIGHLIGHTER) {
+                    chromeHolder.toggleSurface(TransientSurface.HighlighterConfig)
+                } else {
+                    chromeHolder.onChromeInteraction()
+                    chromeHolder.dismissSurface()
+                    viewModel.selectTool(ActiveTool.HIGHLIGHTER)
+                }
+            },
+            onEraserClick = {
+                if (state.activeTool == ActiveTool.ERASER) {
+                    chromeHolder.toggleSurface(TransientSurface.EraserConfig)
+                } else {
+                    chromeHolder.onChromeInteraction()
+                    chromeHolder.dismissSurface()
+                    viewModel.selectTool(ActiveTool.ERASER)
+                }
+            },
+            onLassoClick = {
+                chromeHolder.onChromeInteraction()
+                chromeHolder.dismissSurface()
+                viewModel.selectTool(ActiveTool.LASSO)
+            },
+            onLineStyleClick = {
+                chromeHolder.toggleSurface(TransientSurface.LineStylePicker)
+            },
+            onTogglePin = {
+                chromeHolder.togglePin(state.workspaceMode)
+            },
+            modifier = Modifier
+                .align(dockAlignment)
+                .then(dockPaddingModifier)
+                .graphicsLayer {
+                    when (effectiveAnchor) {
+                        DockAnchor.BOTTOM -> translationY = (1f - dockProgress) * retreatDistancePx
+                        DockAnchor.LEFT -> translationX = -(1f - dockProgress) * retreatDistancePx
+                        DockAnchor.RIGHT -> translationX = (1f - dockProgress) * retreatDistancePx
+                    }
+                    alpha = dockAlpha.coerceIn(0f, 1f)
+                },
+        )
+
+        // Retreated Edge Handle (DESIGN_SYSTEM §4.5: sits 8 dp above mandatorySystemGestures.bottom)
+        if (isRetreated || handleAlpha > 0.01f) {
+            val handlePadding = when (effectiveAnchor) {
+                DockAnchor.BOTTOM -> Modifier
+                    .windowInsetsPadding(WindowInsets.mandatorySystemGestures)
+                    .padding(bottom = ArchNoteSpacing.edgeHandleBottomClearance)
+                DockAnchor.LEFT -> Modifier.padding(start = ArchNoteSpacing.space1)
+                DockAnchor.RIGHT -> Modifier.padding(end = ArchNoteSpacing.space1)
+            }
+            RetreatedEdgeHandle(
+                anchor = effectiveAnchor,
+                onRecall = { chromeHolder.recallDock() },
+                modifier = Modifier
+                    .align(dockAlignment)
+                    .then(handlePadding)
+                    .graphicsLayer { alpha = handleAlpha.coerceIn(0f, 1f) },
+            )
+        }
+    }
+}

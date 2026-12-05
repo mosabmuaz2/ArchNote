@@ -1,0 +1,438 @@
+package com.archnote.core.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import androidx.ink.geometry.ImmutableBox
+import com.archnote.core.common.Clock
+import com.archnote.core.common.DefaultDispatcher
+import com.archnote.core.common.IoDispatcher
+import com.archnote.core.common.UuidV7
+import com.archnote.core.database.DatabaseSeedFactory
+import com.archnote.core.database.dao.NotebookDao
+import com.archnote.core.database.dao.PageContentDao
+import com.archnote.core.database.dao.PageDao
+import com.archnote.core.database.dao.PenSlotDao
+import com.archnote.core.database.dao.SubjectDao
+import com.archnote.core.database.entity.NotebookEntity
+import com.archnote.core.database.entity.PageEntity
+import com.archnote.core.database.entity.PenSlotEntity
+import com.archnote.core.database.entity.SubjectEntity
+import com.archnote.core.domain.InkStroke
+import com.archnote.core.domain.NotebookRepository
+import com.archnote.core.domain.PageContent
+import com.archnote.core.domain.PageDiff
+import com.archnote.core.domain.PageRepository
+import com.archnote.core.domain.PenSlotRepository
+import com.archnote.core.domain.SettingsRepository
+import com.archnote.core.ink.BrushRegistry
+import com.archnote.core.ink.StrokeCodec
+import com.archnote.core.model.AppSettings
+import com.archnote.core.model.BrushKind
+import com.archnote.core.model.DockAnchor
+import com.archnote.core.model.EraserSize
+import com.archnote.core.model.GraphiteHardness
+import com.archnote.core.model.Handedness
+import com.archnote.core.model.InkLayer
+import com.archnote.core.model.LineStyle
+import com.archnote.core.model.Notebook
+import com.archnote.core.model.Page
+import com.archnote.core.model.PaperType
+import com.archnote.core.model.PenSlot
+import com.archnote.core.model.SeedIds
+import com.archnote.core.model.Subject
+import com.archnote.core.model.TemplateType
+import com.archnote.core.model.WorkspaceMode
+import com.archnote.core.model.WorldUnits
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.collections.immutable.toPersistentList
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+private val Context.archNoteDataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+
+@Singleton
+class NotebookRepositoryImpl @Inject constructor(
+    private val subjectDao: SubjectDao,
+    private val notebookDao: NotebookDao,
+    private val pageDao: PageDao,
+    private val penSlotDao: PenSlotDao,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    private val clock: Clock,
+) : NotebookRepository {
+
+    private val seedMutex = Mutex()
+    private var seeded = false
+
+    override fun observeSubjects(): Flow<List<Subject>> =
+        subjectDao.observeAll().map { list -> list.map { it.toDomain() } }
+
+    override fun observeNotebooks(subjectId: String?): Flow<List<Notebook>> {
+        val source = if (subjectId == null) {
+            notebookDao.observeAllActive()
+        } else {
+            notebookDao.observeBySubject(subjectId)
+        }
+        return source.map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeNotebook(notebookId: String): Flow<Notebook?> =
+        notebookDao.observeById(notebookId).map { it?.toDomain() }
+
+    override fun observePages(notebookId: String): Flow<List<Page>> =
+        pageDao.observeByNotebook(notebookId).map { list -> list.map { it.toDomain() } }
+
+    override suspend fun getNotebook(notebookId: String): Notebook? = withContext(ioDispatcher) {
+        notebookDao.getById(notebookId)?.toDomain()
+    }
+
+    override suspend fun getPages(notebookId: String): List<Page> = withContext(ioDispatcher) {
+        pageDao.getByNotebook(notebookId).map { it.toDomain() }
+    }
+
+    override suspend fun createNotebook(
+        subjectId: String,
+        title: String,
+        paperType: PaperType,
+        template: TemplateType,
+        mode: WorkspaceMode,
+        isQuickNote: Boolean,
+    ): Notebook = withContext(ioDispatcher) {
+        ensureSeeded()
+        val now = clock.nowMillis()
+        val nbId = UuidV7.next(now)
+        val entity = NotebookEntity(
+            id = nbId,
+            subjectId = subjectId,
+            title = title.ifBlank { "Untitled Note" },
+            paperType = paperType.name,
+            alwaysLight = false,
+            defaultTemplate = template.name,
+            workspaceMode = mode.name,
+            sourcePdfId = null,
+            isQuickNote = isQuickNote,
+            isArchived = false,
+            createdAt = now,
+            updatedAt = now,
+            lastOpenedAt = now,
+        )
+        notebookDao.upsert(entity)
+        val firstPage = PageEntity(
+            id = UuidV7.next(now + 1),
+            notebookId = nbId,
+            position = 0,
+            template = template.name,
+            paperOverride = null,
+            widthUnits = WorldUnits.A4_WIDTH_UNITS,
+            heightUnits = WorldUnits.A4_HEIGHT_UNITS,
+            pdfId = null,
+            pdfPageIndex = null,
+            marginRightUnits = 0f,
+            marginBottomUnits = 0f,
+            nextZIndex = 1L,
+            contentVersion = 0L,
+            indexedVersion = 0L,
+            createdAt = now,
+            updatedAt = now,
+        )
+        pageDao.upsert(firstPage)
+        entity.toDomain()
+    }
+
+    override suspend fun renameNotebook(notebookId: String, newTitle: String) = withContext(ioDispatcher) {
+        notebookDao.rename(notebookId, newTitle.trim().ifEmpty { "Untitled Note" }, clock.nowMillis())
+    }
+
+    override suspend fun deleteNotebook(notebookId: String) = withContext(ioDispatcher) {
+        notebookDao.deleteById(notebookId)
+    }
+
+    override suspend fun updateNotebookPaper(notebookId: String, paperType: PaperType) = withContext(ioDispatcher) {
+        notebookDao.updatePaperType(notebookId, paperType.name, clock.nowMillis())
+    }
+
+    override suspend fun updateNotebookMode(notebookId: String, mode: WorkspaceMode) = withContext(ioDispatcher) {
+        notebookDao.updateWorkspaceMode(notebookId, mode.name, clock.nowMillis())
+    }
+
+    override suspend fun touchLastOpened(notebookId: String) = withContext(ioDispatcher) {
+        notebookDao.touchLastOpened(notebookId, clock.nowMillis())
+    }
+
+    override suspend fun addPage(notebookId: String, template: TemplateType): Page = withContext(ioDispatcher) {
+        val now = clock.nowMillis()
+        val existing = pageDao.getByNotebook(notebookId)
+        val nextPos = (existing.maxOfOrNull { it.position } ?: -1) + 1
+        val page = PageEntity(
+            id = UuidV7.next(now),
+            notebookId = notebookId,
+            position = nextPos,
+            template = template.name,
+            paperOverride = null,
+            widthUnits = WorldUnits.A4_WIDTH_UNITS,
+            heightUnits = WorldUnits.A4_HEIGHT_UNITS,
+            pdfId = null,
+            pdfPageIndex = null,
+            marginRightUnits = 0f,
+            marginBottomUnits = 0f,
+            nextZIndex = 1L,
+            contentVersion = 0L,
+            indexedVersion = 0L,
+            createdAt = now,
+            updatedAt = now,
+        )
+        pageDao.upsert(page)
+        page.toDomain()
+    }
+
+    override suspend fun deletePage(pageId: String) = withContext(ioDispatcher) {
+        val target = pageDao.getById(pageId) ?: return@withContext
+        val allPages = pageDao.getByNotebook(target.notebookId)
+        if (allPages.size <= 1) return@withContext // Keep at least 1 page per notebook
+        pageDao.deleteById(pageId)
+        allPages.filter { it.id != pageId }.forEachIndexed { idx, p ->
+            if (p.position != idx) pageDao.updatePosition(p.id, idx)
+        }
+    }
+
+    override suspend fun updatePageTemplate(pageId: String, template: TemplateType) = withContext(ioDispatcher) {
+        pageDao.updateTemplate(pageId, template.name, clock.nowMillis())
+    }
+
+    override suspend fun updatePagePaperOverride(pageId: String, paperType: PaperType?) = withContext(ioDispatcher) {
+        pageDao.updatePaperOverride(pageId, paperType?.name, clock.nowMillis())
+    }
+
+    override suspend fun ensureSeeded(): String = seedMutex.withLock {
+        withContext(ioDispatcher) {
+            if (!seeded) {
+                val now = clock.nowMillis()
+                if (subjectDao.count() == 0) {
+                    subjectDao.insertAll(DatabaseSeedFactory.defaultSubjects(now))
+                }
+                if (penSlotDao.count() == 0) {
+                    penSlotDao.upsertAll(DatabaseSeedFactory.defaultPenSlots())
+                }
+                if (notebookDao.count() == 0) {
+                    notebookDao.upsert(DatabaseSeedFactory.starterNotebook(now))
+                    pageDao.upsert(DatabaseSeedFactory.starterPage(now))
+                }
+                seeded = true
+            }
+            SeedIds.STARTER_NOTEBOOK
+        }
+    }
+}
+
+@Singleton
+class PageRepositoryImpl @Inject constructor(
+    private val pageContentDao: PageContentDao,
+    private val brushRegistry: BrushRegistry,
+    private val writeQueue: PageWriteQueue,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
+) : PageRepository {
+
+    override suspend fun loadPageContent(pageId: String): PageContent {
+        val entities = withContext(ioDispatcher) {
+            pageContentDao.loadStrokes(pageId)
+        }
+        return withContext(defaultDispatcher) {
+            val decoded = entities.mapNotNull { entity ->
+                val stroke = StrokeCodec.decodeStroke(
+                    bytes = entity.inputs,
+                    brushRegistry = brushRegistry,
+                    familyId = entity.brushFamilyId,
+                    colorArgb = entity.colorArgb,
+                    sizeUnits = entity.sizeUnits,
+                    epsilon = entity.epsilon,
+                ) ?: return@mapNotNull null
+
+                val rawBox = stroke.shape.computeBoundingBox()
+                val box = if (rawBox != null) {
+                    ImmutableBox.fromTwoPoints(
+                        androidx.ink.geometry.ImmutableVec(rawBox.xMin, rawBox.yMin),
+                        androidx.ink.geometry.ImmutableVec(rawBox.xMax, rawBox.yMax),
+                    )
+                } else {
+                    ImmutableBox.fromTwoPoints(
+                        androidx.ink.geometry.ImmutableVec(entity.bboxLeft, entity.bboxTop),
+                        androidx.ink.geometry.ImmutableVec(entity.bboxRight, entity.bboxBottom),
+                    )
+                }
+                InkStroke(
+                    id = entity.id,
+                    zIndex = entity.zIndex,
+                    bounds = box,
+                    stroke = stroke,
+                    brushKind = enumOrDefault(entity.brushKind, BrushKind.BALLPOINT),
+                    brushFamilyId = entity.brushFamilyId,
+                    trueColorArgb = entity.colorArgb,
+                    sizeUnits = entity.sizeUnits,
+                    epsilon = entity.epsilon,
+                    lineStyle = enumOrDefault(entity.lineStyle, LineStyle.SOLID),
+                    layer = enumOrDefault(entity.layer, InkLayer.INK),
+                    createdAt = entity.createdAt,
+                )
+            }
+            PageContent(strokes = decoded.toPersistentList())
+        }
+    }
+
+    override fun enqueueDiff(diff: PageDiff) {
+        writeQueue.enqueue(diff)
+    }
+
+    override suspend fun flush() {
+        writeQueue.flush()
+    }
+}
+
+@Singleton
+class PenSlotRepositoryImpl @Inject constructor(
+    private val penSlotDao: PenSlotDao,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+) : PenSlotRepository {
+
+    override fun observeSlots(mode: WorkspaceMode): Flow<List<PenSlot>> =
+        penSlotDao.observeByMode(mode.name).map { list ->
+            val mapped = list.map { it.toDomain() }
+            if (mapped.size >= 3) mapped else defaultSlotsFor(mode)
+        }
+
+    override suspend fun getSlots(mode: WorkspaceMode): List<PenSlot> = withContext(ioDispatcher) {
+        val existing = penSlotDao.getByMode(mode.name).map { it.toDomain() }
+        if (existing.size >= 3) existing else defaultSlotsFor(mode)
+    }
+
+    override suspend fun updateSlot(slot: PenSlot) = withContext(ioDispatcher) {
+        penSlotDao.upsert(
+            PenSlotEntity(
+                id = slot.id,
+                mode = slot.mode.name,
+                slotIndex = slot.slotIndex,
+                brushKind = slot.brushKind.name,
+                colorArgb = slot.colorArgb,
+                sizeUnits = slot.sizeUnits,
+                lineStyle = slot.lineStyle.name,
+                graphiteHardness = slot.graphiteHardness?.name,
+            ),
+        )
+    }
+
+    private fun defaultSlotsFor(mode: WorkspaceMode): List<PenSlot> =
+        DatabaseSeedFactory.defaultPenSlots()
+            .filter { it.mode == mode.name }
+            .map { it.toDomain() }
+}
+
+@Singleton
+class SettingsRepositoryImpl @Inject constructor(
+    @ApplicationContext private val context: Context,
+) : SettingsRepository {
+
+    private object Keys {
+        val HANDEDNESS = stringPreferencesKey("handedness")
+        val DOCK_ANCHOR = stringPreferencesKey("dock_anchor")
+        val PAPER_FOLLOWS_NIGHT = booleanPreferencesKey("paper_follows_system_night")
+        val HIDE_SYSTEM_BARS = booleanPreferencesKey("hide_system_bars_while_writing")
+        val ERASER_SIZE = stringPreferencesKey("eraser_size")
+    }
+
+    override val settings: Flow<AppSettings> = context.archNoteDataStore.data.map { prefs ->
+        AppSettings(
+            handedness = enumOrDefault(prefs[Keys.HANDEDNESS], Handedness.RIGHT),
+            dockAnchor = enumOrDefault(prefs[Keys.DOCK_ANCHOR], DockAnchor.BOTTOM),
+            paperFollowsSystemNight = prefs[Keys.PAPER_FOLLOWS_NIGHT] ?: true,
+            hideSystemBarsWhileWriting = prefs[Keys.HIDE_SYSTEM_BARS] ?: false,
+            eraserSize = enumOrDefault(prefs[Keys.ERASER_SIZE], EraserSize.STANDARD),
+        )
+    }
+
+    override suspend fun setHandedness(handedness: Handedness) {
+        context.archNoteDataStore.edit { it[Keys.HANDEDNESS] = handedness.name }
+    }
+
+    override suspend fun setDockAnchor(anchor: DockAnchor) {
+        context.archNoteDataStore.edit { it[Keys.DOCK_ANCHOR] = anchor.name }
+    }
+
+    override suspend fun setPaperFollowsSystemNight(enabled: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.PAPER_FOLLOWS_NIGHT] = enabled }
+    }
+
+    override suspend fun setHideSystemBarsWhileWriting(enabled: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.HIDE_SYSTEM_BARS] = enabled }
+    }
+
+    override suspend fun setEraserSize(size: EraserSize) {
+        context.archNoteDataStore.edit { it[Keys.ERASER_SIZE] = size.name }
+    }
+}
+
+private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, fallback: T): T {
+    if (raw == null) return fallback
+    return runCatching { enumValueOf<T>(raw) }.getOrDefault(fallback)
+}
+
+private fun SubjectEntity.toDomain() = Subject(
+    id = id,
+    name = name,
+    shortName = shortName,
+    colorArgb = colorArgb,
+    iconKey = iconKey,
+    defaultMode = enumOrDefault(defaultMode, WorkspaceMode.STUDY),
+    defaultTemplate = enumOrDefault(defaultTemplate, TemplateType.GRID_5MM),
+    isInbox = isInbox,
+    sortOrder = sortOrder,
+)
+
+private fun NotebookEntity.toDomain() = Notebook(
+    id = id,
+    subjectId = subjectId,
+    title = title,
+    paperType = enumOrDefault(paperType, PaperType.WARM_IVORY),
+    alwaysLight = alwaysLight,
+    defaultTemplate = enumOrDefault(defaultTemplate, TemplateType.GRID_5MM),
+    workspaceMode = enumOrDefault(workspaceMode, WorkspaceMode.STUDY),
+    isQuickNote = isQuickNote,
+    isArchived = isArchived,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+    lastOpenedAt = lastOpenedAt,
+)
+
+private fun PageEntity.toDomain() = Page(
+    id = id,
+    notebookId = notebookId,
+    position = position,
+    template = enumOrDefault(template, TemplateType.GRID_5MM),
+    paperOverride = paperOverride?.let { enumOrDefault(it, PaperType.WARM_IVORY) },
+    widthUnits = widthUnits,
+    heightUnits = heightUnits,
+    nextZIndex = nextZIndex,
+    contentVersion = contentVersion,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+)
+
+private fun PenSlotEntity.toDomain() = PenSlot(
+    id = id,
+    mode = enumOrDefault(mode, WorkspaceMode.STUDY),
+    slotIndex = slotIndex,
+    brushKind = enumOrDefault(brushKind, BrushKind.BALLPOINT),
+    colorArgb = colorArgb,
+    sizeUnits = sizeUnits,
+    lineStyle = enumOrDefault(lineStyle, LineStyle.SOLID),
+    graphiteHardness = graphiteHardness?.let { enumOrDefault(it, GraphiteHardness.HB) },
+)

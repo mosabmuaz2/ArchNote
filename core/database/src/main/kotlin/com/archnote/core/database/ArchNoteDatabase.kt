@@ -1,0 +1,306 @@
+package com.archnote.core.database
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.TypeConverter
+import androidx.room.TypeConverters
+import com.archnote.core.database.dao.NotebookDao
+import com.archnote.core.database.dao.PageContentDao
+import com.archnote.core.database.dao.PageDao
+import com.archnote.core.database.dao.PenSlotDao
+import com.archnote.core.database.dao.SubjectDao
+import com.archnote.core.database.entity.ImageEntity
+import com.archnote.core.database.entity.MathResultEntity
+import com.archnote.core.database.entity.MediaEntity
+import com.archnote.core.database.entity.NotebookEntity
+import com.archnote.core.database.entity.OpenTabEntity
+import com.archnote.core.database.entity.OrganizerEventEntity
+import com.archnote.core.database.entity.OrganizerKeywordEntity
+import com.archnote.core.database.entity.PageEntity
+import com.archnote.core.database.entity.PageVariableEntity
+import com.archnote.core.database.entity.PdfDocumentEntity
+import com.archnote.core.database.entity.PenSlotEntity
+import com.archnote.core.database.entity.RecognizedLineEntity
+import com.archnote.core.database.entity.RecognizedLineFts
+import com.archnote.core.database.entity.ShapeEntity
+import com.archnote.core.database.entity.StampEntity
+import com.archnote.core.database.entity.StrokeEntity
+import com.archnote.core.database.entity.SubjectEntity
+import com.archnote.core.database.entity.TextBoxEntity
+import com.archnote.core.model.BrushKind
+import com.archnote.core.model.GraphiteHardness
+import com.archnote.core.model.LineStyle
+import com.archnote.core.model.PaperType
+import com.archnote.core.model.SeedIds
+import com.archnote.core.model.TemplateType
+import com.archnote.core.model.WorkspaceMode
+import com.archnote.core.model.WorldUnits
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import javax.inject.Singleton
+
+class FloatArrayConverter {
+    @TypeConverter
+    fun fromFloatArray(values: FloatArray?): ByteArray? {
+        if (values == null) return null
+        val buffer = ByteBuffer.allocate(values.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+        values.forEach { buffer.putFloat(it) }
+        return buffer.array()
+    }
+
+    @TypeConverter
+    fun toFloatArray(bytes: ByteArray?): FloatArray? {
+        if (bytes == null) return null
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        return FloatArray(bytes.size / 4) { buffer.getFloat() }
+    }
+}
+
+@Database(
+    entities = [
+        SubjectEntity::class,
+        NotebookEntity::class,
+        MediaEntity::class,
+        PdfDocumentEntity::class,
+        PageEntity::class,
+        StrokeEntity::class,
+        ShapeEntity::class,
+        StampEntity::class,
+        TextBoxEntity::class,
+        ImageEntity::class,
+        MathResultEntity::class,
+        PageVariableEntity::class,
+        PenSlotEntity::class,
+        OpenTabEntity::class,
+        RecognizedLineEntity::class,
+        RecognizedLineFts::class,
+        OrganizerKeywordEntity::class,
+        OrganizerEventEntity::class,
+    ],
+    version = 1,
+    exportSchema = true,
+)
+@TypeConverters(FloatArrayConverter::class)
+abstract class ArchNoteDatabase : RoomDatabase() {
+    abstract fun subjectDao(): SubjectDao
+    abstract fun notebookDao(): NotebookDao
+    abstract fun pageDao(): PageDao
+    abstract fun pageContentDao(): PageContentDao
+    abstract fun penSlotDao(): PenSlotDao
+}
+
+object DatabaseSeedFactory {
+    fun defaultSubjects(now: Long): List<SubjectEntity> = listOf(
+        SubjectEntity(
+            id = SeedIds.SUBJECT_INBOX,
+            name = "Inbox",
+            shortName = "IN",
+            colorArgb = 0xFF5E5E66.toInt(),
+            iconKey = "inbox",
+            defaultMode = WorkspaceMode.STUDY.name,
+            defaultTemplate = TemplateType.GRID_5MM.name,
+            languageHints = "de-DE,en-US,ar",
+            isInbox = true,
+            sortOrder = 0,
+            createdAt = now,
+            updatedAt = now,
+        ),
+        SubjectEntity(
+            id = SeedIds.SUBJECT_TM,
+            name = "Technische Mechanik",
+            shortName = "TM",
+            colorArgb = 0xFF33598C.toInt(),
+            iconKey = "architecture",
+            defaultMode = WorkspaceMode.ENGINEERING.name,
+            defaultTemplate = TemplateType.GRID_5MM.name,
+            languageHints = "de-DE,en-US",
+            isInbox = false,
+            sortOrder = 1,
+            createdAt = now,
+            updatedAt = now,
+        ),
+        SubjectEntity(
+            id = SeedIds.SUBJECT_BSK,
+            name = "Baustoffkunde",
+            shortName = "BSK",
+            colorArgb = 0xFF6D4C41.toInt(),
+            iconKey = "menu_book",
+            defaultMode = WorkspaceMode.STUDY.name,
+            defaultTemplate = TemplateType.LINED_8MM.name,
+            languageHints = "de-DE,en-US",
+            isInbox = false,
+            sortOrder = 2,
+            createdAt = now,
+            updatedAt = now,
+        ),
+        SubjectEntity(
+            id = SeedIds.SUBJECT_GEO,
+            name = "Geometrie",
+            shortName = "GEO",
+            colorArgb = 0xFF1F7A72.toInt(),
+            iconKey = "geometry",
+            defaultMode = WorkspaceMode.ENGINEERING.name,
+            defaultTemplate = TemplateType.ISOMETRIC_30.name,
+            languageHints = "de-DE,en-US",
+            isInbox = false,
+            sortOrder = 3,
+            createdAt = now,
+            updatedAt = now,
+        ),
+        SubjectEntity(
+            id = SeedIds.SUBJECT_PHY,
+            name = "Physik",
+            shortName = "PHY",
+            colorArgb = 0xFF7B3FA0.toInt(),
+            iconKey = "science",
+            defaultMode = WorkspaceMode.ENGINEERING.name,
+            defaultTemplate = TemplateType.GRID_5MM.name,
+            languageHints = "de-DE,en-US",
+            isInbox = false,
+            sortOrder = 4,
+            createdAt = now,
+            updatedAt = now,
+        ),
+        SubjectEntity(
+            id = SeedIds.SUBJECT_SPR,
+            name = "Sprachen",
+            shortName = "SPR",
+            colorArgb = 0xFFB7791F.toInt(),
+            iconKey = "translate",
+            defaultMode = WorkspaceMode.STUDY.name,
+            defaultTemplate = TemplateType.LINED_8MM.name,
+            languageHints = "ar,de-DE,en-US",
+            isInbox = false,
+            sortOrder = 5,
+            createdAt = now,
+            updatedAt = now,
+        ),
+    )
+
+    /**
+     * Default favorite pen slots per DESIGN_SYSTEM §8.1 & §8.2.
+     */
+    fun defaultPenSlots(): List<PenSlotEntity> = listOf(
+        // Study & Languages: Fountain Ink Black 0.6mm, Ballpoint Royal Ink Blue 0.5mm, Fountain Crimson 0.5mm
+        PenSlotEntity(
+            id = "slot_study_0",
+            mode = WorkspaceMode.STUDY.name,
+            slotIndex = 0,
+            brushKind = BrushKind.FOUNTAIN.name,
+            colorArgb = 0xFF1C1C1E.toInt(),
+            sizeUnits = 6.0f,
+            lineStyle = LineStyle.SOLID.name,
+            graphiteHardness = null,
+        ),
+        PenSlotEntity(
+            id = "slot_study_1",
+            mode = WorkspaceMode.STUDY.name,
+            slotIndex = 1,
+            brushKind = BrushKind.BALLPOINT.name,
+            colorArgb = 0xFF2449A8.toInt(),
+            sizeUnits = 5.0f,
+            lineStyle = LineStyle.SOLID.name,
+            graphiteHardness = null,
+        ),
+        PenSlotEntity(
+            id = "slot_study_2",
+            mode = WorkspaceMode.STUDY.name,
+            slotIndex = 2,
+            brushKind = BrushKind.FOUNTAIN.name,
+            colorArgb = 0xFFC62828.toInt(),
+            sizeUnits = 5.0f,
+            lineStyle = LineStyle.SOLID.name,
+            graphiteHardness = null,
+        ),
+        // Engineering & Math: DIN Fineliner 0.25mm Black, DIN Fineliner 0.50mm Black, Graphite Pencil HB
+        PenSlotEntity(
+            id = "slot_eng_0",
+            mode = WorkspaceMode.ENGINEERING.name,
+            slotIndex = 0,
+            brushKind = BrushKind.FINELINER.name,
+            colorArgb = 0xFF1C1C1E.toInt(),
+            sizeUnits = 2.5f,
+            lineStyle = LineStyle.SOLID.name,
+            graphiteHardness = null,
+        ),
+        PenSlotEntity(
+            id = "slot_eng_1",
+            mode = WorkspaceMode.ENGINEERING.name,
+            slotIndex = 1,
+            brushKind = BrushKind.FINELINER.name,
+            colorArgb = 0xFF1C1C1E.toInt(),
+            sizeUnits = 5.0f,
+            lineStyle = LineStyle.SOLID.name,
+            graphiteHardness = null,
+        ),
+        PenSlotEntity(
+            id = "slot_eng_2",
+            mode = WorkspaceMode.ENGINEERING.name,
+            slotIndex = 2,
+            brushKind = BrushKind.GRAPHITE.name,
+            colorArgb = GraphiteHardness.HB.defaultColorArgb,
+            sizeUnits = 5.0f,
+            lineStyle = LineStyle.SOLID.name,
+            graphiteHardness = GraphiteHardness.HB.name,
+        ),
+    )
+
+    fun starterNotebook(now: Long): NotebookEntity = NotebookEntity(
+        id = SeedIds.STARTER_NOTEBOOK,
+        subjectId = SeedIds.SUBJECT_TM,
+        title = "Statik — Lecture 01",
+        paperType = PaperType.WARM_IVORY.name,
+        alwaysLight = false,
+        defaultTemplate = TemplateType.GRID_5MM.name,
+        workspaceMode = WorkspaceMode.ENGINEERING.name,
+        sourcePdfId = null,
+        isQuickNote = false,
+        isArchived = false,
+        createdAt = now,
+        updatedAt = now,
+        lastOpenedAt = now,
+    )
+
+    fun starterPage(now: Long): PageEntity = PageEntity(
+        id = SeedIds.STARTER_PAGE,
+        notebookId = SeedIds.STARTER_NOTEBOOK,
+        position = 0,
+        template = TemplateType.GRID_5MM.name,
+        paperOverride = null,
+        widthUnits = WorldUnits.A4_WIDTH_UNITS,
+        heightUnits = WorldUnits.A4_HEIGHT_UNITS,
+        pdfId = null,
+        pdfPageIndex = null,
+        marginRightUnits = 0f,
+        marginBottomUnits = 0f,
+        nextZIndex = 1L,
+        contentVersion = 0L,
+        indexedVersion = 0L,
+        createdAt = now,
+        updatedAt = now,
+    )
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+object DatabaseModule {
+    @Provides
+    @Singleton
+    fun provideDatabase(@ApplicationContext context: Context): ArchNoteDatabase =
+        Room.databaseBuilder(context, ArchNoteDatabase::class.java, "archnote.db")
+            .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+            .build()
+
+    @Provides fun provideSubjectDao(db: ArchNoteDatabase): SubjectDao = db.subjectDao()
+    @Provides fun provideNotebookDao(db: ArchNoteDatabase): NotebookDao = db.notebookDao()
+    @Provides fun providePageDao(db: ArchNoteDatabase): PageDao = db.pageDao()
+    @Provides fun providePageContentDao(db: ArchNoteDatabase): PageContentDao = db.pageContentDao()
+    @Provides fun providePenSlotDao(db: ArchNoteDatabase): PenSlotDao = db.penSlotDao()
+}

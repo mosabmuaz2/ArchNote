@@ -1,0 +1,186 @@
+package com.archnote.core.model
+
+import kotlinx.serialization.Serializable
+
+/**
+ * World coordinate system: 1.0 world unit = 0.1 mm (ADR-02).
+ * A4 portrait = 210 mm x 297 mm = 2100 x 2970 world units.
+ */
+object WorldUnits {
+    const val UNITS_PER_MM: Float = 10f
+    const val STROKE_UNIT_LENGTH_CM: Float = 0.01f
+    const val A4_WIDTH_UNITS: Float = 2100f
+    const val A4_HEIGHT_UNITS: Float = 2970f
+}
+
+/**
+ * ISO 128 / DIN 15 technical fineliner widths in world units (0.1 mm).
+ */
+object DinFinelinerWidths {
+    val ALL_MM: List<Float> = listOf(0.13f, 0.18f, 0.25f, 0.35f, 0.50f, 0.70f)
+    val ALL_UNITS: List<Float> = ALL_MM.map { it * WorldUnits.UNITS_PER_MM }
+    const val DEFAULT_UNITS: Float = 3.5f // 0.35 mm
+}
+
+@Serializable
+enum class BrushKind {
+    FOUNTAIN,
+    BALLPOINT,
+    FINELINER,
+    GRAPHITE,
+    HIGHLIGHTER,
+}
+
+@Serializable
+enum class LineStyle {
+    SOLID,
+    DASHED,
+    DOTTED,
+    DASH_DOT,
+}
+
+@Serializable
+enum class GraphiteHardness(val label: String, val defaultColorArgb: Int) {
+    H2("2H", 0xFF6B6B70.toInt()),
+    HB("HB", 0xFF4A4A4F.toInt()),
+    B2("2B", 0xFF2E2E33.toInt()),
+}
+
+@Serializable
+enum class InkLayer {
+    HIGHLIGHT,
+    INK,
+}
+
+@Serializable
+enum class PaperType(val displayName: String) {
+    WARM_IVORY("Warm Ivory"),
+    CLASSIC_CREAM("Classic Cream"),
+    PURE_WHITE("Pure White"),
+    SMART_DARK("Smart Dark"),
+}
+
+@Serializable
+enum class TemplateType(val displayName: String) {
+    BLANK("Blank"),
+    GRID_5MM("5 mm Grid"),
+    DOT_5MM("Dotted"),
+    LINED_8MM("Ruled"),
+    ISOMETRIC_30("Isometric 30°"),
+    MILLIMETER("Millimeter"),
+    CORNELL("Cornell"),
+    VOCAB_2COL("2-Column Vocab"),
+}
+
+@Serializable
+enum class WorkspaceMode(val displayName: String) {
+    STUDY("Study & Languages"),
+    ENGINEERING("Engineering & Math"),
+}
+
+@Serializable
+enum class EraserSize(val label: String, val radiusUnits: Float) {
+    PRECISE("2 mm", 20f),
+    STANDARD("5 mm", 50f),
+    WIDE("10 mm", 100f),
+}
+
+@Serializable
+enum class DockAnchor {
+    BOTTOM,
+    LEFT,
+    RIGHT,
+}
+
+@Serializable
+enum class Handedness {
+    RIGHT,
+    LEFT,
+}
+
+@Serializable
+enum class ActiveTool {
+    PEN_SLOT_0,
+    PEN_SLOT_1,
+    PEN_SLOT_2,
+    HIGHLIGHTER,
+    ERASER,
+    LASSO,
+}
+
+data class PenSlot(
+    val id: String,
+    val mode: WorkspaceMode,
+    val slotIndex: Int,
+    val brushKind: BrushKind,
+    val colorArgb: Int,
+    val sizeUnits: Float,
+    val lineStyle: LineStyle,
+    val graphiteHardness: GraphiteHardness? = null,
+) {
+    fun supportsLineStyle(): Boolean =
+        brushKind == BrushKind.BALLPOINT || brushKind == BrushKind.FINELINER
+
+    fun effectiveLineStyle(): LineStyle =
+        if (supportsLineStyle()) lineStyle else LineStyle.SOLID
+}
+
+data class Subject(
+    val id: String,
+    val name: String,
+    val shortName: String,
+    val colorArgb: Int,
+    val iconKey: String,
+    val defaultMode: WorkspaceMode,
+    val defaultTemplate: TemplateType,
+    val isInbox: Boolean,
+    val sortOrder: Int,
+)
+
+data class Notebook(
+    val id: String,
+    val subjectId: String,
+    val title: String,
+    val paperType: PaperType,
+    val alwaysLight: Boolean,
+    val defaultTemplate: TemplateType,
+    val workspaceMode: WorkspaceMode,
+    val isQuickNote: Boolean,
+    val isArchived: Boolean,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val lastOpenedAt: Long,
+)
+
+data class Page(
+    val id: String,
+    val notebookId: String,
+    val position: Int,
+    val template: TemplateType,
+    val paperOverride: PaperType?,
+    val widthUnits: Float = WorldUnits.A4_WIDTH_UNITS,
+    val heightUnits: Float = WorldUnits.A4_HEIGHT_UNITS,
+    val nextZIndex: Long = 1L,
+    val contentVersion: Long = 0L,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+data class AppSettings(
+    val handedness: Handedness = Handedness.RIGHT,
+    val dockAnchor: DockAnchor = DockAnchor.BOTTOM,
+    val paperFollowsSystemNight: Boolean = true,
+    val hideSystemBarsWhileWriting: Boolean = false,
+    val eraserSize: EraserSize = EraserSize.STANDARD,
+)
+
+object SeedIds {
+    const val SUBJECT_INBOX = "00000000-0000-7000-8000-000000000001"
+    const val SUBJECT_TM = "00000000-0000-7000-8000-000000000002"
+    const val SUBJECT_BSK = "00000000-0000-7000-8000-000000000003"
+    const val SUBJECT_GEO = "00000000-0000-7000-8000-000000000004"
+    const val SUBJECT_PHY = "00000000-0000-7000-8000-000000000005"
+    const val SUBJECT_SPR = "00000000-0000-7000-8000-000000000006"
+    const val STARTER_NOTEBOOK = "00000000-0000-7000-8000-000000000101"
+    const val STARTER_PAGE = "00000000-0000-7000-8000-000000000201"
+}
