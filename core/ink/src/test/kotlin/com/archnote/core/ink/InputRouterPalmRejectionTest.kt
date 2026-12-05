@@ -5,6 +5,7 @@ import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
+import com.archnote.core.model.ShapeKind
 import com.archnote.core.sketch.Point2D
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
@@ -239,5 +240,68 @@ class InputRouterPalmRejectionTest {
         )
         assertThat(camera.panX).isWithin(0.0001f).of(panXAfterPinch)
         assertThat(camera.panY).isWithin(0.0001f).of(panYAfterPinch)
+    }
+
+    @Test
+    fun holdToSnapCancelsWetStrokeConsumesAdjustmentsAndCommitsOnLift() {
+        val router = InputRouterState(xdpi = 264f, holdRadiusPx = 18f, holdMs = 400L)
+        var cancelWetCount = 0
+        var latestPreview: SnapPreview? = null
+        val committed = ArrayList<com.archnote.core.sketch.RecognizedShape>()
+
+        val callbacks = InputRouterState.Callbacks(
+            isStylusInkingTool = { true },
+            isHighlighterTool = { false },
+            isLassoTool = { false },
+            isEraserTool = { false },
+            screenToWorld = { Point2D(it.x, it.y) },
+            onStylusDown = {},
+            onEraseStart = {},
+            onEraseMove = {},
+            onEraseEnd = {},
+            onLassoDown = {},
+            onLassoMove = {},
+            onLassoUp = {},
+            onPanZoomStart = {},
+            onPanZoom = { _, _, _ -> },
+            onPanZoomEnd = {},
+            onSingleFingerTap = {},
+            onDoubleFingerTap = {},
+            onTwoFingerTapUndo = {},
+            onThreeFingerTapRedo = {},
+            onSnapPreview = { latestPreview = it },
+            onCancelWetStroke = { cancelWetCount++ },
+            onCommitSnappedShape = { committed.add(it) },
+        )
+
+        // Stylus DOWN + moves along horizontal line >= 100 units (falls through unconsumed to InProgressStrokes)
+        val down = fakeChange(1L, PointerType.Stylus, Offset(100f, 200f), pressed = true, prevPressed = false)
+        router.processInitialPass(PointerEvent(listOf(down)), nowMs = 1000L, callbacks = callbacks)
+        assertThat(down.isConsumed).isFalse()
+
+        for (step in 1..4) {
+            val move = fakeChange(1L, PointerType.Stylus, Offset(100f + step * 50f, 200f), pressed = true, prevPressed = true)
+            router.processInitialPass(PointerEvent(listOf(move)), nowMs = 1000L + step * 16L, callbacks = callbacks)
+            assertThat(move.isConsumed).isFalse()
+        }
+
+        // Stylus dwells for 400 ms -> snap locks in, wet stroke is cancelled immediately, ghost appears
+        router.tick(nowMs = 1064L + 400L, callbacks = callbacks)
+        assertThat(cancelWetCount).isEqualTo(1)
+        assertThat(latestPreview?.shape?.kind).isEqualTo(ShapeKind.LINE)
+
+        // Adjusting endpoint after lock-in is consumed so InProgressStrokes cancels/ignores it, while ghost updates
+        val adjust = fakeChange(1L, PointerType.Stylus, Offset(400f, 204f), pressed = true, prevPressed = true)
+        router.processInitialPass(PointerEvent(listOf(adjust)), nowMs = 1500L, callbacks = callbacks)
+        assertThat(adjust.isConsumed).isTrue()
+        assertThat(latestPreview?.shape?.points?.get(1)?.x).isWithin(1f).of(400f)
+
+        // Lifting stylus consumes UP, clears ghost, and commits the VectorShape once
+        val up = fakeChange(1L, PointerType.Stylus, Offset(400f, 204f), pressed = false, prevPressed = true)
+        router.processInitialPass(PointerEvent(listOf(up)), nowMs = 1520L, callbacks = callbacks)
+        assertThat(up.isConsumed).isTrue()
+        assertThat(latestPreview).isNull()
+        assertThat(committed).hasSize(1)
+        assertThat(committed.first().kind).isEqualTo(ShapeKind.LINE)
     }
 }

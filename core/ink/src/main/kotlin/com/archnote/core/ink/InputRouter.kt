@@ -79,6 +79,7 @@ class InputRouterState(
         if (!callbacks.isHoldToSnapEnabled()) return
         val shape = shapeRecognizer.recognize(holdPoints) ?: return
         snapShape = shape
+        callbacks.onCancelWetStroke()
         callbacks.onSnapHaptic()
         callbacks.onSnapPreview(SnapPreview(shape, badgeFor(shape)))
     }
@@ -131,9 +132,9 @@ class InputRouterState(
     private fun endHold(callbacks: Callbacks) {
         val shape = snapShape
         if (shape != null) {
-            committedSnap = shape
             callbacks.onSnapCommitHaptic()
             callbacks.onSnapPreview(null)
+            callbacks.onCommitSnappedShape(shape)
         }
         snapShape = null
         holdActive = false
@@ -271,6 +272,8 @@ class InputRouterState(
         val onSnapPreview: (SnapPreview?) -> Unit = {},
         val onSnapHaptic: () -> Unit = {},
         val onSnapCommitHaptic: () -> Unit = {},
+        val onCancelWetStroke: () -> Unit = {},
+        val onCommitSnappedShape: (RecognizedShape) -> Unit = {},
         val isRulerVisible: () -> Boolean = { false },
         val getRulerState: () -> RulerState = { RulerState() },
         val rulerEdgeCaptureWorld: () -> Float = { 60f },
@@ -387,8 +390,14 @@ class InputRouterState(
                     }
                     if (!isNewDown && change.pressed && !callbacks.isHighlighterTool()) {
                         continueHold(change, nowMs, callbacks)
+                        if (snapShape != null) {
+                            change.consume()
+                        }
                     }
                     if (isUp) {
+                        if (snapShape != null) {
+                            change.consume()
+                        }
                         if (holdActive) endHold(callbacks)
                         activeStylusPointers.remove(change.id)
                         lastStylusUpTimeMs = nowMs

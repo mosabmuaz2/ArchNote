@@ -4,6 +4,8 @@ import android.graphics.Matrix as AndroidMatrix
 import android.graphics.Paint as AndroidPaint
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import android.view.View
+import android.view.ViewGroup
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -50,6 +52,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.util.fastForEach
 import androidx.core.graphics.withSave
+import androidx.ink.authoring.ExperimentalCustomShapeWorkflowApi
+import androidx.ink.authoring.InProgressShapesView
+import androidx.ink.authoring.InProgressStrokesView
 import androidx.ink.authoring.compose.InProgressStrokes
 import androidx.ink.brush.Brush
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
@@ -738,6 +743,17 @@ fun DrawingSurface(
                                 view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                             }
                         },
+                        onCancelWetStroke = {
+                            cancelActiveWetStrokes(view)
+                        },
+                        onCommitSnappedShape = { snapped ->
+                            snapPreviewState.value = null
+                            val rev = latestRevision
+                            val display = latestOnShapeSnapped(snapped)
+                            if (display != null) {
+                                pendingStrokes = pendingStrokes + PendingWetStroke(display, InkLayer.INK, rev)
+                            }
+                        },
                         isRulerVisible = { rulerState.value.visible },
                         getRulerState = { rulerState.value },
                         rulerEdgeCaptureWorld = {
@@ -779,5 +795,18 @@ fun DrawingSurface(
                     }
                 },
         )
+    }
+}
+
+@OptIn(ExperimentalCustomShapeWorkflowApi::class)
+private fun cancelActiveWetStrokes(view: View) {
+    when (view) {
+        is InProgressShapesView<*, *, *> -> view.cancelUnfinishedShapes()
+        is InProgressStrokesView -> view.cancelUnfinishedStrokes()
+        is ViewGroup -> {
+            for (i in 0 until view.childCount) {
+                cancelActiveWetStrokes(view.getChildAt(i))
+            }
+        }
     }
 }
