@@ -62,4 +62,5 @@ interface SettingsRepository {
     suspend fun setHideSystemBarsWhileWriting(enabled: Boolean)
     suspend fun setEraserSize(size: EraserSize)
     suspend fun setPressureSensitivity(sensitivity: PressureSensitivity)
+    suspend fun setScribbleToErase(enabled: Boolean)
 }

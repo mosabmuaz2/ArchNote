@@ -9,8 +9,15 @@ import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import com.archnote.core.designsystem.ArchNoteMotion
+import com.archnote.core.sketch.HoldDwellTracker
 import com.archnote.core.sketch.Point2D
+import com.archnote.core.sketch.RecognizedShape
+import com.archnote.core.sketch.ShapeGeometry
+import com.archnote.core.sketch.ShapeRecognizer
 import kotlin.math.hypot
+
+/** Live hold-to-snap ghost: the snapped [shape] and an optional angle/length [badge] (lines/arrows). */
+data class SnapPreview(val shape: RecognizedShape, val badge: String?)
 
 /**
  * Pure, testable decision state for Spike S-1 / ADR-06 Hardware Palm Rejection & Input Routing.
@@ -35,7 +42,97 @@ class InputRouterState(
     private val xdpi: Float,
     private val touchSlopPx: Float = 18f,
     private val stylusGraceWindowMs: Long = ArchNoteMotion.STYLUS_GRACE_WINDOW_MS,
+    holdRadiusPx: Float = 18f,
+    holdMs: Long = HOLD_TO_SNAP_MS,
 ) {
+    // Hold-to-snap (PROJECT_SPEC Phase 2): never consumes events; observes the pen path while ink falls through.
+    private val holdTracker = HoldDwellTracker(holdRadiusPx, holdMs)
+    private val shapeRecognizer = ShapeRecognizer()
+    private val holdPoints = ArrayList<Point2D>()
+    private var holdActive = false
+    private var snapShape: RecognizedShape? = null
+
+    @Volatile
+    private var committedSnap: RecognizedShape? = null
+
+    /** True while a dwell timer is armed, so the caller should poll [tick] even without pointer events. */
+    val needsTick: Boolean get() = holdActive && snapShape == null && !holdTracker.fired
+
+    /** Returns (once) the shape committed by the last lift; the matching wet stroke must be discarded. */
+    fun consumeSnappedShape(): RecognizedShape? {
+        val s = committedSnap
+        committedSnap = null
+        return s
+    }
+
+    fun tick(nowMs: Long, callbacks: Callbacks) {
+        if (holdActive && snapShape == null && holdTracker.poll(nowMs)) trySnap(callbacks)
+    }
+
+    private fun trySnap(callbacks: Callbacks) {
+        if (!callbacks.isHoldToSnapEnabled()) return
+        val shape = shapeRecognizer.recognize(holdPoints) ?: return
+        snapShape = shape
+        callbacks.onSnapHaptic()
+        callbacks.onSnapPreview(SnapPreview(shape, badgeFor(shape)))
+    }
+
+    private fun badgeFor(shape: RecognizedShape): String? = when (shape.kind) {
+        com.archnote.core.model.ShapeKind.LINE, com.archnote.core.model.ShapeKind.ARROW ->
+            ShapeGeometry.lineBadge(shape.points[0], shape.points[1])
+        else -> null
+    }
+
+    private fun adjustSnappedEndpoint(world: Point2D, callbacks: Callbacks) {
+        val shape = snapShape ?: return
+        if (shape.kind != com.archnote.core.model.ShapeKind.LINE &&
+            shape.kind != com.archnote.core.model.ShapeKind.ARROW
+        ) {
+            return
+        }
+        val start = shape.points[0]
+        val end = ShapeRecognizer.snapEndpoint(start, world)
+        if (end == shape.points[1]) return
+        val updated = shape.copy(points = listOf(start, end))
+        snapShape = updated
+        callbacks.onSnapPreview(SnapPreview(updated, badgeFor(updated)))
+    }
+
+    private fun beginHold(world: Point2D, position: Offset, nowMs: Long) {
+        holdPoints.clear()
+        holdPoints.add(world)
+        snapShape = null
+        committedSnap = null
+        holdActive = true
+        holdTracker.start(position.x, position.y, nowMs)
+    }
+
+    private fun continueHold(change: PointerInputChange, nowMs: Long, callbacks: Callbacks) {
+        if (!holdActive) return
+        for (h in change.historical) {
+            if (holdPoints.size < MAX_HOLD_POINTS) holdPoints.add(callbacks.screenToWorld(h.position))
+        }
+        val world = callbacks.screenToWorld(change.position)
+        if (holdPoints.size < MAX_HOLD_POINTS) holdPoints.add(world)
+        if (snapShape == null) {
+            holdTracker.move(change.position.x, change.position.y, nowMs)
+            if (holdTracker.poll(nowMs)) trySnap(callbacks)
+        } else {
+            adjustSnappedEndpoint(world, callbacks)
+        }
+    }
+
+    private fun endHold(callbacks: Callbacks) {
+        val shape = snapShape
+        if (shape != null) {
+            committedSnap = shape
+            callbacks.onSnapCommitHaptic()
+            callbacks.onSnapPreview(null)
+        }
+        snapShape = null
+        holdActive = false
+        holdTracker.reset()
+    }
     private val pointerRoutes = HashMap<PointerId, PointerRoute>()
     private val activeStylusPointers = HashSet<PointerId>()
     private var lastStylusUpTimeMs: Long = Long.MIN_VALUE
@@ -154,6 +251,10 @@ class InputRouterState(
         val onDoubleFingerTap: () -> Unit,
         val onTwoFingerTapUndo: () -> Unit,
         val onThreeFingerTapRedo: () -> Unit,
+        val isHoldToSnapEnabled: () -> Boolean = { true },
+        val onSnapPreview: (SnapPreview?) -> Unit = {},
+        val onSnapHaptic: () -> Unit = {},
+        val onSnapCommitHaptic: () -> Unit = {},
     )
 
     fun processInitialPass(
@@ -214,6 +315,7 @@ class InputRouterState(
                             highlighterStartWorld = null
                             highlighterAnchorWorld = null
                             highlighterStraightenedEndpoints = null
+                            beginHold(callbacks.screenToWorld(change.position), change.position, nowMs)
                         }
                     } else if (change.pressed && callbacks.isHighlighterTool()) {
                         val w = callbacks.screenToWorld(change.position)
@@ -233,7 +335,11 @@ class InputRouterState(
                             }
                         }
                     }
+                    if (!isNewDown && change.pressed && !callbacks.isHighlighterTool()) {
+                        continueHold(change, nowMs, callbacks)
+                    }
                     if (isUp) {
+                        if (holdActive) endHold(callbacks)
                         activeStylusPointers.remove(change.id)
                         lastStylusUpTimeMs = nowMs
                         pointerRoutes.remove(change.id)
@@ -407,5 +513,7 @@ class InputRouterState(
         const val TAP_MAX_DURATION_MS = 250L
         const val DOUBLE_TAP_WINDOW_MS = 320L
         const val PINCH_LIFT_GUARD_MS = 120L
+        const val HOLD_TO_SNAP_MS = 400L
+        private const val MAX_HOLD_POINTS = 6000
     }
 }

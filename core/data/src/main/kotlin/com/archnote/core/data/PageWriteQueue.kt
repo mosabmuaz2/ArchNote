@@ -7,6 +7,7 @@ import com.archnote.core.database.dao.PageContentDao
 import com.archnote.core.database.entity.StrokeEntity
 import com.archnote.core.domain.InkStroke
 import com.archnote.core.domain.PageDiff
+import com.archnote.core.domain.VectorShape
 import com.archnote.core.ink.StrokeCodec
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -112,17 +113,28 @@ class PageWriteQueue @Inject constructor(
             batch.deletes.remove(updated.id)
             batch.upserts[updated.id] = updated
         }
+        for (removedId in diff.removedShapeIds) {
+            batch.shapeUpserts.remove(removedId)
+            batch.shapeDeletes.add(removedId)
+        }
+        for (shape in diff.addedShapes + diff.updatedShapes) {
+            batch.shapeDeletes.remove(shape.id)
+            batch.shapeUpserts[shape.id] = shape
+        }
     }
 
     private suspend fun persistBatch(batch: MutablePageBatch) {
         val entities = withContext(defaultDispatcher) {
             batch.upserts.values.map { stroke -> stroke.toEntity(batch.pageId) }
         }
+        val shapeEntities = batch.shapeUpserts.values.map { ShapeMapping.toEntity(batch.pageId, it) }
         withContext(ioDispatcher) {
-            pageContentDao.applyStrokeDiff(
+            pageContentDao.applyContentDiff(
                 pageId = batch.pageId,
-                toUpsert = entities,
-                toDeleteIds = batch.deletes.toList(),
+                strokesToUpsert = entities,
+                strokeIdsToDelete = batch.deletes.toList(),
+                shapesToUpsert = shapeEntities,
+                shapeIdsToDelete = batch.shapeDeletes.toList(),
                 nextZIndex = batch.nextZIndex,
                 now = clock.nowMillis(),
             )
@@ -153,6 +165,8 @@ class PageWriteQueue @Inject constructor(
         var nextZIndex: Long,
         val upserts: LinkedHashMap<String, InkStroke> = LinkedHashMap(),
         val deletes: LinkedHashSet<String> = LinkedHashSet(),
+        val shapeUpserts: LinkedHashMap<String, VectorShape> = LinkedHashMap(),
+        val shapeDeletes: LinkedHashSet<String> = LinkedHashSet(),
     )
 
     companion object {

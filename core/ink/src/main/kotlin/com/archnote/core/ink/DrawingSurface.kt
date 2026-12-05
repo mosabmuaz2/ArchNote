@@ -1,6 +1,15 @@
 package com.archnote.core.ink
 
 import android.graphics.Matrix as AndroidMatrix
+import android.graphics.Paint as AndroidPaint
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.platform.LocalView
+import com.archnote.core.sketch.RecognizedShape
+import com.archnote.core.sketch.ShapeGeometry
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.Canvas
@@ -55,6 +64,8 @@ import com.archnote.core.sketch.SketchGeometry
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 
+private const val HOLD_TICK_MS = 40L
+
 @Immutable
 data class RenderStrokeItem(
     val id: String,
@@ -94,6 +105,7 @@ fun DrawingSurface(
     selectionBoundsWorld: Rect2D?,
     lassoDragOffsetWorld: Point2D,
     activeLassoPolygonWorld: ImmutableList<Point2D>,
+    shapeHandlesWorld: ImmutableList<Point2D>,
     paperType: PaperType,
     templateType: TemplateType,
     pageWidthUnits: Float,
@@ -106,12 +118,13 @@ fun DrawingSurface(
     isEraserTool: Boolean,
     isLassoTool: Boolean,
     eraserRadiusUnits: Float,
-    onStrokesFinished: (List<Stroke>) -> Unit,
+    onStrokesFinished: (List<Stroke>) -> Boolean,
+    onShapeSnapped: (RecognizedShape) -> Stroke?,
     onStylusDown: () -> Unit,
     onEraseStart: (Point2D) -> Unit,
     onEraseMove: (Point2D) -> Unit,
     onEraseEnd: () -> Unit,
-    onLassoDown: (Point2D) -> Unit,
+    onLassoDown: (Point2D, Float) -> Unit,
     onLassoMove: (Point2D) -> Unit,
     onLassoUp: () -> Unit,
     onSingleFingerTap: () -> Unit,
@@ -156,7 +169,23 @@ fun DrawingSurface(
     val eraserCursorScreen = remember { mutableStateOf<Offset?>(null) }
 
     val xdpi = remember(context) { context.resources.displayMetrics.xdpi.takeIf { it > 0f } ?: 264f }
-    val routerState = remember(xdpi) { InputRouterState(xdpi = xdpi) }
+    // Hold-to-snap dwell radius: 6 dp (Phase 2A)
+    val routerState = remember(xdpi, density.density) {
+        InputRouterState(xdpi = xdpi, holdRadiusPx = 6f * density.density)
+    }
+    val view = LocalView.current
+
+    // Live hold-to-snap ghost (read in draw scope only)
+    val snapPreviewState = remember { mutableStateOf<SnapPreview?>(null) }
+    val snapPath = remember { Path() }
+    val badgePaint = remember(density) {
+        AndroidPaint().apply {
+            isAntiAlias = true
+            color = android.graphics.Color.WHITE
+            textSize = 12f * density.density
+        }
+    }
+    val latestOnShapeSnapped by rememberUpdatedState(onShapeSnapped)
     val settleScope = rememberCoroutineScope()
     var settleJob by remember { mutableStateOf<Job?>(null) }
 
@@ -412,14 +441,20 @@ fun DrawingSurface(
                     size = boxSize,
                     style = ComposeStrokeStyle(width = 1.5f * density.density, pathEffect = lassoDashEffect),
                 )
-                // Corner visual handles (DESIGN_SYSTEM §9.6)
+                // Corner visual handles (DESIGN_SYSTEM §9.6) — shapes show their own control handles instead
                 val handleRadius = 5f * density.density
-                val corners = listOf(
-                    tl,
-                    Offset(br.x, tl.y),
-                    Offset(tl.x, br.y),
-                    br,
-                )
+                val corners = if (shapeHandlesWorld.isNotEmpty()) {
+                    shapeHandlesWorld.map {
+                        cameraState.worldToScreen(it.x + lassoDragOffsetWorld.x, it.y + lassoDragOffsetWorld.y)
+                    }
+                } else {
+                    listOf(
+                        tl,
+                        Offset(br.x, tl.y),
+                        Offset(tl.x, br.y),
+                        br,
+                    )
+                }
                 corners.forEach { corner ->
                     drawCircle(color = archColors.surface, radius = handleRadius, center = corner)
                     drawCircle(
@@ -428,6 +463,47 @@ fun DrawingSurface(
                         center = corner,
                         style = ComposeStrokeStyle(width = 1.5f * density.density),
                     )
+                }
+            }
+
+            // Layer 5b: hold-to-snap ghost + live angle/length badge (stroke-anchored preview, Z-5 exception)
+            val snapPreview = snapPreviewState.value
+            if (snapPreview != null) {
+                val verts = ShapeGeometry.polyline(
+                    snapPreview.shape.kind,
+                    snapPreview.shape.points,
+                    snapPreview.shape.arrowHeadUnits,
+                )
+                snapPath.reset()
+                for (i in verts.indices) {
+                    val s = cameraState.worldToScreen(verts[i].x, verts[i].y)
+                    if (i == 0) snapPath.moveTo(s.x, s.y) else snapPath.lineTo(s.x, s.y)
+                }
+                drawPath(
+                    path = snapPath,
+                    color = archColors.snapGuide,
+                    style = ComposeStrokeStyle(
+                        width = 2f * density.density,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    ),
+                )
+                val badge = snapPreview.badge
+                if (badge != null) {
+                    val a = cameraState.worldToScreen(snapPreview.shape.points[0].x, snapPreview.shape.points[0].y)
+                    val b = cameraState.worldToScreen(snapPreview.shape.points[1].x, snapPreview.shape.points[1].y)
+                    val textW = badgePaint.measureText(badge)
+                    val padH = 8f * density.density
+                    val pillH = 24f * density.density
+                    val left = ((a.x + b.x) * 0.5f - textW * 0.5f - padH).coerceIn(4f, (size.width - textW - 2 * padH - 4f).coerceAtLeast(4f))
+                    val top = ((a.y + b.y) * 0.5f - pillH - 14f * density.density).coerceAtLeast(4f)
+                    drawRoundRect(
+                        color = archColors.snapGuide.copy(alpha = 0.9f),
+                        topLeft = Offset(left, top),
+                        size = Size(textW + 2 * padH, pillH),
+                        cornerRadius = CornerRadius(pillH / 2f),
+                    )
+                    nativeCanvas.drawText(badge, left + padH, top + pillH / 2f + badgePaint.textSize * 0.35f, badgePaint)
                 }
             }
 
@@ -460,6 +536,17 @@ fun DrawingSurface(
                 textureBitmapStore = textureStore,
                 onStrokesFinished = { finished ->
                     val layer = if (latestIsHighlighter) InkLayer.HIGHLIGHT else InkLayer.INK
+                    val rev = latestRevision
+                    val snapped = if (latestIsHighlighter) null else routerState.consumeSnappedShape()
+                    if (snapped != null) {
+                        // Hold-to-snap: discard the freehand wet stroke; commit the editable VectorShape instead.
+                        snapPreviewState.value = null
+                        val display = latestOnShapeSnapped(snapped)
+                        if (display != null) {
+                            pendingStrokes = pendingStrokes + PendingWetStroke(display, InkLayer.INK, rev)
+                        }
+                        return@InProgressStrokes
+                    }
                     val straightEndpoints = if (latestIsHighlighter) {
                         routerState.consumeStraightenedHighlighterEndpoints()
                     } else {
@@ -481,9 +568,10 @@ fun DrawingSurface(
                         finished
                     }
                     // Synchronous same-frame Snapshot State handoff (ZERO flicker!)
-                    val rev = latestRevision
-                    pendingStrokes = pendingStrokes + finalStrokes.map { PendingWetStroke(it, layer, rev) }
-                    latestOnFinished(finalStrokes)
+                    val discarded = latestOnFinished(finalStrokes)
+                    if (!discarded) {
+                        pendingStrokes = pendingStrokes + finalStrokes.map { PendingWetStroke(it, layer, rev) }
+                    }
                 },
             )
         }
@@ -514,7 +602,10 @@ fun DrawingSurface(
                             latestOnEraseEnd()
                         },
                         onLassoDown = { pos ->
-                            latestOnLassoDown(cameraState.screenToWorld(pos.x, pos.y))
+                            latestOnLassoDown(
+                                cameraState.screenToWorld(pos.x, pos.y),
+                                24f * density.density / cameraState.worldToScreenScale.coerceAtLeast(1e-4f),
+                            )
                         },
                         onLassoMove = { pos ->
                             latestOnLassoMove(cameraState.screenToWorld(pos.x, pos.y))
@@ -573,11 +664,35 @@ fun DrawingSurface(
                         },
                         onTwoFingerTapUndo = { latestOnUndo() },
                         onThreeFingerTapRedo = { latestOnRedo() },
+                        onSnapPreview = { snapPreviewState.value = it },
+                        onSnapHaptic = {
+                            view.performHapticFeedback(
+                                if (Build.VERSION.SDK_INT >= 34) {
+                                    HapticFeedbackConstants.SEGMENT_TICK
+                                } else {
+                                    HapticFeedbackConstants.CLOCK_TICK
+                                },
+                            )
+                        },
+                        onSnapCommitHaptic = {
+                            if (Build.VERSION.SDK_INT >= 30) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                            }
+                        },
                     )
 
                     awaitPointerEventScope {
                         while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            // Poll the dwell timer even when the stylus is perfectly still (no pointer events).
+                            val event = if (routerState.needsTick) {
+                                withTimeoutOrNull(HOLD_TICK_MS) { awaitPointerEvent(PointerEventPass.Initial) }
+                            } else {
+                                awaitPointerEvent(PointerEventPass.Initial)
+                            }
+                            if (event == null) {
+                                routerState.tick(System.currentTimeMillis(), callbacks)
+                                continue
+                            }
                             routerState.processInitialPass(
                                 event = event,
                                 nowMs = System.currentTimeMillis(),

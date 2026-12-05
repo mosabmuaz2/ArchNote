@@ -24,6 +24,7 @@ android {
 dependencies {
     api(project(":core:common"))
     api(project(":core:model"))
+    api(project(":core:sketch"))
     // ADR-05: Domain may reference immutable androidx.ink value types (Stroke, Brush, ImmutableBox, ImmutableVec)
     api(libs.androidx.ink.strokes)
     api(libs.androidx.ink.brush)

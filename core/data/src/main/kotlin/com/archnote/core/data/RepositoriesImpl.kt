@@ -271,6 +271,9 @@ class PageRepositoryImpl @Inject constructor(
         val entities = withContext(ioDispatcher) {
             pageContentDao.loadStrokes(pageId)
         }
+        val shapeEntities = withContext(ioDispatcher) {
+            pageContentDao.loadShapes(pageId)
+        }
         return withContext(defaultDispatcher) {
             val decoded = entities.mapNotNull { entity ->
                 val stroke = StrokeCodec.decodeStroke(
@@ -309,7 +312,10 @@ class PageRepositoryImpl @Inject constructor(
                     createdAt = entity.createdAt,
                 )
             }
-            PageContent(strokes = decoded.toPersistentList())
+            PageContent(
+                strokes = decoded.toPersistentList(),
+                shapes = shapeEntities.mapNotNull { ShapeMapping.toDomain(it, brushRegistry) }.toPersistentList(),
+            )
         }
     }
 
@@ -378,6 +384,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val PAPER_FOLLOWS_NIGHT = booleanPreferencesKey("paper_follows_system_night")
         val HIDE_SYSTEM_BARS = booleanPreferencesKey("hide_system_bars_while_writing")
         val ERASER_SIZE = stringPreferencesKey("eraser_size")
+        val SCRIBBLE_TO_ERASE = booleanPreferencesKey("scribble_to_erase")
         val PRESSURE_SENSITIVITY = stringPreferencesKey("pressure_sensitivity")
     }
 
@@ -389,6 +396,7 @@ class SettingsRepositoryImpl @Inject constructor(
             hideSystemBarsWhileWriting = prefs[Keys.HIDE_SYSTEM_BARS] ?: false,
             eraserSize = enumOrDefault(prefs[Keys.ERASER_SIZE], EraserSize.STANDARD),
             pressureSensitivity = enumOrDefault(prefs[Keys.PRESSURE_SENSITIVITY], PressureSensitivity.NATURAL),
+            scribbleToEraseEnabled = prefs[Keys.SCRIBBLE_TO_ERASE] ?: true,
         )
     }
 
@@ -414,6 +422,10 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setPressureSensitivity(sensitivity: PressureSensitivity) {
         context.archNoteDataStore.edit { it[Keys.PRESSURE_SENSITIVITY] = sensitivity.name }
+    }
+
+    override suspend fun setScribbleToErase(enabled: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.SCRIBBLE_TO_ERASE] = enabled }
     }
 }
 

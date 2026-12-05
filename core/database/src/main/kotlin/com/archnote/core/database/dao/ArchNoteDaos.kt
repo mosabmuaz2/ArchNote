@@ -9,6 +9,7 @@ import androidx.room.Upsert
 import com.archnote.core.database.entity.NotebookEntity
 import com.archnote.core.database.entity.PageEntity
 import com.archnote.core.database.entity.PenSlotEntity
+import com.archnote.core.database.entity.ShapeEntity
 import com.archnote.core.database.entity.StrokeEntity
 import com.archnote.core.database.entity.SubjectEntity
 import kotlinx.coroutines.flow.Flow
@@ -104,6 +105,32 @@ interface PageContentDao {
 
     @Query("UPDATE pages SET next_z_index = :nextZIndex, content_version = content_version + 1, updated_at = :now WHERE id = :pageId")
     suspend fun bumpPageVersion(pageId: String, nextZIndex: Long, now: Long)
+
+    @Query("SELECT * FROM shapes WHERE page_id = :pageId ORDER BY z_index ASC")
+    suspend fun loadShapes(pageId: String): List<ShapeEntity>
+
+    @Upsert
+    suspend fun upsertShapes(shapes: List<ShapeEntity>)
+
+    @Query("DELETE FROM shapes WHERE id IN (:ids)")
+    suspend fun deleteShapes(ids: List<String>)
+
+    @Transaction
+    suspend fun applyContentDiff(
+        pageId: String,
+        strokesToUpsert: List<StrokeEntity>,
+        strokeIdsToDelete: List<String>,
+        shapesToUpsert: List<ShapeEntity>,
+        shapeIdsToDelete: List<String>,
+        nextZIndex: Long,
+        now: Long,
+    ) {
+        strokeIdsToDelete.chunked(500).forEach { deleteStrokes(it) }
+        shapeIdsToDelete.chunked(500).forEach { deleteShapes(it) }
+        if (strokesToUpsert.isNotEmpty()) upsertStrokes(strokesToUpsert)
+        if (shapesToUpsert.isNotEmpty()) upsertShapes(shapesToUpsert)
+        bumpPageVersion(pageId, nextZIndex, now)
+    }
 
     @Transaction
     suspend fun applyStrokeDiff(

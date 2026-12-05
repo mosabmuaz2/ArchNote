@@ -47,6 +47,16 @@ enum class GraphiteHardness(val label: String, val defaultColorArgb: Int) {
 }
 
 @Serializable
+enum class ShapeKind {
+    LINE,
+    ARROW,
+    CIRCLE,
+    ELLIPSE,
+    TRIANGLE,
+    RECTANGLE,
+}
+
+@Serializable
 enum class InkLayer {
     HIGHLIGHT,
     INK,
@@ -180,6 +190,7 @@ data class AppSettings(
     val hideSystemBarsWhileWriting: Boolean = false,
     val eraserSize: EraserSize = EraserSize.STANDARD,
     val pressureSensitivity: PressureSensitivity = PressureSensitivity.NATURAL,
+    val scribbleToEraseEnabled: Boolean = true,
 )
 
 object SeedIds {

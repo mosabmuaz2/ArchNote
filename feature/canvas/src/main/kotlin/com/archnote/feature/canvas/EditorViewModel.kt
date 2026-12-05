@@ -20,6 +20,7 @@ import com.archnote.core.domain.PageContent
 import com.archnote.core.domain.PageDiff
 import com.archnote.core.domain.PageHistory
 import com.archnote.core.domain.PageRepository
+import com.archnote.core.domain.VectorShape
 import com.archnote.core.domain.PenSlotRepository
 import com.archnote.core.domain.SettingsRepository
 import com.archnote.core.ink.AppTextureBitmapStore
@@ -47,6 +48,11 @@ import com.archnote.core.model.WorkspaceMode
 import com.archnote.core.model.WorldUnits
 import com.archnote.core.sketch.Point2D
 import com.archnote.core.sketch.Rect2D
+import com.archnote.core.sketch.RecognizedShape
+import com.archnote.core.sketch.ScribbleDetector
+import com.archnote.core.sketch.ShapeEditor
+import com.archnote.core.sketch.ShapeGeometry
+import com.archnote.core.sketch.ShapeState
 import com.archnote.core.sketch.SketchGeometry
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.ImmutableList
@@ -86,6 +92,7 @@ data class PageRenderState(
     val selectionBoundsWorld: Rect2D? = null,
     val lassoDragOffsetWorld: Point2D = Point2D(0f, 0f),
     val activeLassoPolygonWorld: ImmutableList<Point2D> = persistentListOf(),
+    val shapeHandlesWorld: ImmutableList<Point2D> = persistentListOf(),
 )
 
 /**
@@ -171,6 +178,7 @@ class EditorViewModel @Inject constructor(
     private val history = PageHistory(maxHistorySize = 100)
     private val spatialIndex = SpatialIndex()
     private val eraserEngine = StrokeEraserEngine()
+    private val scribbleDetector = ScribbleDetector()
 
     // Track last selected tool per mode (DESIGN_SYSTEM §8)
     private val lastToolByMode = mutableMapOf(
@@ -297,7 +305,10 @@ class EditorViewModel @Inject constructor(
         clearSelection()
 
         val content = pageRepository.loadPageContent(page.id)
-        val maxStrokeZ = content.strokes.maxOfOrNull { it.zIndex } ?: 0L
+        val maxStrokeZ = maxOf(
+            content.strokes.maxOfOrNull { it.zIndex } ?: 0L,
+            content.shapes.maxOfOrNull { it.zIndex } ?: 0L,
+        )
         if (maxStrokeZ >= nextZIndex) nextZIndex = maxStrokeZ + 1L
         history.seed(content)
 
@@ -345,8 +356,33 @@ class EditorViewModel @Inject constructor(
                     maxY = item.bounds.yMax,
                 )
             }
+            val shapeItems = content.shapes.map { shape ->
+                boxes.add(shape.id to shape.bounds)
+                RenderStrokeItem(
+                    id = shape.id,
+                    displayStroke = displayInkMapper.mapStroke(
+                        strokeId = shape.id,
+                        stroke = shape.render,
+                        trueColorArgb = shape.trueColorArgb,
+                        paper = paper,
+                        layer = InkLayer.INK,
+                    ),
+                    layer = InkLayer.INK,
+                    minX = shape.bounds.xMin,
+                    minY = shape.bounds.yMin,
+                    maxX = shape.bounds.xMax,
+                    maxY = shape.bounds.yMax,
+                )
+            }
             spatialIndex.rebuild(boxes)
-            renderItems.toImmutableList()
+            if (shapeItems.isEmpty()) {
+                renderItems.toImmutableList()
+            } else {
+                val zById = HashMap<String, Long>()
+                content.strokes.forEach { zById[it.id] = it.zIndex }
+                content.shapes.forEach { zById[it.id] = it.zIndex }
+                (renderItems + shapeItems).sortedBy { zById[it.id] ?: 0L }.toImmutableList()
+            }
         }
 
         _pageRenderState.update { current ->
@@ -354,7 +390,7 @@ class EditorViewModel @Inject constructor(
                 pageId = page?.id.orEmpty(),
                 strokesRevision = current.strokesRevision + 1L,
                 strokes = items,
-                effectivePaper = paper,
+                shapeHandlesWorld = handlesFor(content, current.selectedStrokeIds),                effectivePaper = paper,
                 template = page?.template ?: current.template,
                 pageWidthUnits = page?.widthUnits ?: WorldUnits.A4_WIDTH_UNITS,
                 pageHeightUnits = page?.heightUnits ?: WorldUnits.A4_HEIGHT_UNITS,
@@ -583,6 +619,7 @@ class EditorViewModel @Inject constructor(
                 selectionBoundsWorld = null,
                 lassoDragOffsetWorld = Point2D(0f, 0f),
                 activeLassoPolygonWorld = persistentListOf(),
+                shapeHandlesWorld = persistentListOf(),
             )
         }
         _chromeState.update {
@@ -631,11 +668,20 @@ class EditorViewModel @Inject constructor(
      * Called when wet ink finishes a stroke batch.
      * Restores TRUE ink color on the persisted stroke (Law D-1) and commits to Room via PageWriteQueue.
      */
-    fun onStrokesFinished(finishedStrokes: List<Stroke>) {
-        if (finishedStrokes.isEmpty()) return
-        val page = activePage ?: return
+    fun onStrokesFinished(finishedStrokes: List<Stroke>): Boolean {
+        if (finishedStrokes.isEmpty()) return false
+        val page = activePage ?: return false
         val state = _chromeState.value
         val now = clock.nowMillis()
+
+        // Scribble-to-Erase: discard the scribble itself and erase everything it crosses (1 undo step)
+        if (state.settings.scribbleToEraseEnabled &&
+            state.activeTool != ActiveTool.HIGHLIGHTER &&
+            finishedStrokes.size == 1 &&
+            tryScribbleErase(page.id, finishedStrokes.first())
+        ) {
+            return true
+        }
 
         val (kind, lineStyle, trueColorArgb, sizeUnits, layer) = when (state.activeTool) {
             ActiveTool.HIGHLIGHTER -> Tuple5(
@@ -646,7 +692,7 @@ class EditorViewModel @Inject constructor(
                 InkLayer.HIGHLIGHT,
             )
             else -> {
-                val slot = state.activePenSlot ?: return
+                val slot = state.activePenSlot ?: return false
                 Tuple5(
                     slot.brushKind,
                     slot.effectiveLineStyle(),
@@ -694,10 +740,92 @@ class EditorViewModel @Inject constructor(
             )
         }
 
-        val nextContent = PageContent(
+        val nextContent = previous.copy(
             strokes = previous.strokes.addAll(newInkStrokes),
         )
         commitMutation(page.id, previous, nextContent)
+        return false
+    }
+
+    /**
+     * Scribble detection + atomic erase of every stroke / vector shape the scribble path crosses.
+     * Returns true when the scribble was consumed (nothing under it => stays normal ink).
+     */
+    private fun tryScribbleErase(pageId: String, scribble: Stroke): Boolean {
+        val points = GeometryStrokeFactory.strokeInputPoints(scribble)
+        val result = scribbleDetector.detect(points) ?: return false
+        val base = history.current
+        val pad = 30f
+        val b = result.bounds
+        val candidateIds = spatialIndex.query(b.left - pad, b.top - pad, b.right + pad, b.bottom + pad)
+        if (candidateIds.isEmpty()) return false
+        val candidates = base.strokes.filter { it.id in candidateIds }.map { it.id to it.stroke } +
+            base.shapes.filter { it.id in candidateIds }.map { it.id to it.render }
+        if (candidates.isEmpty()) return false
+
+        val engine = StrokeEraserEngine()
+        val hits = HashSet<String>()
+        var last: Point2D? = null
+        for (p in points) {
+            val prev = last
+            if (prev != null && kotlin.math.hypot((p.x - prev.x).toDouble(), (p.y - prev.y).toDouble()) < 10.0) continue
+            if (prev == null) engine.start(p)
+            hits.addAll(engine.hitTestWorld(p, 15f, candidates))
+            last = p
+        }
+        engine.end()
+        if (hits.isEmpty()) return false
+
+        val after = base.copy(
+            strokes = base.strokes.filterNot { it.id in hits }.toPersistentList(),
+            shapes = base.shapes.filterNot { it.id in hits }.toPersistentList(),
+        )
+        clearSelection()
+        commitMutation(pageId, base, after)
+        return true
+    }
+
+    /**
+     * Hold-to-snap commit: the freehand wet stroke is discarded and an editable [VectorShape] is
+     * stored instead (single history step). Returns the display stroke for the wet->dry handoff.
+     */
+    fun onShapeSnapped(recognized: RecognizedShape): Stroke? {
+        val page = activePage ?: return null
+        val state = _chromeState.value
+        val slot = state.activePenSlot ?: return null
+        val now = clock.nowMillis()
+        val z = nextZIndex++
+        val lineStyle = slot.effectiveLineStyle()
+        val brush = brushRegistry.createBrush(slot.brushKind, lineStyle, slot.colorArgb, slot.sizeUnits).second
+        val render = GeometryStrokeFactory.createPolylineStroke(
+            ShapeGeometry.polyline(recognized.kind, recognized.points, recognized.arrowHeadUnits),
+            brush,
+        )
+        val shape = VectorShape(
+            id = UuidV7.next(now + z),
+            zIndex = z,
+            bounds = strokeBox(render, ImmutableBox.fromCenterAndDimensions(ImmutableVec(0f, 0f), 1f, 1f)),
+            kind = recognized.kind,
+            controlPoints = recognized.points,
+            rotationDeg = ShapeGeometry.rotationDeg(recognized.kind, recognized.points),
+            brushKind = slot.brushKind,
+            trueColorArgb = slot.colorArgb,
+            sizeUnits = slot.sizeUnits,
+            lineStyle = lineStyle,
+            fillArgb = null,
+            arrowHeadUnits = recognized.arrowHeadUnits,
+            render = render,
+            updatedAt = now,
+        )
+        val previous = history.current
+        commitMutation(page.id, previous, previous.copy(shapes = previous.shapes.add(shape)))
+        return displayInkMapper.mapStroke(
+            strokeId = shape.id,
+            stroke = render,
+            trueColorArgb = shape.trueColorArgb,
+            paper = state.effectivePaper,
+            layer = InkLayer.INK,
+        )
     }
 
     // --- Geometry-based Stroke Eraser ---
@@ -725,7 +853,10 @@ class EditorViewModel @Inject constructor(
         } else {
             base.strokes
                 .filter { it.id in candidateIds && it.id !in erasedIdsInDrag }
-                .map { it.id to it.stroke }
+                .map { it.id to it.stroke } +
+                base.shapes
+                    .filter { it.id in candidateIds && it.id !in erasedIdsInDrag }
+                    .map { it.id to it.render }
         }
 
         // Always invoke hitTestWorld even when remainingCandidates is empty so previousPoint advances
@@ -750,8 +881,9 @@ class EditorViewModel @Inject constructor(
         eraseBeforeDrag = null
         val page = activePage ?: return
         if (before != null && erasedIdsInDrag.isNotEmpty()) {
-            val after = PageContent(
+            val after = before.copy(
                 strokes = before.strokes.filterNot { it.id in erasedIdsInDrag }.toPersistentList(),
+                shapes = before.shapes.filterNot { it.id in erasedIdsInDrag }.toPersistentList(),
             )
             erasedIdsInDrag.clear()
             commitMutation(page.id, before, after)
@@ -760,9 +892,51 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    // --- Basic Lasso Selection (Move & Delete & Recolor) ---
+    // --- Lasso Selection (strokes + vector shapes: move, recolor, delete, shape handles) ---
 
-    fun onLassoDown(worldPoint: Point2D) {
+    private var activeHandleIndex = -1
+    private var handleDragBase: VectorShape? = null
+    private var liveShape: VectorShape? = null
+    private var lassoHitRadiusWorld = 60f
+
+    private fun singleSelectedShape(): VectorShape? {
+        val ids = _pageRenderState.value.selectedStrokeIds
+        if (ids.size != 1) return null
+        val id = ids.first()
+        return history.current.shapes.firstOrNull { it.id == id }
+    }
+
+    private fun handlesFor(content: PageContent, ids: Set<String>): ImmutableList<Point2D> {
+        if (ids.size != 1) return persistentListOf()
+        val id = ids.first()
+        val shape = content.shapes.firstOrNull { it.id == id } ?: return persistentListOf()
+        return ShapeEditor.handles(ShapeState(shape.kind, shape.controlPoints)).toImmutableList()
+    }
+
+    fun onLassoDown(worldPoint: Point2D, hitRadiusWorld: Float) {
+        lassoHitRadiusWorld = hitRadiusWorld
+        val shape = singleSelectedShape()
+        if (shape != null) {
+            // Shape control handle hit (min 48 dp target -> 24 dp radius supplied by the surface)
+            val handles = ShapeEditor.handles(ShapeState(shape.kind, shape.controlPoints))
+            var idx = -1
+            var best = hitRadiusWorld
+            handles.forEachIndexed { i, h ->
+                val d = kotlin.math.hypot((h.x - worldPoint.x).toDouble(), (h.y - worldPoint.y).toDouble()).toFloat()
+                if (d <= best) {
+                    best = d
+                    idx = i
+                }
+            }
+            if (idx >= 0) {
+                activeHandleIndex = idx
+                handleDragBase = shape
+                liveShape = shape
+                isDraggingSelection = false
+                return
+            }
+        }
+
         val bounds = _pageRenderState.value.selectionBoundsWorld
         val selected = _pageRenderState.value.selectedStrokeIds
         if (selected.isNotEmpty() && bounds != null &&
@@ -783,6 +957,7 @@ class EditorViewModel @Inject constructor(
                 it.copy(
                     selectedStrokeIds = persistentSetOf(),
                     selectionBoundsWorld = null,
+                    shapeHandlesWorld = persistentListOf(),
                     lassoDragOffsetWorld = Point2D(0f, 0f),
                     activeLassoPolygonWorld = persistentListOf(worldPoint),
                 )
@@ -792,6 +967,19 @@ class EditorViewModel @Inject constructor(
     }
 
     fun onLassoMove(worldPoint: Point2D) {
+        if (activeHandleIndex >= 0) {
+            val base = handleDragBase ?: return
+            val edited = ShapeEditor.dragHandle(
+                ShapeState(base.kind, base.controlPoints),
+                activeHandleIndex,
+                worldPoint,
+                snap = true,
+            )
+            val updated = rebuildShape(base, edited.kind, edited.points, clock.nowMillis())
+            liveShape = updated
+            publishLiveShape(updated)
+            return
+        }
         if (isDraggingSelection) {
             val start = lassoDragStartWorld ?: return
             _pageRenderState.update {
@@ -812,6 +1000,29 @@ class EditorViewModel @Inject constructor(
 
     fun onLassoUp() {
         val page = activePage ?: return
+
+        // Shape handle drag commit: ONE undo step
+        if (activeHandleIndex >= 0) {
+            val base = handleDragBase
+            val live = liveShape
+            activeHandleIndex = -1
+            handleDragBase = null
+            liveShape = null
+            if (base != null && live != null && live !== base) {
+                val before = history.current
+                val after = before.copy(
+                    shapes = before.shapes.map { if (it.id == live.id) live else it }.toPersistentList(),
+                )
+                _pageRenderState.update {
+                    it.copy(
+                        selectionBoundsWorld = Rect2D(live.bounds.xMin, live.bounds.yMin, live.bounds.xMax, live.bounds.yMax),
+                    )
+                }
+                commitMutation(page.id, before, after)
+            }
+            return
+        }
+
         if (isDraggingSelection) {
             isDraggingSelection = false
             lassoDragStartWorld = null
@@ -820,31 +1031,32 @@ class EditorViewModel @Inject constructor(
             if (selectedIds.isNotEmpty() && (delta.x != 0f || delta.y != 0f)) {
                 viewModelScope.launch {
                     val before = history.current
-                    val movedStrokes = withContext(defaultDispatcher) {
-                        before.strokes.map { item ->
+                    val (movedStrokes, movedShapes) = withContext(defaultDispatcher) {
+                        val strokes = before.strokes.map { item ->
                             if (item.id in selectedIds) {
                                 val moved = GeometryStrokeFactory.translateStroke(item.stroke, delta.x, delta.y)
-                                val rawMovedBox = moved.shape.computeBoundingBox()
-                                val newBox = if (rawMovedBox != null) {
-                                    ImmutableBox.fromTwoPoints(
-                                        ImmutableVec(rawMovedBox.xMin, rawMovedBox.yMin),
-                                        ImmutableVec(rawMovedBox.xMax, rawMovedBox.yMax),
-                                    )
-                                } else {
+                                val newBox = strokeBox(
+                                    moved,
                                     ImmutableBox.fromTwoPoints(
                                         ImmutableVec(item.bounds.xMin + delta.x, item.bounds.yMin + delta.y),
                                         ImmutableVec(item.bounds.xMax + delta.x, item.bounds.yMax + delta.y),
-                                    )
-                                }
+                                    ),
+                                )
                                 item.copy(stroke = moved, bounds = newBox)
                             } else {
                                 item
                             }
                         }.toPersistentList()
+                        val shapes = before.shapes.map { shape ->
+                            if (shape.id in selectedIds) translateShape(shape, delta.x, delta.y) else shape
+                        }.toPersistentList()
+                        strokes to shapes
                     }
-                    val after = PageContent(strokes = movedStrokes)
+                    val after = before.copy(strokes = movedStrokes, shapes = movedShapes)
                     val newBounds = Rect2D.unionOf(
                         after.strokes.filter { it.id in selectedIds }.map {
+                            Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)
+                        } + after.shapes.filter { it.id in selectedIds }.map {
                             Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)
                         },
                     )
@@ -882,7 +1094,9 @@ class EditorViewModel @Inject constructor(
         lassoPolygonPoints.clear()
         _pageRenderState.update { it.copy(activeLassoPolygonWorld = persistentListOf()) }
         if (polygon.size < 3) {
-            clearSelection()
+            // Tap: select the vector shape whose outline is under the stylus (reveals handles)
+            val tap = polygon.firstOrNull()
+            if (tap == null || !selectShapeAt(tap)) clearSelection()
             return
         }
 
@@ -898,15 +1112,79 @@ class EditorViewModel @Inject constructor(
                         hitRects.add(Rect2D(item.bounds.xMin, item.bounds.yMin, item.bounds.xMax, item.bounds.yMax))
                     }
                 }
+                for (shape in content.shapes) {
+                    val sampled = GeometryStrokeFactory.sampleStrokePoints(shape.render)
+                    if (SketchGeometry.isStrokeSelectedByLasso(sampled, polygon)) {
+                        hits.add(shape.id)
+                        hitRects.add(Rect2D(shape.bounds.xMin, shape.bounds.yMin, shape.bounds.xMax, shape.bounds.yMax))
+                    }
+                }
                 hits.toImmutableSet() to Rect2D.unionOf(hitRects)
             }
             _pageRenderState.update {
                 it.copy(
                     selectedStrokeIds = selectedIds,
                     selectionBoundsWorld = unionRect,
+                    shapeHandlesWorld = handlesFor(content, selectedIds),
                 )
             }
             _chromeState.update { it.copy(hasSelection = selectedIds.isNotEmpty()) }
+        }
+    }
+
+    /** Selects the nearest shape outline within the hit radius; returns false if none. */
+    private fun selectShapeAt(world: Point2D): Boolean {
+        val content = history.current
+        val reach = maxOf(lassoHitRadiusWorld, 30f)
+        var best: VectorShape? = null
+        var bestD = reach
+        for (shape in content.shapes) {
+            val d = ShapeGeometry.distanceToOutline(shape.kind, shape.controlPoints, world, shape.arrowHeadUnits)
+            if (d <= bestD) {
+                bestD = d
+                best = shape
+            }
+        }
+        val shape = best ?: return false
+        val ids = persistentSetOf(shape.id)
+        _pageRenderState.update {
+            it.copy(
+                selectedStrokeIds = ids,
+                selectionBoundsWorld = Rect2D(shape.bounds.xMin, shape.bounds.yMin, shape.bounds.xMax, shape.bounds.yMax),
+                shapeHandlesWorld = handlesFor(content, ids),
+                lassoDragOffsetWorld = Point2D(0f, 0f),
+            )
+        }
+        _chromeState.update { it.copy(hasSelection = true) }
+        return true
+    }
+
+    /** Live (uncommitted) shape edit: swap the render item in place; Undo/Room only on lift. */
+    private fun publishLiveShape(updated: VectorShape) {
+        _pageRenderState.update { cur ->
+            val display = displayInkMapper.mapStroke(
+                strokeId = updated.id,
+                stroke = updated.render,
+                trueColorArgb = updated.trueColorArgb,
+                paper = cur.effectivePaper,
+                layer = InkLayer.INK,
+            )
+            val item = RenderStrokeItem(
+                id = updated.id,
+                displayStroke = display,
+                layer = InkLayer.INK,
+                minX = updated.bounds.xMin,
+                minY = updated.bounds.yMin,
+                maxX = updated.bounds.xMax,
+                maxY = updated.bounds.yMax,
+            )
+            val idx = cur.strokes.indexOfFirst { it.id == updated.id }
+            val list = if (idx >= 0) cur.strokes.toPersistentList().set(idx, item) else cur.strokes
+            cur.copy(
+                strokes = list,
+                selectionBoundsWorld = Rect2D(updated.bounds.xMin, updated.bounds.yMin, updated.bounds.xMax, updated.bounds.yMax),
+                shapeHandlesWorld = ShapeEditor.handles(ShapeState(updated.kind, updated.controlPoints)).toImmutableList(),
+            )
         }
     }
 
@@ -915,8 +1193,9 @@ class EditorViewModel @Inject constructor(
         val selectedIds = _pageRenderState.value.selectedStrokeIds
         if (selectedIds.isEmpty()) return
         val before = history.current
-        val after = PageContent(
+        val after = before.copy(
             strokes = before.strokes.filterNot { it.id in selectedIds }.toPersistentList(),
+            shapes = before.shapes.filterNot { it.id in selectedIds }.toPersistentList(),
         )
         clearSelection()
         commitMutation(page.id, before, after)
@@ -927,7 +1206,8 @@ class EditorViewModel @Inject constructor(
         val selectedIds = _pageRenderState.value.selectedStrokeIds
         if (selectedIds.isEmpty()) return
         val before = history.current
-        val after = PageContent(
+        val now = clock.nowMillis()
+        val after = before.copy(
             strokes = before.strokes.map { item ->
                 if (item.id in selectedIds) {
                     val recoloredBrush = item.stroke.brush.copyWithComposeColor(Color(newColorArgb))
@@ -939,6 +1219,13 @@ class EditorViewModel @Inject constructor(
                     item
                 }
             }.toPersistentList(),
+            shapes = before.shapes.map { shape ->
+                if (shape.id in selectedIds) {
+                    rebuildShape(shape, shape.kind, shape.controlPoints, now, colorArgb = newColorArgb)
+                } else {
+                    shape
+                }
+            }.toPersistentList(),
         )
         commitMutation(page.id, before, after)
     }
@@ -947,15 +1234,66 @@ class EditorViewModel @Inject constructor(
         isDraggingSelection = false
         lassoDragStartWorld = null
         lassoPolygonPoints.clear()
+        activeHandleIndex = -1
+        handleDragBase = null
+        liveShape = null
         _pageRenderState.update {
             it.copy(
                 selectedStrokeIds = persistentSetOf(),
                 selectionBoundsWorld = null,
+                shapeHandlesWorld = persistentListOf(),
                 lassoDragOffsetWorld = Point2D(0f, 0f),
                 activeLassoPolygonWorld = persistentListOf(),
             )
         }
         _chromeState.update { it.copy(hasSelection = false) }
+    }
+
+    // --- Vector shape helpers ---
+
+    private fun strokeBox(stroke: Stroke, fallback: ImmutableBox): ImmutableBox {
+        val raw = stroke.shape.computeBoundingBox() ?: return fallback
+        return ImmutableBox.fromTwoPoints(ImmutableVec(raw.xMin, raw.yMin), ImmutableVec(raw.xMax, raw.yMax))
+    }
+
+    /** Re-synthesizes the TRUE-colour render stroke from parametric control points (ADR-09). */
+    private fun rebuildShape(
+        shape: VectorShape,
+        kind: com.archnote.core.model.ShapeKind,
+        points: List<Point2D>,
+        now: Long,
+        colorArgb: Int = shape.trueColorArgb,
+    ): VectorShape {
+        val brush = brushRegistry.createBrush(shape.brushKind, shape.lineStyle, colorArgb, shape.sizeUnits).second
+        val render = GeometryStrokeFactory.createPolylineStroke(
+            ShapeGeometry.polyline(kind, points, shape.arrowHeadUnits),
+            brush,
+        )
+        return shape.copy(
+            kind = kind,
+            controlPoints = points,
+            rotationDeg = ShapeGeometry.rotationDeg(kind, points),
+            trueColorArgb = colorArgb,
+            render = render,
+            bounds = strokeBox(render, shape.bounds),
+            updatedAt = now,
+        )
+    }
+
+    private fun translateShape(shape: VectorShape, dx: Float, dy: Float): VectorShape {
+        val moved = GeometryStrokeFactory.translateStroke(shape.render, dx, dy)
+        return shape.copy(
+            controlPoints = shape.controlPoints.map { Point2D(it.x + dx, it.y + dy) },
+            render = moved,
+            bounds = strokeBox(
+                moved,
+                ImmutableBox.fromTwoPoints(
+                    ImmutableVec(shape.bounds.xMin + dx, shape.bounds.yMin + dy),
+                    ImmutableVec(shape.bounds.xMax + dx, shape.bounds.yMax + dy),
+                ),
+            ),
+            updatedAt = clock.nowMillis(),
+        )
     }
 
     // --- Linear Undo / Redo ---

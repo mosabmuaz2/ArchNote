@@ -204,6 +204,7 @@ private fun EditorCanvasLayer(
         selectionBoundsWorld = pageState.selectionBoundsWorld,
         lassoDragOffsetWorld = pageState.lassoDragOffsetWorld,
         activeLassoPolygonWorld = pageState.activeLassoPolygonWorld,
+        shapeHandlesWorld = pageState.shapeHandlesWorld,
         paperType = pageState.effectivePaper,
         templateType = pageState.template,
         pageWidthUnits = pageState.pageWidthUnits,
@@ -217,6 +218,7 @@ private fun EditorCanvasLayer(
         isLassoTool = chromeState.isLassoTool,
         eraserRadiusUnits = chromeState.eraserSize.radiusUnits,
         onStrokesFinished = viewModel::onStrokesFinished,
+        onShapeSnapped = viewModel::onShapeSnapped,
         onStylusDown = {
             chromeHolder.onStylusDownOnCanvas(
                 mode = chromeState.workspaceMode,

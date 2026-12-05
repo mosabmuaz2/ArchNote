@@ -77,6 +77,10 @@ class SettingsViewModel @Inject constructor(
         settingsRepository.setEraserSize(size)
     }
 
+    fun setScribbleToErase(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setScribbleToErase(enabled)
+    }
+
     fun setPressureSensitivity(sensitivity: PressureSensitivity) = viewModelScope.launch {
         settingsRepository.setPressureSensitivity(sensitivity)
     }
@@ -158,6 +162,32 @@ fun SettingsScreen(
                     selected = state.pressureSensitivity,
                     onSelect = viewModel::setPressureSensitivity,
                 )
+            }
+
+            SettingsCard(title = "Smart Ink Gestures") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Scribble to erase",
+                            style = ArchNoteTypography.bodyLarge,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = "Scribble back and forth over ink or shapes with the pen to erase them. Works fully offline.",
+                            style = ArchNoteTypography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.size(12.dp))
+                    Switch(
+                        checked = state.scribbleToEraseEnabled,
+                        onCheckedChange = viewModel::setScribbleToErase,
+                    )
+                }
             }
 
             SettingsCard(title = "Eye-Comfort Paper") {
