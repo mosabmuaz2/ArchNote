@@ -52,6 +52,7 @@ import com.archnote.core.model.InkLayer
 import com.archnote.core.model.LineStyle
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PenSlot
+import com.archnote.core.model.PressureSensitivity
 import com.archnote.core.model.TemplateType
 import kotlin.math.roundToInt
 
@@ -68,6 +69,7 @@ fun PenConfigPopover(
     brushRegistry: BrushRegistry,
     displayInkMapper: DisplayInkMapper,
     textureStore: AppTextureBitmapStore,
+    pressureSensitivity: PressureSensitivity = PressureSensitivity.NATURAL,
     onUpdate: (
         brushKind: BrushKind?,
         colorArgb: Int?,
@@ -78,8 +80,8 @@ fun PenConfigPopover(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
-    val previewBrush = remember(slot, paperType) {
-        val (_, raw) = brushRegistry.createBrushFromSlot(slot)
+    val previewBrush = remember(slot, paperType, pressureSensitivity) {
+        val (_, raw) = brushRegistry.createBrushFromSlot(slot, pressureSensitivity)
         displayInkMapper.mapBrush(raw, slot.colorArgb, paperType, InkLayer.INK)
     }
 

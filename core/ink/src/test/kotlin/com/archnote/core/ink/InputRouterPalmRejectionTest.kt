@@ -1,9 +1,11 @@
 package com.archnote.core.ink
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
+import com.archnote.core.sketch.Point2D
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 
@@ -124,5 +126,118 @@ class InputRouterPalmRejectionTest {
         assertThat(screenAfter.x).isWithin(0.5f).of(focal.x)
         assertThat(screenAfter.y).isWithin(0.5f).of(focal.y)
         assertThat(camera.zoom).isWithin(0.01f).of(2.5f)
+    }
+
+    @Test
+    fun pinchToSingleFingerLiftoffProducesZeroPanJumpAndSuppressesPostPinchDrift() {
+        val router = InputRouterState(xdpi = 290f)
+        val camera = CameraState(pxPerUnit = 290f / 254f)
+        camera.ensureInitializedForPage("p1", 1840f, 2944f)
+
+        var panZoomCallCount = 0
+        val callbacks = InputRouterState.Callbacks(
+            isStylusInkingTool = { true },
+            isHighlighterTool = { false },
+            isLassoTool = { false },
+            isEraserTool = { false },
+            screenToWorld = { camera.screenToWorld(it.x, it.y) },
+            onStylusDown = {},
+            onEraseStart = {},
+            onEraseMove = {},
+            onEraseEnd = {},
+            onLassoDown = {},
+            onLassoMove = {},
+            onLassoUp = {},
+            onPanZoomStart = { camera.beginGesture() },
+            onPanZoom = { prevC, newC, zf ->
+                panZoomCallCount++
+                camera.applyFocalPanZoom(prevC, newC, zf, 1840f, 2944f, 2100f, 2970f)
+            },
+            onPanZoomEnd = { camera.endGesture() },
+            onSingleFingerTap = {},
+            onDoubleFingerTap = {},
+            onTwoFingerTapUndo = {},
+            onThreeFingerTapRedo = {},
+        )
+
+        // Step 1: Finger 1 down at (400, 800), Finger 2 down at (1000, 800)
+        router.processInitialPass(
+            PointerEvent(
+                listOf(
+                    fakeChange(1L, PointerType.Touch, Offset(400f, 800f), pressed = true, prevPressed = false),
+                    fakeChange(2L, PointerType.Touch, Offset(1000f, 800f), pressed = true, prevPressed = false),
+                ),
+            ),
+            nowMs = 1000L,
+            callbacks = callbacks,
+        )
+
+        // Step 2: Two-finger pinch outward (spread 300 -> 450, centroid fixed at (700, 800))
+        router.processInitialPass(
+            PointerEvent(
+                listOf(
+                    fakeChange(1L, PointerType.Touch, Offset(250f, 800f), pressed = true, prevPressed = true),
+                    fakeChange(2L, PointerType.Touch, Offset(1150f, 800f), pressed = true, prevPressed = true),
+                ),
+            ),
+            nowMs = 1016L,
+            callbacks = callbacks,
+        )
+        assertThat(panZoomCallCount).isEqualTo(1)
+        val zoomAfterPinch = camera.zoom
+        val panXAfterPinch = camera.panX
+        val panYAfterPinch = camera.panY
+
+        // Step 3: Finger 2 lifts while Finger 1 stays down (previously caused a 450 px centroid jump!)
+        router.processInitialPass(
+            PointerEvent(
+                listOf(
+                    fakeChange(1L, PointerType.Touch, Offset(250f, 800f), pressed = true, prevPressed = true),
+                    fakeChange(2L, PointerType.Touch, Offset(1150f, 800f), pressed = false, prevPressed = true),
+                ),
+            ),
+            nowMs = 1032L,
+            callbacks = callbacks,
+        )
+        assertThat(camera.zoom).isWithin(0.0001f).of(zoomAfterPinch)
+        assertThat(camera.panX).isWithin(0.0001f).of(panXAfterPinch)
+        assertThat(camera.panY).isWithin(0.0001f).of(panYAfterPinch)
+
+        // Step 4: Remaining Finger 1 drags 80 px within 120 ms AND even after 120 ms before lifting ->
+        // single-finger pan stays suppressed until a fresh gesture starts!
+        router.processInitialPass(
+            PointerEvent(
+                listOf(
+                    fakeChange(1L, PointerType.Touch, Offset(330f, 860f), pressed = true, prevPressed = true),
+                ),
+            ),
+            nowMs = 1060L,
+            callbacks = callbacks,
+        )
+        router.processInitialPass(
+            PointerEvent(
+                listOf(
+                    fakeChange(1L, PointerType.Touch, Offset(390f, 900f), pressed = true, prevPressed = true),
+                ),
+            ),
+            nowMs = 1200L,
+            callbacks = callbacks,
+        )
+        assertThat(panZoomCallCount).isEqualTo(1)
+        assertThat(camera.panX).isWithin(0.0001f).of(panXAfterPinch)
+        assertThat(camera.panY).isWithin(0.0001f).of(panYAfterPinch)
+
+        // Step 5: Finger 1 lifts -> gesture ends cleanly with zero drift
+        router.processInitialPass(
+            PointerEvent(
+                listOf(
+                    fakeChange(1L, PointerType.Touch, Offset(390f, 900f), pressed = false, prevPressed = true),
+                ),
+            ),
+            nowMs = 1216L,
+            callbacks = callbacks,
+        )
+        assertThat(camera.panX).isWithin(0.0001f).of(panXAfterPinch)
+        assertThat(camera.panY).isWithin(0.0001f).of(panYAfterPinch)
     }
 }

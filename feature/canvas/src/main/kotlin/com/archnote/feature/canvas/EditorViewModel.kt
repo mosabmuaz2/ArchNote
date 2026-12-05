@@ -379,7 +379,7 @@ class EditorViewModel @Inject constructor(
             }
             ActiveTool.PEN_SLOT_0, ActiveTool.PEN_SLOT_1, ActiveTool.PEN_SLOT_2 -> {
                 val slot = state.activePenSlot ?: return
-                val (_, b) = brushRegistry.createBrushFromSlot(slot)
+                val (_, b) = brushRegistry.createBrushFromSlot(slot, state.settings.pressureSensitivity)
                 Triple(slot.colorArgb, InkLayer.INK, b)
             }
             else -> return
@@ -466,13 +466,32 @@ class EditorViewModel @Inject constructor(
     }
 
     fun setActiveLineStyle(style: LineStyle) {
-        val slotIndex = when (_chromeState.value.activeTool) {
-            ActiveTool.PEN_SLOT_0 -> 0
-            ActiveTool.PEN_SLOT_1 -> 1
-            ActiveTool.PEN_SLOT_2 -> 2
-            else -> return
-        }
+        val slotIndex = PenSlotStateReducer.slotIndexForTool(_chromeState.value.activeTool) ?: return
         updatePenSlot(slotIndex = slotIndex, lineStyle = style)
+    }
+
+    /**
+     * Quick 1-tap color change from the floating pen case dock without opening a popover.
+     * Applies to the active pen slot (or highlighter if Highlighter is active).
+     */
+    fun selectQuickColor(colorArgb: Int) {
+        val tool = _chromeState.value.activeTool
+        when (tool) {
+            ActiveTool.HIGHLIGHTER -> updateHighlighter(colorArgb = colorArgb)
+            ActiveTool.PEN_SLOT_0, ActiveTool.PEN_SLOT_1, ActiveTool.PEN_SLOT_2 -> {
+                val idx = PenSlotStateReducer.slotIndexForTool(tool) ?: return
+                updatePenSlot(slotIndex = idx, colorArgb = colorArgb)
+            }
+            else -> {
+                // If Eraser or Lasso was active, switch to last pen slot and apply color
+                val mode = _chromeState.value.workspaceMode
+                val targetTool = lastToolByMode[mode]
+                    ?.takeIf { PenSlotStateReducer.slotIndexForTool(it) != null }
+                    ?: ActiveTool.PEN_SLOT_0
+                val idx = PenSlotStateReducer.slotIndexForTool(targetTool) ?: 0
+                updatePenSlot(slotIndex = idx, colorArgb = colorArgb)
+            }
+        }
     }
 
     fun updateHighlighter(colorArgb: Int? = null, sizeUnits: Float? = null) {
@@ -637,7 +656,7 @@ class EditorViewModel @Inject constructor(
                 )
             }
         }
-        val familyId = brushRegistry.resolveFamilyId(kind, lineStyle)
+        val familyId = brushRegistry.resolveFamilyId(kind, lineStyle, state.settings.pressureSensitivity)
         val epsilon = brushRegistry.epsilonFor(kind, sizeUnits)
 
         val previous = history.current

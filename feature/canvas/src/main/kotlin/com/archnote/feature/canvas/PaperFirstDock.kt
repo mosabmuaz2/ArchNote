@@ -1,6 +1,7 @@
 package com.archnote.feature.canvas
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -38,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.archnote.core.designsystem.ArchNoteGlassSurface
 import com.archnote.core.designsystem.ArchNoteIcons
+import com.archnote.core.designsystem.ArchNoteInkPalette
 import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.ArchNoteSpacing
 import com.archnote.core.designsystem.ArchNoteTypography
@@ -48,19 +51,25 @@ import com.archnote.core.model.BrushKind
 import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.LineStyle
-import com.archnote.core.model.PaperType
 import com.archnote.core.model.PenSlot
 import com.archnote.core.model.WorkspaceMode
 
 /**
- * Floating Paper-First Pen Dock (DESIGN_SYSTEM §4.4, §8.1, §8.2, Laws L-5, L-6, L-9).
- * Icons only, 48 dp touch targets, 40 dp selected circle, hairline separators, pin toggle.
+ * Realistic Illustrated Floating Pen Case Dock (Honor Notes style, DESIGN_SYSTEM §4.4 v1.1).
+ *
+ * - Realistic vertical pen illustrations (Fountain, Ballpoint, DIN Fineliner, Graphite, Highlighter,
+ *   Block Eraser, Lasso) protruding cleanly from a sleek glassmorphic pill case.
+ * - Selected tool rises ~12 dp smoothly via `graphicsLayer` spring animation and tints its nib/accent
+ *   band with the live ink color.
+ * - Built-in cluster of 5 quick color swatches for instant 1-tap color switching without opening a
+ *   popover; tapping the active pen a second time opens detailed brush/size/style/color settings.
  */
 @Composable
 fun FloatingPenDock(
     state: EditorChromeUiState,
     isPinned: Boolean,
-    isVertical: Boolean,
+    anchor: DockAnchor,
+    isCompact: Boolean,
     displayInkMapper: DisplayInkMapper,
     onToggleMode: () -> Unit,
     onPenSlotClick: (Int) -> Unit,
@@ -68,17 +77,76 @@ fun FloatingPenDock(
     onEraserClick: () -> Unit,
     onLassoClick: () -> Unit,
     onLineStyleClick: () -> Unit,
+    onQuickColorClick: (Int) -> Unit,
     onTogglePin: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isVertical = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
+    val colors = LocalArchNoteColors.current
     val activeSlot = state.activePenSlot
     val showLineStyle = state.workspaceMode == WorkspaceMode.ENGINEERING &&
         activeSlot != null && activeSlot.supportsLineStyle()
 
-    ArchNoteGlassSurface(
+    // Quick color swatches: 5 iconic colors for pens, or 5 highlighter colors when Highlighter active
+    val quickSwatches = remember(state.activeTool, state.activePenSlot?.colorArgb, state.highlighterColorArgb) {
+        if (state.isHighlighterTool) {
+            listOf(
+                ArchNoteInkPalette.HIGHLIGHT_LEMON,
+                ArchNoteInkPalette.HIGHLIGHT_MINT,
+                ArchNoteInkPalette.HIGHLIGHT_SKY,
+                ArchNoteInkPalette.HIGHLIGHT_ROSE,
+                ArchNoteInkPalette.HIGHLIGHT_APRICOT,
+            )
+        } else {
+            val base = listOf(
+                ArchNoteInkPalette.INK_BLACK,
+                ArchNoteInkPalette.ROYAL_INK_BLUE,
+                ArchNoteInkPalette.CRIMSON,
+                ArchNoteInkPalette.FOREST_GREEN,
+                ArchNoteInkPalette.BURNT_ORANGE,
+            )
+            val activeColor = state.activePenSlot?.colorArgb
+            if (activeColor != null && activeColor !in base) {
+                base.take(4) + activeColor
+            } else {
+                base
+            }
+        }
+    }
+    val activeQuickColorArgb = if (state.isHighlighterTool) {
+        state.highlighterColorArgb
+    } else {
+        state.activePenSlot?.colorArgb
+    }
+
+    val caseShape = RoundedCornerShape(ArchNoteRadius.radiusXl)
+    val pillAlignment = when (anchor) {
+        DockAnchor.BOTTOM -> Alignment.BottomCenter
+        DockAnchor.LEFT -> Alignment.CenterStart
+        DockAnchor.RIGHT -> Alignment.CenterEnd
+    }
+
+    // Two-layer Box (`clip = false` outer) so realistic pens protrude smoothly out of the pill case!
+    Box(
         modifier = modifier,
-        shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+        contentAlignment = pillAlignment,
     ) {
+        // Layer 1: Glassmorphic pen case body
+        ArchNoteGlassSurface(
+            modifier = if (isVertical) {
+                Modifier.matchParentSize().padding(
+                    start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
+                    end = if (anchor == DockAnchor.LEFT) 12.dp else 0.dp,
+                )
+            } else {
+                Modifier.matchParentSize().padding(top = 12.dp)
+            },
+            shape = caseShape,
+            surfaceColor = colors.surfacePopover,
+            elevation = 14.dp,
+        ) {}
+
+        // Layer 2: Tools & quick swatches protruding cleanly above/inward from the pill case
         val content: @Composable () -> Unit = {
             // Mode Switch (Study & Languages <-> Engineering & Math)
             DockIconButton(
@@ -90,11 +158,29 @@ fun FloatingPenDock(
                 contentDesc = "Switch mode, currently ${state.workspaceMode.displayName}",
                 selected = false,
                 onClick = onToggleMode,
+                modifier = if (isVertical) {
+                    Modifier.padding(
+                        start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
+                        end = if (anchor == DockAnchor.LEFT) 12.dp else 0.dp,
+                    )
+                } else {
+                    Modifier.padding(top = 12.dp)
+                },
             )
 
-            DockSeparator(isVertical = isVertical)
+            DockSeparator(
+                isVertical = isVertical,
+                modifier = if (isVertical) {
+                    Modifier.padding(
+                        start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
+                        end = if (anchor == DockAnchor.LEFT) 12.dp else 0.dp,
+                    )
+                } else {
+                    Modifier.padding(top = 12.dp)
+                },
+            )
 
-            // 3 Favorite Pen Slots (always 3 slots [0, 1, 2], never dropped or deduplicated)
+            // 3 Favorite Pen Slots (always 3 slots [0, 1, 2], realistic illustrated pens)
             val normalizedSlots = remember(state.workspaceMode, state.penSlots) {
                 PenSlotStateReducer.normalize(state.workspaceMode, state.penSlots)
             }
@@ -104,64 +190,127 @@ fun FloatingPenDock(
                 val displayColor = Color(
                     displayInkMapper.mapColor(slot.colorArgb, state.effectivePaper, InkLayer.INK),
                 )
-                PenSlotDockButton(
+                IllustratedPenSlotButton(
                     slot = slot,
                     displayColor = displayColor,
                     selected = selected,
+                    anchor = anchor,
                     onClick = { onPenSlotClick(idx) },
                 )
             }
 
-            DockSeparator(isVertical = isVertical)
-
-            // Smart Highlighter
-            HighlighterDockButton(
-                color = Color(state.highlighterColorArgb).copy(alpha = 0.9f),
+            // Smart Highlighter (angled chisel felt tip)
+            IllustratedHighlighterButton(
+                color = Color(state.highlighterColorArgb),
                 selected = state.activeTool == ActiveTool.HIGHLIGHTER,
+                anchor = anchor,
                 onClick = onHighlighterClick,
             )
 
-            // Geometry Stroke Eraser
-            DockIconButton(
-                icon = ArchNoteIcons.Eraser,
-                contentDesc = "Stroke eraser, ${state.eraserSize.label}" +
-                    if (state.activeTool == ActiveTool.ERASER) ", selected" else "",
+            // Block Eraser
+            IllustratedEraserButton(
                 selected = state.activeTool == ActiveTool.ERASER,
+                eraserLabel = state.eraserSize.label,
+                anchor = anchor,
                 onClick = onEraserClick,
             )
 
-            // Basic Lasso (Move / Delete / Recolor)
-            DockIconButton(
-                icon = ArchNoteIcons.Lasso,
-                contentDesc = "Lasso selection" +
-                    if (state.activeTool == ActiveTool.LASSO) ", selected" else "",
+            // Lasso Selection Tool
+            IllustratedLassoButton(
                 selected = state.activeTool == ActiveTool.LASSO,
+                anchor = anchor,
                 onClick = onLassoClick,
             )
 
             // Engineering cluster: Line Style when Ballpoint or Fineliner is active
             if (showLineStyle) {
-                DockSeparator(isVertical = isVertical)
+                DockSeparator(
+                    isVertical = isVertical,
+                    modifier = if (isVertical) {
+                        Modifier.padding(
+                            start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
+                            end = if (anchor == DockAnchor.LEFT) 12.dp else 0.dp,
+                        )
+                    } else {
+                        Modifier.padding(top = 12.dp)
+                    },
+                )
                 DockIconButton(
                     icon = lineStyleIcon(activeSlot.effectiveLineStyle()),
                     contentDesc = "Line style ${activeSlot.effectiveLineStyle().name}",
                     selected = false,
                     onClick = onLineStyleClick,
+                    modifier = if (isVertical) {
+                        Modifier.padding(
+                            start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
+                            end = if (anchor == DockAnchor.LEFT) 12.dp else 0.dp,
+                        )
+                    } else {
+                        Modifier.padding(top = 12.dp)
+                    },
                 )
             }
 
-            DockSeparator(isVertical = isVertical)
+            // Built-in Quick Color Swatch Cluster (1-tap color switch without popover)
+            if (!isCompact) {
+                DockSeparator(
+                    isVertical = isVertical,
+                    modifier = if (isVertical) {
+                        Modifier.padding(
+                            start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
+                            end = if (anchor == DockAnchor.LEFT) 12.dp else 0.dp,
+                        )
+                    } else {
+                        Modifier.padding(top = 12.dp)
+                    },
+                )
+                QuickColorCluster(
+                    swatches = quickSwatches,
+                    activeColorArgb = activeQuickColorArgb,
+                    isHighlighter = state.isHighlighterTool,
+                    isVertical = isVertical,
+                    onSelectColor = onQuickColorClick,
+                    modifier = if (isVertical) {
+                        Modifier.padding(
+                            start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
+                            end = if (anchor == DockAnchor.LEFT) 12.dp else 0.dp,
+                        )
+                    } else {
+                        Modifier.padding(top = 12.dp)
+                    },
+                )
+            }
+
+            DockSeparator(
+                isVertical = isVertical,
+                modifier = if (isVertical) {
+                    Modifier.padding(
+                        start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
+                        end = if (anchor == DockAnchor.LEFT) 12.dp else 0.dp,
+                    )
+                } else {
+                    Modifier.padding(top = 12.dp)
+                },
+            )
 
             // Pin Toggle (Law R-4)
             PinDockButton(
                 isPinned = isPinned,
                 onClick = onTogglePin,
+                modifier = if (isVertical) {
+                    Modifier.padding(
+                        start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
+                        end = if (anchor == DockAnchor.LEFT) 12.dp else 0.dp,
+                    )
+                } else {
+                    Modifier.padding(top = 12.dp)
+                },
             )
         }
 
         if (isVertical) {
             Column(
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -169,8 +318,8 @@ fun FloatingPenDock(
             }
         } else {
             Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 0.dp),
+                verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 content()
@@ -180,22 +329,317 @@ fun FloatingPenDock(
 }
 
 @Composable
-private fun DockSeparator(isVertical: Boolean) {
+private fun QuickColorCluster(
+    swatches: List<Int>,
+    activeColorArgb: Int?,
+    isHighlighter: Boolean,
+    isVertical: Boolean,
+    onSelectColor: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    val itemsContent: @Composable () -> Unit = {
+        swatches.forEach { argb ->
+            val selected = argb == activeColorArgb
+            val scale by animateFloatAsState(
+                targetValue = if (selected) 1.14f else 1.0f,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
+                label = "quickSwatchScale",
+            )
+            val fillColor = if (isHighlighter) Color(argb).copy(alpha = 0.92f) else Color(argb)
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .semantics { contentDescription = "Quick ink color" }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Button,
+                        onClick = { onSelectColor(argb) },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(21.dp)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                        .clip(CircleShape)
+                        .then(
+                            if (selected) {
+                                Modifier
+                                    .border(2.dp, colors.primary, CircleShape)
+                                    .padding(2.5.dp)
+                            } else {
+                                Modifier.padding(1.5.dp)
+                            },
+                        )
+                        .clip(CircleShape)
+                        .background(fillColor)
+                        .border(1.dp, Color(0x40FFFFFF), CircleShape),
+                )
+            }
+        }
+    }
+
+    if (isVertical) {
+        Column(
+            modifier = modifier.padding(vertical = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            itemsContent()
+        }
+    } else {
+        Row(
+            modifier = modifier.height(54.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            itemsContent()
+        }
+    }
+}
+
+@Composable
+private fun IllustratedPenSlotButton(
+    slot: PenSlot,
+    displayColor: Color,
+    selected: Boolean,
+    anchor: DockAnchor,
+    onClick: () -> Unit,
+) {
+    val colors = LocalArchNoteColors.current
+    val density = LocalDensity.current
+    val popPx = with(density) { 12.dp.toPx() }
+    val popProgress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = 480f),
+        label = "penSlotPop",
+    )
+    val widthMm = slot.sizeUnits / 10f
+    val isSide = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
+
+    Box(
+        modifier = Modifier
+            .size(
+                width = if (isSide) 62.dp else 44.dp,
+                height = if (isSide) 44.dp else 66.dp,
+            )
+            .semantics {
+                contentDescription = "${slot.brushKind.name} ${"%.2f".format(widthMm)} millimeter" +
+                    if (selected) ", selected" else ""
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = when (anchor) {
+            DockAnchor.BOTTOM -> Alignment.BottomCenter
+            DockAnchor.LEFT -> Alignment.CenterStart
+            DockAnchor.RIGHT -> Alignment.CenterEnd
+        },
+    ) {
+        IllustratedPenTool(
+            brushKind = slot.brushKind,
+            inkColor = displayColor,
+            anchor = anchor,
+            isDarkChrome = colors.isDarkChrome,
+            modifier = Modifier.graphicsLayer {
+                when (anchor) {
+                    DockAnchor.BOTTOM -> translationY = -popProgress * popPx
+                    DockAnchor.LEFT -> translationX = popProgress * popPx
+                    DockAnchor.RIGHT -> translationX = -popProgress * popPx
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun IllustratedHighlighterButton(
+    color: Color,
+    selected: Boolean,
+    anchor: DockAnchor,
+    onClick: () -> Unit,
+) {
+    val colors = LocalArchNoteColors.current
+    val density = LocalDensity.current
+    val popPx = with(density) { 12.dp.toPx() }
+    val popProgress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = 480f),
+        label = "highlighterPop",
+    )
+    val isSide = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
+
+    Box(
+        modifier = Modifier
+            .size(
+                width = if (isSide) 62.dp else 44.dp,
+                height = if (isSide) 44.dp else 66.dp,
+            )
+            .semantics {
+                contentDescription = "Smart Highlighter" + if (selected) ", selected" else ""
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = when (anchor) {
+            DockAnchor.BOTTOM -> Alignment.BottomCenter
+            DockAnchor.LEFT -> Alignment.CenterStart
+            DockAnchor.RIGHT -> Alignment.CenterEnd
+        },
+    ) {
+        IllustratedPenTool(
+            brushKind = BrushKind.HIGHLIGHTER,
+            inkColor = color,
+            anchor = anchor,
+            isDarkChrome = colors.isDarkChrome,
+            modifier = Modifier.graphicsLayer {
+                when (anchor) {
+                    DockAnchor.BOTTOM -> translationY = -popProgress * popPx
+                    DockAnchor.LEFT -> translationX = popProgress * popPx
+                    DockAnchor.RIGHT -> translationX = -popProgress * popPx
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun IllustratedEraserButton(
+    selected: Boolean,
+    eraserLabel: String,
+    anchor: DockAnchor,
+    onClick: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val popPx = with(density) { 12.dp.toPx() }
+    val popProgress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = 480f),
+        label = "eraserPop",
+    )
+    val isSide = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
+
+    Box(
+        modifier = Modifier
+            .size(
+                width = if (isSide) 62.dp else 44.dp,
+                height = if (isSide) 44.dp else 66.dp,
+            )
+            .semantics {
+                contentDescription = "Stroke eraser, $eraserLabel" + if (selected) ", selected" else ""
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = when (anchor) {
+            DockAnchor.BOTTOM -> Alignment.BottomCenter
+            DockAnchor.LEFT -> Alignment.CenterStart
+            DockAnchor.RIGHT -> Alignment.CenterEnd
+        },
+    ) {
+        IllustratedEraserTool(
+            anchor = anchor,
+            selected = selected,
+            modifier = Modifier.graphicsLayer {
+                when (anchor) {
+                    DockAnchor.BOTTOM -> translationY = -popProgress * popPx
+                    DockAnchor.LEFT -> translationX = popProgress * popPx
+                    DockAnchor.RIGHT -> translationX = -popProgress * popPx
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun IllustratedLassoButton(
+    selected: Boolean,
+    anchor: DockAnchor,
+    onClick: () -> Unit,
+) {
+    val colors = LocalArchNoteColors.current
+    val density = LocalDensity.current
+    val popPx = with(density) { 10.dp.toPx() }
+    val popProgress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = 480f),
+        label = "lassoPop",
+    )
+    val isSide = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
+
+    Box(
+        modifier = Modifier
+            .size(
+                width = if (isSide) 62.dp else 44.dp,
+                height = if (isSide) 44.dp else 66.dp,
+            )
+            .semantics {
+                contentDescription = "Lasso selection" + if (selected) ", selected" else ""
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = when (anchor) {
+            DockAnchor.BOTTOM -> Alignment.BottomCenter
+            DockAnchor.LEFT -> Alignment.CenterStart
+            DockAnchor.RIGHT -> Alignment.CenterEnd
+        },
+    ) {
+        IllustratedLassoTool(
+            selected = selected,
+            accentColor = colors.primary,
+            inactiveColor = colors.onSurface,
+            modifier = Modifier.graphicsLayer {
+                when (anchor) {
+                    DockAnchor.BOTTOM -> translationY = -popProgress * popPx
+                    DockAnchor.LEFT -> translationX = popProgress * popPx
+                    DockAnchor.RIGHT -> translationX = -popProgress * popPx
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun DockSeparator(
+    isVertical: Boolean,
+    modifier: Modifier = Modifier,
+) {
     val colors = LocalArchNoteColors.current
     Box(
-        modifier = if (isVertical) {
-            Modifier
-                .padding(vertical = 4.dp)
-                .width(24.dp)
-                .height(1.dp)
-                .background(colors.outlineHairline)
-        } else {
-            Modifier
-                .padding(horizontal = 4.dp)
-                .width(1.dp)
-                .height(24.dp)
-                .background(colors.outlineHairline)
-        },
+        modifier = modifier.then(
+            if (isVertical) {
+                Modifier
+                    .padding(vertical = 4.dp)
+                    .width(24.dp)
+                    .height(1.dp)
+                    .background(colors.outlineHairline)
+            } else {
+                Modifier
+                    .height(54.dp)
+                    .padding(horizontal = 4.dp)
+                    .width(1.dp)
+                    .padding(vertical = 14.dp)
+                    .background(colors.outlineHairline)
+            },
+        ),
     )
 }
 
@@ -205,13 +649,14 @@ private fun DockIconButton(
     contentDesc: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     tintOverride: Color? = null,
 ) {
     val colors = LocalArchNoteColors.current
     val interactionSource = remember { MutableInteractionSource() }
     Box(
-        modifier = Modifier
-            .size(ArchNoteSpacing.minTouchTarget)
+        modifier = modifier
+            .size(width = 44.dp, height = 54.dp)
             .semantics { contentDescription = contentDesc }
             .clickable(
                 interactionSource = interactionSource,
@@ -223,7 +668,7 @@ private fun DockIconButton(
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(38.dp)
                 .clip(CircleShape)
                 .background(if (selected) colors.primaryContainer else Color.Transparent),
             contentAlignment = Alignment.Center,
@@ -232,124 +677,8 @@ private fun DockIconButton(
                 imageVector = icon,
                 contentDescription = null,
                 tint = tintOverride ?: if (selected) colors.onPrimaryContainer else colors.onSurface,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(21.dp),
             )
-        }
-    }
-}
-
-/**
- * Pen Slot glyph: nib silhouette + true ink color dot (display-mapped on dark paper) + size dot
- * (DESIGN_SYSTEM §9.1: diameter proportional to width, 3–9 dp).
- */
-@Composable
-private fun PenSlotDockButton(
-    slot: PenSlot,
-    displayColor: Color,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = LocalArchNoteColors.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val widthMm = slot.sizeUnits / 10f
-    val dotDp = (3.5f + ((widthMm - 0.13f) / 1.87f).coerceIn(0f, 1f) * 5.0f).dp
-    val icon = when (slot.brushKind) {
-        BrushKind.FOUNTAIN -> ArchNoteIcons.FountainPen
-        BrushKind.BALLPOINT -> ArchNoteIcons.BallpointPen
-        BrushKind.FINELINER -> ArchNoteIcons.FinelinerPen
-        BrushKind.GRAPHITE -> ArchNoteIcons.GraphitePencil
-        BrushKind.HIGHLIGHTER -> ArchNoteIcons.Highlighter
-    }
-
-    Box(
-        modifier = Modifier
-            .size(ArchNoteSpacing.minTouchTarget)
-            .semantics {
-                contentDescription = "${slot.brushKind.name} ${"%.2f".format(widthMm)} millimeter" +
-                    if (selected) ", selected" else ""
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(if (selected) colors.primaryContainer else Color.Transparent),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) colors.onPrimaryContainer else colors.onSurface,
-                modifier = Modifier.size(20.dp),
-            )
-            // Proportional ink color + width dot at bottom-end of nib circle
-            Canvas(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 5.dp, bottom = 5.dp)
-                    .size(dotDp),
-            ) {
-                drawCircle(color = displayColor)
-                drawCircle(
-                    color = colors.outlineHairline,
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1f),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HighlighterDockButton(
-    color: Color,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = LocalArchNoteColors.current
-    val interactionSource = remember { MutableInteractionSource() }
-    Box(
-        modifier = Modifier
-            .size(ArchNoteSpacing.minTouchTarget)
-            .semantics {
-                contentDescription = "Smart Highlighter" + if (selected) ", selected" else ""
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(if (selected) colors.primaryContainer else Color.Transparent),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = ArchNoteIcons.Highlighter,
-                contentDescription = null,
-                tint = if (selected) colors.onPrimaryContainer else colors.onSurface,
-                modifier = Modifier.size(20.dp),
-            )
-            Canvas(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 5.dp)
-                    .width(14.dp)
-                    .height(3.dp),
-            ) {
-                drawRoundRect(color = color, cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f))
-            }
         }
     }
 }
@@ -358,12 +687,13 @@ private fun HighlighterDockButton(
 private fun PinDockButton(
     isPinned: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
     val interactionSource = remember { MutableInteractionSource() }
     Box(
-        modifier = Modifier
-            .size(ArchNoteSpacing.minTouchTarget)
+        modifier = modifier
+            .size(width = 40.dp, height = 54.dp)
             .semantics {
                 contentDescription = if (isPinned) "Unpin dock" else "Pin dock"
             }
@@ -509,7 +839,7 @@ fun EditorTopBar(
                 )
             }
 
-            DockSeparator(isVertical = false)
+            TopBarDivider()
 
             // Page indicator & quick navigation
             if (state.pageCount > 1 && state.pageIndex > 0) {
@@ -531,7 +861,7 @@ fun EditorTopBar(
                 onClick = onAddPage,
             )
 
-            DockSeparator(isVertical = false)
+            TopBarDivider()
 
             TopBarIconButton(
                 icon = ArchNoteIcons.Undo,
@@ -546,7 +876,7 @@ fun EditorTopBar(
                 onClick = onRedo,
             )
 
-            DockSeparator(isVertical = false)
+            TopBarDivider()
 
             TopBarIconButton(
                 icon = ArchNoteIcons.PaperSettings,
@@ -562,6 +892,18 @@ fun EditorTopBar(
             )
         }
     }
+}
+
+@Composable
+private fun TopBarDivider() {
+    val colors = LocalArchNoteColors.current
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 4.dp)
+            .width(1.dp)
+            .height(22.dp)
+            .background(colors.outlineHairline),
+    )
 }
 
 @Composable

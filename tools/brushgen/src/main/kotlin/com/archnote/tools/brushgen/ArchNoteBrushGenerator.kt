@@ -8,9 +8,11 @@ import androidx.ink.brush.BrushTip
 import androidx.ink.brush.SelfOverlap
 import androidx.ink.brush.TextureBitmapStore
 import androidx.ink.brush.behavior.DampingNode
+import androidx.ink.brush.behavior.EasingFunction
 import androidx.ink.brush.behavior.NoiseNode
 import androidx.ink.brush.behavior.OutOfRange
 import androidx.ink.brush.behavior.ProgressDomain
+import androidx.ink.brush.behavior.ResponseNode
 import androidx.ink.brush.behavior.SourceNode
 import androidx.ink.brush.behavior.TargetNode
 import androidx.ink.storage.encode
@@ -25,25 +27,193 @@ object ArchNoteBrushGenerator {
 
     const val TEXTURE_PENCIL_GRAIN = "pencil_grain"
 
+    private fun expressiveInputModel() = BrushFamily.InputModel.SlidingWindowModel(
+        windowDurationMillis = 20L,
+        upsamplingFrequencyHz = 240,
+    )
+
+    private fun precisionInputModel() = BrushFamily.InputModel.SlidingWindowModel(
+        windowDurationMillis = 14L,
+        upsamplingFrequencyHz = 240,
+    )
+
     /**
-     * Graphite Pencil with tilt-shading and seamless paper grain texture (PROJECT_SPEC §7 Phase 1).
-     * - TILT_IN_RADIANS [0, 1.1] -> WIDTH_MULTIPLIER [1.0, 3.5]
-     * - TILT_IN_RADIANS [0, 1.1] -> OPACITY_MULTIPLIER [0.9, 0.35]
-     * - NORMALIZED_PRESSURE [0, 1] -> OPACITY_MULTIPLIER [0.55, 1.0] (15 ms damping)
+     * Expressive Fountain Pen with organic non-linear pressure swell (light hairline -> bold press),
+     * subtle velocity tapering for silky curves, and slightly elliptical nib geometry.
+     *
+     * Default (Natural): `0.30x` -> `2.80x` (~2.6x-3.0x firm swell, matching Honor Notes fluidity).
+     */
+    fun createFountainExpressiveFamily(
+        minSizeMultiplier: Float = 0.30f,
+        maxSizeMultiplier: Float = 2.80f,
+    ): BrushFamily {
+        val pressureSize = BrushBehavior(
+            terminalNode = TargetNode(
+                target = TargetNode.Target.SIZE_MULTIPLIER,
+                targetModifierRangeStart = minSizeMultiplier,
+                targetModifierRangeEnd = maxSizeMultiplier,
+                input = DampingNode(
+                    dampingSource = ProgressDomain.TIME_IN_SECONDS,
+                    dampingGap = 0.014f,
+                    input = ResponseNode(
+                        responseCurve = EasingFunction.CubicBezier(0.32f, 0.05f, 0.45f, 0.98f),
+                        input = SourceNode(
+                            source = SourceNode.Source.NORMALIZED_PRESSURE,
+                            sourceValueRangeStart = 0.05f,
+                            sourceValueRangeEnd = 0.95f,
+                            sourceOutOfRangeBehavior = OutOfRange.CLAMP,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val velocityTaper = BrushBehavior(
+            terminalNode = TargetNode(
+                target = TargetNode.Target.SIZE_MULTIPLIER,
+                targetModifierRangeStart = 1.0f,
+                targetModifierRangeEnd = 0.82f,
+                input = DampingNode(
+                    dampingSource = ProgressDomain.TIME_IN_SECONDS,
+                    dampingGap = 0.025f,
+                    input = SourceNode(
+                        source = SourceNode.Source.SPEED_IN_CENTIMETERS_PER_SECOND,
+                        sourceValueRangeStart = 10.0f,
+                        sourceValueRangeEnd = 65.0f,
+                        sourceOutOfRangeBehavior = OutOfRange.CLAMP,
+                    ),
+                ),
+            ),
+        )
+
+        val tip = BrushTip(
+            scaleX = 1.12f,
+            scaleY = 0.88f,
+            cornerRounding = 1.0f,
+            behaviors = listOf(pressureSize, velocityTaper),
+        )
+
+        return BrushFamily(
+            coats = listOf(BrushCoat(tip = tip, paint = BrushPaint(selfOverlap = SelfOverlap.ANY))),
+            inputModel = expressiveInputModel(),
+        )
+    }
+
+    /**
+     * Natural Ballpoint Pen: subtle, controlled pressure modulation (`0.65x` -> `1.35x`) with
+     * smooth input filtering and slight ink-flow opacity response.
+     */
+    fun createBallpointNaturalFamily(): BrushFamily {
+        val pressureSize = BrushBehavior(
+            terminalNode = TargetNode(
+                target = TargetNode.Target.SIZE_MULTIPLIER,
+                targetModifierRangeStart = 0.65f,
+                targetModifierRangeEnd = 1.35f,
+                input = DampingNode(
+                    dampingSource = ProgressDomain.TIME_IN_SECONDS,
+                    dampingGap = 0.015f,
+                    input = ResponseNode(
+                        responseCurve = EasingFunction.CubicBezier(0.35f, 0.10f, 0.55f, 0.95f),
+                        input = SourceNode(
+                            source = SourceNode.Source.NORMALIZED_PRESSURE,
+                            sourceValueRangeStart = 0.05f,
+                            sourceValueRangeEnd = 0.95f,
+                            sourceOutOfRangeBehavior = OutOfRange.CLAMP,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val pressureOpacity = BrushBehavior(
+            terminalNode = TargetNode(
+                target = TargetNode.Target.OPACITY_MULTIPLIER,
+                targetModifierRangeStart = 0.84f,
+                targetModifierRangeEnd = 1.0f,
+                input = DampingNode(
+                    dampingSource = ProgressDomain.TIME_IN_SECONDS,
+                    dampingGap = 0.015f,
+                    input = SourceNode(
+                        source = SourceNode.Source.NORMALIZED_PRESSURE,
+                        sourceValueRangeStart = 0.0f,
+                        sourceValueRangeEnd = 0.85f,
+                        sourceOutOfRangeBehavior = OutOfRange.CLAMP,
+                    ),
+                ),
+            ),
+        )
+
+        val tip = BrushTip(
+            scaleX = 1.0f,
+            scaleY = 1.0f,
+            cornerRounding = 1.0f,
+            behaviors = listOf(pressureSize, pressureOpacity),
+        )
+
+        return BrushFamily(
+            coats = listOf(BrushCoat(tip = tip, paint = BrushPaint(selfOverlap = SelfOverlap.ANY))),
+            inputModel = expressiveInputModel(),
+        )
+    }
+
+    /**
+     * DIN Technical Fineliner: strictly constant engineering line width (ZERO pressure variation)
+     * with crisp precision curve smoothing.
+     */
+    fun createFinelinerDinFamily(): BrushFamily {
+        val tip = BrushTip(
+            scaleX = 1.0f,
+            scaleY = 1.0f,
+            cornerRounding = 1.0f,
+            behaviors = emptyList(),
+        )
+        return BrushFamily(
+            coats = listOf(BrushCoat(tip = tip, paint = BrushPaint(selfOverlap = SelfOverlap.ANY))),
+            inputModel = precisionInputModel(),
+        )
+    }
+
+    /**
+     * Graphite Pencil with expressive pressure + tilt shading and seamless paper grain texture.
+     * - NORMALIZED_PRESSURE [0.05, 0.95] -> SIZE_MULTIPLIER [0.38, 2.45] (organic curve)
+     * - NORMALIZED_PRESSURE [0.0, 1.0] -> OPACITY_MULTIPLIER [0.40, 1.0] (15 ms damping)
+     * - TILT_IN_RADIANS [0.15, 1.1] -> WIDTH_MULTIPLIER [1.0, 3.2]
+     * - TILT_IN_RADIANS [0.15, 1.1] -> OPACITY_MULTIPLIER [0.95, 0.40]
      * - Subtle grain noise wobble + TilingTexture("pencil_grain", BlendMode.MODULATE)
      */
     fun createGraphiteTiltFamily(): BrushFamily {
+        val pressureSize = BrushBehavior(
+            terminalNode = TargetNode(
+                target = TargetNode.Target.SIZE_MULTIPLIER,
+                targetModifierRangeStart = 0.38f,
+                targetModifierRangeEnd = 2.45f,
+                input = DampingNode(
+                    dampingSource = ProgressDomain.TIME_IN_SECONDS,
+                    dampingGap = 0.015f,
+                    input = ResponseNode(
+                        responseCurve = EasingFunction.CubicBezier(0.30f, 0.08f, 0.48f, 0.96f),
+                        input = SourceNode(
+                            source = SourceNode.Source.NORMALIZED_PRESSURE,
+                            sourceValueRangeStart = 0.05f,
+                            sourceValueRangeEnd = 0.95f,
+                            sourceOutOfRangeBehavior = OutOfRange.CLAMP,
+                        ),
+                    ),
+                ),
+            ),
+        )
+
         val tiltWidth = BrushBehavior(
             terminalNode = TargetNode(
                 target = TargetNode.Target.WIDTH_MULTIPLIER,
                 targetModifierRangeStart = 1.0f,
-                targetModifierRangeEnd = 3.5f,
+                targetModifierRangeEnd = 3.2f,
                 input = DampingNode(
                     dampingSource = ProgressDomain.TIME_IN_SECONDS,
                     dampingGap = 0.02f,
                     input = SourceNode(
                         source = SourceNode.Source.TILT_IN_RADIANS,
-                        sourceValueRangeStart = 0.0f,
+                        sourceValueRangeStart = 0.15f,
                         sourceValueRangeEnd = 1.1f,
                         sourceOutOfRangeBehavior = OutOfRange.CLAMP,
                     ),
@@ -54,14 +224,14 @@ object ArchNoteBrushGenerator {
         val tiltOpacity = BrushBehavior(
             terminalNode = TargetNode(
                 target = TargetNode.Target.OPACITY_MULTIPLIER,
-                targetModifierRangeStart = 0.9f,
-                targetModifierRangeEnd = 0.35f,
+                targetModifierRangeStart = 0.95f,
+                targetModifierRangeEnd = 0.40f,
                 input = DampingNode(
                     dampingSource = ProgressDomain.TIME_IN_SECONDS,
                     dampingGap = 0.02f,
                     input = SourceNode(
                         source = SourceNode.Source.TILT_IN_RADIANS,
-                        sourceValueRangeStart = 0.0f,
+                        sourceValueRangeStart = 0.15f,
                         sourceValueRangeEnd = 1.1f,
                         sourceOutOfRangeBehavior = OutOfRange.CLAMP,
                     ),
@@ -72,7 +242,7 @@ object ArchNoteBrushGenerator {
         val pressureOpacity = BrushBehavior(
             terminalNode = TargetNode(
                 target = TargetNode.Target.OPACITY_MULTIPLIER,
-                targetModifierRangeStart = 0.55f,
+                targetModifierRangeStart = 0.40f,
                 targetModifierRangeEnd = 1.0f,
                 input = DampingNode(
                     dampingSource = ProgressDomain.TIME_IN_SECONDS,
@@ -90,7 +260,7 @@ object ArchNoteBrushGenerator {
         val microGrain = BrushBehavior(
             terminalNode = TargetNode(
                 target = TargetNode.Target.OPACITY_MULTIPLIER,
-                targetModifierRangeStart = 0.85f,
+                targetModifierRangeStart = 0.82f,
                 targetModifierRangeEnd = 1.0f,
                 input = NoiseNode(
                     seed = 73,
@@ -104,7 +274,7 @@ object ArchNoteBrushGenerator {
             scaleX = 1.0f,
             scaleY = 1.0f,
             cornerRounding = 1.0f,
-            behaviors = listOf(tiltWidth, tiltOpacity, pressureOpacity, microGrain),
+            behaviors = listOf(pressureSize, tiltWidth, tiltOpacity, pressureOpacity, microGrain),
         )
 
         val paint = BrushPaint(
@@ -122,6 +292,7 @@ object ArchNoteBrushGenerator {
 
         return BrushFamily(
             coats = listOf(BrushCoat(tip = tip, paint = paint)),
+            inputModel = expressiveInputModel(),
         )
     }
 
@@ -137,6 +308,7 @@ object ArchNoteBrushGenerator {
         )
         return BrushFamily(
             coats = listOf(BrushCoat(tip = tip, paint = BrushPaint(selfOverlap = SelfOverlap.DISCARD))),
+            inputModel = precisionInputModel(),
         )
     }
 
@@ -152,6 +324,7 @@ object ArchNoteBrushGenerator {
         )
         return BrushFamily(
             coats = listOf(BrushCoat(tip = tip, paint = BrushPaint(selfOverlap = SelfOverlap.DISCARD))),
+            inputModel = precisionInputModel(),
         )
     }
 
@@ -177,7 +350,10 @@ object ArchNoteBrushGenerator {
             ),
             paint = BrushPaint(selfOverlap = SelfOverlap.DISCARD),
         )
-        return BrushFamily(coats = listOf(dashCoat, dotCoat))
+        return BrushFamily(
+            coats = listOf(dashCoat, dotCoat),
+            inputModel = precisionInputModel(),
+        )
     }
 
     fun encodeFamily(
@@ -191,6 +367,11 @@ object ArchNoteBrushGenerator {
     fun writeAllAssets(outputDir: File) {
         outputDir.mkdirs()
         val assets = mapOf(
+            "fountain_low_v1.brush" to createFountainExpressiveFamily(minSizeMultiplier = 0.55f, maxSizeMultiplier = 1.75f),
+            "fountain_natural_v1.brush" to createFountainExpressiveFamily(minSizeMultiplier = 0.30f, maxSizeMultiplier = 2.80f),
+            "fountain_high_v1.brush" to createFountainExpressiveFamily(minSizeMultiplier = 0.22f, maxSizeMultiplier = 3.20f),
+            "ballpoint_natural_v1.brush" to createBallpointNaturalFamily(),
+            "fineliner_din_v1.brush" to createFinelinerDinFamily(),
             "graphite_tilt_v1.brush" to createGraphiteTiltFamily(),
             "dashed_iso_v1.brush" to createDashedIsoFamily(),
             "dotted_v1.brush" to createDottedIsoFamily(),

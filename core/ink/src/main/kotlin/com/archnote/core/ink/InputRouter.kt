@@ -40,12 +40,14 @@ class InputRouterState(
     private val activeStylusPointers = HashSet<PointerId>()
     private var lastStylusUpTimeMs: Long = Long.MIN_VALUE
 
-    // Multi-touch tap tracking (1-finger tap, double-tap, 2-finger undo, 3-finger redo)
+    // Multi-touch tap & pinch-lift stability tracking
     private val activeNavTouchPositions = LinkedHashMap<PointerId, Offset>()
     private val activeNavTouchDownPositions = HashMap<PointerId, Offset>()
     private var navGestureStartTimeMs: Long = 0L
     private var navMaxPointerCount: Int = 0
     private var navMovedBeyondSlop: Boolean = false
+    private var pinchOccurredInGesture: Boolean = false
+    private var panSuppressedUntilMs: Long = Long.MIN_VALUE
     private var lastSingleTapUpTimeMs: Long = Long.MIN_VALUE
     private var lastSingleTapPos: Offset = Offset.Zero
 
@@ -146,7 +148,7 @@ class InputRouterState(
         val onLassoMove: (Offset) -> Unit,
         val onLassoUp: () -> Unit,
         val onPanZoomStart: () -> Unit,
-        val onPanZoom: (centroid: Offset, panDelta: Offset, zoomFactor: Float) -> Unit,
+        val onPanZoom: (prevCentroid: Offset, newCentroid: Offset, zoomFactor: Float) -> Unit,
         val onPanZoomEnd: () -> Unit,
         val onSingleFingerTap: (Offset) -> Unit,
         val onDoubleFingerTap: () -> Unit,
@@ -160,10 +162,11 @@ class InputRouterState(
         callbacks: Callbacks,
     ) {
         val motionEvent = event.motionEvent
+        val prevNavCount = activeNavTouchPositions.size
         val prevNavCentroid = computeCentroid(activeNavTouchPositions.values)
         val prevNavSpread = computeSpread(activeNavTouchPositions.values, prevNavCentroid)
 
-        var anyNavActiveBefore = activeNavTouchPositions.isNotEmpty()
+        val anyNavActiveBefore = prevNavCount > 0
         var stylusDownThisEvent = false
 
         for (change in event.changes) {
@@ -192,6 +195,7 @@ class InputRouterState(
             if (stylusDownThisEvent && activeNavTouchPositions.isNotEmpty()) {
                 activeNavTouchPositions.clear()
                 activeNavTouchDownPositions.clear()
+                pinchOccurredInGesture = false
                 callbacks.onPanZoomEnd()
             }
 
@@ -284,12 +288,16 @@ class InputRouterState(
                             navGestureStartTimeMs = nowMs
                             navMaxPointerCount = 1
                             navMovedBeyondSlop = false
+                            pinchOccurredInGesture = false
                             callbacks.onPanZoomStart()
                         }
                         activeNavTouchPositions[change.id] = change.position
                         activeNavTouchDownPositions[change.id] = change.position
                         if (activeNavTouchPositions.size > navMaxPointerCount) {
                             navMaxPointerCount = activeNavTouchPositions.size
+                        }
+                        if (activeNavTouchPositions.size >= 2) {
+                            pinchOccurredInGesture = true
                         }
                     } else if (change.pressed) {
                         activeNavTouchPositions[change.id] = change.position
@@ -304,11 +312,20 @@ class InputRouterState(
                     }
                     if (isUp) {
                         val upPos = change.position
+                        val countBeforeRemove = activeNavTouchPositions.size
                         activeNavTouchPositions.remove(change.id)
                         activeNavTouchDownPositions.remove(change.id)
                         pointerRoutes.remove(change.id)
 
+                        // 120 ms pan-suppression guard when dropping from 2+ fingers to 1 finger
+                        // prevents single-finger lift-off spikes / camera drift!
+                        if (countBeforeRemove >= 2 && activeNavTouchPositions.size == 1) {
+                            pinchOccurredInGesture = true
+                            panSuppressedUntilMs = nowMs + PINCH_LIFT_GUARD_MS
+                        }
+
                         if (activeNavTouchPositions.isEmpty()) {
+                            pinchOccurredInGesture = false
                             callbacks.onPanZoomEnd()
                             val duration = nowMs - navGestureStartTimeMs
                             if (!navMovedBeyondSlop && duration < TAP_MAX_DURATION_MS) {
@@ -339,18 +356,28 @@ class InputRouterState(
             }
         }
 
-        // Compute pan & pinch delta when navigation fingers are moving
-        if (anyNavActiveBefore && activeNavTouchPositions.isNotEmpty() && !stylusDownThisEvent) {
+        // Compute focal-point pan & pinch delta ONLY when active pointer count stayed constant
+        // (pointer count transitions NEVER cause centroid-jump pan spikes!).
+        val currentNavCount = activeNavTouchPositions.size
+        val pointerCountStable = currentNavCount == prevNavCount
+        val singleFingerAfterPinchBlocked =
+            currentNavCount == 1 && (pinchOccurredInGesture || nowMs < panSuppressedUntilMs)
+
+        if (anyNavActiveBefore &&
+            currentNavCount > 0 &&
+            pointerCountStable &&
+            !singleFingerAfterPinchBlocked &&
+            !stylusDownThisEvent
+        ) {
             val newCentroid = computeCentroid(activeNavTouchPositions.values)
             val newSpread = computeSpread(activeNavTouchPositions.values, newCentroid)
-            val panDelta = newCentroid - prevNavCentroid
-            val zoomFactor = if (activeNavTouchPositions.size >= 2 && prevNavSpread > 10f && newSpread > 10f) {
+            val zoomFactor = if (currentNavCount >= 2 && prevNavSpread > 20f && newSpread > 20f) {
                 (newSpread / prevNavSpread).coerceIn(0.8f, 1.25f)
             } else {
                 1f
             }
-            if (panDelta != Offset.Zero || zoomFactor != 1f) {
-                callbacks.onPanZoom(newCentroid, panDelta, zoomFactor)
+            if (newCentroid != prevNavCentroid || zoomFactor != 1f) {
+                callbacks.onPanZoom(prevNavCentroid, newCentroid, zoomFactor)
             }
         }
     }
@@ -379,5 +406,6 @@ class InputRouterState(
         const val PALM_TOUCH_MAJOR_MM = 12.0f
         const val TAP_MAX_DURATION_MS = 250L
         const val DOUBLE_TAP_WINDOW_MS = 320L
+        const val PINCH_LIFT_GUARD_MS = 120L
     }
 }

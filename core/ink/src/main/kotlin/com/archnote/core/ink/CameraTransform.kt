@@ -228,9 +228,21 @@ class CameraState(
     var isGesturing by mutableStateOf(false)
         private set
 
+    var isZoomLocked by mutableStateOf(false)
+        private set
+
+    // Increments whenever zoom changes (or pinch attempted while locked) to trigger the transient zoom pill
+    var zoomIndicatorTrigger by mutableLongStateOf(0L)
+        private set
+
     // Snapshot version of the settled camera transform so InProgressStrokes updates only on settle
     var settledVersion by mutableLongStateOf(0L)
         private set
+
+    fun toggleZoomLock() {
+        isZoomLocked = !isZoomLocked
+        zoomIndicatorTrigger++
+    }
 
     private data class SavedPose(
         val zoom: Float,
@@ -344,6 +356,61 @@ class CameraState(
         isGesturing = true
     }
 
+    /**
+     * Exact focal-point zoom + pan during a live gesture:
+     * keeps the world point under [prevCentroid] pinned to [newCentroid] on screen with `< 0.01 px`
+     * error and zero discontinuous mid-gesture snapping when crossing `pageScreenW <= viewportWidth`.
+     *
+     * Final comfortable clamping / auto-centering is smoothly spring-settled on gesture UP via
+     * [computeSettleTarget] so zooming feels dead-still and never jumps mid-pinch.
+     */
+    fun applyFocalPanZoom(
+        prevCentroid: Offset,
+        newCentroid: Offset,
+        zoomFactor: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        pageWidthUnits: Float,
+        pageHeightUnits: Float,
+    ) {
+        val prevZoom = zoom
+        val attemptedZoom = kotlin.math.abs(zoomFactor - 1f) > 1e-4f
+        val effectiveZoomFactor = if (isZoomLocked) 1f else zoomFactor
+        val nextZoom = (prevZoom * effectiveZoomFactor).coerceIn(MIN_ZOOM, MAX_ZOOM)
+        val effectiveFactor = nextZoom / prevZoom
+
+        // Exact focal-point invariance:
+        // world = (prevCentroid - pan) / prevScale
+        // nextScreen = world * nextScale + nextPan == newCentroid
+        // => nextPan = newCentroid - (prevCentroid - pan) * effectiveFactor
+        val nextPanX = newCentroid.x - (prevCentroid.x - panX) * effectiveFactor
+        val nextPanY = newCentroid.y - (prevCentroid.y - panY) * effectiveFactor
+
+        zoom = nextZoom
+        val scale = nextZoom * pxPerUnit
+        val pageScreenW = pageWidthUnits * scale
+        val pageScreenH = pageHeightUnits * scale
+
+        // Generous live-gesture safety rails only (never fight the focal point mid-pinch;
+        // comfortable bounds settle smoothly via spring on gesture UP).
+        val liveLeewayX = (viewportWidth * 0.90f).coerceAtLeast(160f)
+        val liveLeewayY = (viewportHeight * 0.90f).coerceAtLeast(160f)
+        panX = nextPanX.coerceIn(viewportWidth - pageScreenW - liveLeewayX, liveLeewayX)
+        panY = nextPanY.coerceIn(viewportHeight - pageScreenH - liveLeewayY, liveLeewayY)
+
+        if (attemptedZoom) {
+            zoomIndicatorTrigger++
+        }
+
+        val key = lastInitializedPageKey
+        if (key != null && key != "__initial__") {
+            posesByPageId[key] = SavedPose(zoom, panX, panY)
+        }
+    }
+
+    /**
+     * Backward-compatible overload computing `prevCentroid = centroid - panDelta`.
+     */
     fun applyPanZoom(
         centroid: Offset,
         panDelta: Offset,
@@ -352,31 +419,52 @@ class CameraState(
         viewportHeight: Float,
         pageWidthUnits: Float,
         pageHeightUnits: Float,
-    ) {
-        val prevZoom = zoom
-        val nextZoom = (prevZoom * zoomFactor).coerceIn(MIN_ZOOM, MAX_ZOOM)
-        val effectiveFactor = nextZoom / prevZoom
+    ) = applyFocalPanZoom(
+        prevCentroid = centroid - panDelta,
+        newCentroid = centroid,
+        zoomFactor = zoomFactor,
+        viewportWidth = viewportWidth,
+        viewportHeight = viewportHeight,
+        pageWidthUnits = pageWidthUnits,
+        pageHeightUnits = pageHeightUnits,
+    )
 
-        val nextPanX = centroid.x - (centroid.x - panX) * effectiveFactor + panDelta.x
-        val nextPanY = centroid.y - (centroid.y - panY) * effectiveFactor + panDelta.y
-
-        zoom = nextZoom
-        val clamped = PageViewportTransform.clampPan(
-            panX = nextPanX,
-            panY = nextPanY,
-            scale = nextZoom * pxPerUnit,
+    /**
+     * Returns the clamped/auto-centered pan target if the current pose lies outside comfortable
+     * viewport bounds, or `null` if already inside bounds (so zoomed-in lifts freeze dead-still!).
+     */
+    fun computeSettleTarget(
+        viewportWidth: Float,
+        viewportHeight: Float,
+        pageWidthUnits: Float,
+        pageHeightUnits: Float,
+    ): Offset? {
+        if (viewportWidth <= 0f || viewportHeight <= 0f) return null
+        val target = PageViewportTransform.clampPan(
+            panX = panX,
+            panY = panY,
+            scale = worldToScreenScale,
             viewportWidth = viewportWidth,
             viewportHeight = viewportHeight,
             pageWidthUnits = pageWidthUnits,
             pageHeightUnits = pageHeightUnits,
         )
-        panX = clamped.x
-        panY = clamped.y
+        val dx = kotlin.math.abs(target.x - panX)
+        val dy = kotlin.math.abs(target.y - panY)
+        return if (dx > 0.5f || dy > 0.5f) target else null
+    }
 
+    fun setPanForAnimation(x: Float, y: Float) {
+        panX = x
+        panY = y
         val key = lastInitializedPageKey
         if (key != null && key != "__initial__") {
             posesByPageId[key] = SavedPose(zoom, panX, panY)
         }
+    }
+
+    fun markSettled() {
+        settledVersion++
     }
 
     fun endGesture() {
@@ -445,6 +533,6 @@ class CameraState(
 
     companion object {
         const val MIN_ZOOM = 0.5f
-        const val MAX_ZOOM = 6.0f
+        const val MAX_ZOOM = 5.0f
     }
 }

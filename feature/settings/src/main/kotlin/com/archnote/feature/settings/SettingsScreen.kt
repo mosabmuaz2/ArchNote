@@ -42,6 +42,7 @@ import com.archnote.core.model.AppSettings
 import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.EraserSize
 import com.archnote.core.model.Handedness
+import com.archnote.core.model.PressureSensitivity
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +75,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setEraserSize(size: EraserSize) = viewModelScope.launch {
         settingsRepository.setEraserSize(size)
+    }
+
+    fun setPressureSensitivity(sensitivity: PressureSensitivity) = viewModelScope.launch {
+        settingsRepository.setPressureSensitivity(sensitivity)
     }
 }
 
@@ -144,6 +149,14 @@ fun SettingsScreen(
                     options = EraserSize.entries.map { it to "${it.name.lowercase().replaceFirstChar { c -> c.uppercase() }} (${it.label})" },
                     selected = state.eraserSize,
                     onSelect = viewModel::setEraserSize,
+                )
+            }
+
+            SettingsCard(title = "Stylus Pressure Sensitivity") {
+                SegmentedChoiceRow(
+                    options = PressureSensitivity.entries.map { it to it.label },
+                    selected = state.pressureSensitivity,
+                    onSelect = viewModel::setPressureSensitivity,
                 )
             }
 

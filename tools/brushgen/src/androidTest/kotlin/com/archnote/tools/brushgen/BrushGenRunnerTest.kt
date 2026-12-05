@@ -17,10 +17,16 @@ class BrushGenRunnerTest {
     @Test
     fun generateAndVerifyBinaryBrushAssets() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val outDir = File(context.cacheDir, "generated_brushes")
+        val outDir = context.getExternalFilesDir("generated_brushes")
+            ?: File(context.cacheDir, "generated_brushes")
         ArchNoteBrushGenerator.writeAllAssets(outDir)
 
         val expectedFiles = listOf(
+            "fountain_low_v1.brush",
+            "fountain_natural_v1.brush",
+            "fountain_high_v1.brush",
+            "ballpoint_natural_v1.brush",
+            "fineliner_din_v1.brush",
             "graphite_tilt_v1.brush",
             "dashed_iso_v1.brush",
             "dotted_v1.brush",

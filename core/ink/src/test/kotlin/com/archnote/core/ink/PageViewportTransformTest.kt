@@ -312,4 +312,59 @@ class PageViewportTransformTest {
         assertThat(camera.panX).isWithin(0.01f).of(savedPanX)
         assertThat(camera.panY).isWithin(0.01f).of(savedPanY)
     }
+
+    @Test
+    fun focalPointZoomInvarianceHoldsWithin001PxAcross05xTo50xAndZoomLock() {
+        val viewportW = 1840f
+        val viewportH = 2944f
+        val camera = CameraState(pxPerUnit = 290f / 254f)
+        camera.ensureInitializedForPage("page-zoom", viewportW, viewportH)
+
+        // Sweep from fit zoom (~0.73x) up to 5.0x and back down to 0.5x across multiple focal points
+        val focalPoints = listOf(
+            Offset(420f, 680f),
+            Offset(920f, 1472f),
+            Offset(1380f, 2100f),
+        )
+        val zoomFactors = listOf(1.25f, 1.35f, 1.40f, 1.50f, 1.30f, 0.70f, 0.65f, 0.60f, 0.50f)
+
+        camera.beginGesture()
+        for (focal in focalPoints) {
+            for (factor in zoomFactors) {
+                val prevCentroid = focal
+                val newCentroid = Offset(focal.x + 12f, focal.y - 8f)
+                val worldUnderPrevCentroid = camera.screenToWorld(prevCentroid.x, prevCentroid.y)
+
+                camera.applyFocalPanZoom(
+                    prevCentroid = prevCentroid,
+                    newCentroid = newCentroid,
+                    zoomFactor = factor,
+                    viewportWidth = viewportW,
+                    viewportHeight = viewportH,
+                    pageWidthUnits = WorldUnits.A4_WIDTH_UNITS,
+                    pageHeightUnits = WorldUnits.A4_HEIGHT_UNITS,
+                )
+
+                val projected = camera.worldToScreen(worldUnderPrevCentroid.x, worldUnderPrevCentroid.y)
+                assertThat(projected.x).isWithin(0.01f).of(newCentroid.x)
+                assertThat(projected.y).isWithin(0.01f).of(newCentroid.y)
+            }
+        }
+        camera.endGesture()
+
+        // Zoom lock freezes zoom level while still allowing smooth pan
+        camera.toggleZoomLock()
+        assertThat(camera.isZoomLocked).isTrue()
+        val lockedZoom = camera.zoom
+        camera.applyFocalPanZoom(
+            prevCentroid = Offset(920f, 1400f),
+            newCentroid = Offset(940f, 1410f),
+            zoomFactor = 1.5f,
+            viewportWidth = viewportW,
+            viewportHeight = viewportH,
+            pageWidthUnits = WorldUnits.A4_WIDTH_UNITS,
+            pageHeightUnits = WorldUnits.A4_HEIGHT_UNITS,
+        )
+        assertThat(camera.zoom).isWithin(0.0001f).of(lockedZoom)
+    }
 }

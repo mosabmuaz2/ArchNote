@@ -1,6 +1,6 @@
 # ArchNote — Design System
 
-> **Status:** Binding blueprint · **Version:** 1.0 · **Date:** 2026-12-05
+> **Status:** Binding blueprint · **Version:** 1.1 · **Date:** 2026-12-05
 > **Scope:** Every pixel, motion, and interaction rule of ArchNote. Every phase defined in [`PROJECT_SPEC.md`](PROJECT_SPEC.md) MUST comply with this document. A deviation needs an explicit amendment to this file (with version bump) **before** implementation — never a silent exception in code.
 >
 > **Normative language:** **MUST / MUST NOT** = hard law, verified by test or review gate. **SHOULD** = default; deviation requires a written justification in the PR. **MAY** = optional.
@@ -172,20 +172,20 @@ Decided exclusively by `currentWindowAdaptiveInfo().windowSizeClass` — never b
 
 User MAY drag the dock to any of the three supported anchors (bottom, left, right); it snaps to the nearest one with the recall spring. Chrome mirrors in RTL layout direction; **the canvas and its content never mirror.**
 
-### 4.4 The Floating Dock
+### 4.4 The Floating Pen Case Dock (v1.1 — Realistic Illustrated Honor Notes Style)
 
 | Property | Value |
 |---|---|
-| Shape | Pill, `radiusXl` (28 dp) |
-| Thickness | 56 dp (height when horizontal, width when vertical) |
-| Inner padding | 4 dp main axis, 6 dp cross axis |
-| Item | 48 dp target, 24 dp icon; selected = 40 dp circle `primaryContainer` behind icon, icon `onPrimaryContainer`, Material Symbol FILL 1 |
-| Cluster separator | 1 dp × 24 dp `outlineHairline`, 6 dp margin each side |
-| Surface | `surfaceGlass` + 1 px `outlineHairline` border + 1 px `surfaceGlassEdge` inner top highlight + `elevationGlass` |
-| Max length | 720 dp; if exceeded → overflow item `more_horiz` opens a popover (still one-surface rule) |
-| Labels | None. Long-press (500 ms) shows a plain M3 tooltip. |
-| Pin toggle | Trailing 32 dp item (`push_pin`, 18 dp icon); pinned = FILL 1 + `primary` tint |
+| Shape | Glassmorphic floating pen case pill, `radiusXl` (28 dp), `surfacePopover` (~95 % legibility) + hairline + elevation |
+| Thickness | 54 dp pill base + 12 dp upward/inward pen-protrusion zone (unclipped outer container) |
+| Illustrated Tools | Custom vector-drawn vertical pen illustrations protruding cleanly toward the paper: Fountain Pen (split metallic nib), Ballpoint (conical tip), DIN Fineliner (stepped technical needle), Graphite Pencil (sharpened wood cone + hex barrel), Smart Highlighter (angled chisel felt tip), Block Eraser (two-tone rubber + drafting sleeve), and dashed Lasso loop |
+| Active Pop-Up | Selected tool rises **12 dp** toward the paper via `graphicsLayer` spring animation (`dampingRatio = 0.70`, `stiffness = 480`) and dynamically tints its nib/accent band with the active ink color |
+| Quick Color Cluster | Built-in cluster of 5 compact color swatches on the trailing end of the dock for 1-tap color switching without opening a popover; tapping the active pen a second time opens detailed size/style/custom-color configuration |
+| Cluster separator | 1 dp × 26 dp `outlineHairline`, 4 dp horizontal margin each side |
+| Labels | None. Long-press shows accessibility/tooltip description. |
+| Pin toggle | Trailing 40 dp item (`push_pin`, 18 dp icon); pinned = FILL 1 + `primary` tint |
 | Mode switch | Leading item; glyph `menu_book` (Study) / `architecture` (Engineering) |
+| Transient Zoom Pill | Compact translucent pill (`260%` + Lock/Unlock zoom toggle) below top bar during pinch-zoom, auto-fading after 1.5 s |
 
 ### 4.5 Edge Handle (Retreated Dock)
 

@@ -1,6 +1,8 @@
 package com.archnote.core.ink
 
 import android.graphics.Matrix as AndroidMatrix
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -14,8 +16,11 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -152,6 +157,8 @@ fun DrawingSurface(
 
     val xdpi = remember(context) { context.resources.displayMetrics.xdpi.takeIf { it > 0f } ?: 264f }
     val routerState = remember(xdpi) { InputRouterState(xdpi = xdpi) }
+    val settleScope = rememberCoroutineScope()
+    var settleJob by remember { mutableStateOf<Job?>(null) }
 
     // Stable remembered callbacks for long-lived pointerInput
     val latestIsInking by rememberUpdatedState(isStylusInkingTool)
@@ -513,12 +520,16 @@ fun DrawingSurface(
                             latestOnLassoMove(cameraState.screenToWorld(pos.x, pos.y))
                         },
                         onLassoUp = { latestOnLassoUp() },
-                        onPanZoomStart = { cameraState.beginGesture() },
-                        onPanZoom = { centroid, panDelta, zoomFactor ->
+                        onPanZoomStart = {
+                            settleJob?.cancel()
+                            settleJob = null
+                            cameraState.beginGesture()
+                        },
+                        onPanZoom = { prevCentroid, newCentroid, zoomFactor ->
                             val vp = latestViewportSize
-                            cameraState.applyPanZoom(
-                                centroid = centroid,
-                                panDelta = panDelta,
+                            cameraState.applyFocalPanZoom(
+                                prevCentroid = prevCentroid,
+                                newCentroid = newCentroid,
                                 zoomFactor = zoomFactor,
                                 viewportWidth = vp.width.toFloat(),
                                 viewportHeight = vp.height.toFloat(),
@@ -526,7 +537,30 @@ fun DrawingSurface(
                                 pageHeightUnits = latestPageH,
                             )
                         },
-                        onPanZoomEnd = { cameraState.endGesture() },
+                        onPanZoomEnd = {
+                            cameraState.endGesture()
+                            val vp = latestViewportSize
+                            val target = cameraState.computeSettleTarget(
+                                viewportWidth = vp.width.toFloat(),
+                                viewportHeight = vp.height.toFloat(),
+                                pageWidthUnits = latestPageW,
+                                pageHeightUnits = latestPageH,
+                            )
+                            if (target != null) {
+                                settleJob?.cancel()
+                                val start = Offset(cameraState.panX, cameraState.panY)
+                                settleJob = settleScope.launch {
+                                    val anim = Animatable(start, Offset.VectorConverter)
+                                    anim.animateTo(
+                                        targetValue = target,
+                                        animationSpec = com.archnote.core.designsystem.ArchNoteMotion.zoomSettle(),
+                                    ) {
+                                        cameraState.setPanForAnimation(value.x, value.y)
+                                    }
+                                    cameraState.markSettled()
+                                }
+                            }
+                        },
                         onSingleFingerTap = { latestOnSingleTap() },
                         onDoubleFingerTap = {
                             val vp = latestViewportSize

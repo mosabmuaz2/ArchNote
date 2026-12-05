@@ -6,28 +6,40 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,13 +52,20 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowWidthSizeClass
+import com.archnote.core.designsystem.ArchNoteGlassSurface
+import com.archnote.core.designsystem.ArchNoteIcons
 import com.archnote.core.designsystem.ArchNoteMotion
+import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.ArchNoteSpacing
+import com.archnote.core.designsystem.ArchNoteTypography
+import com.archnote.core.designsystem.LocalArchNoteColors
 import com.archnote.core.ink.CameraState
 import com.archnote.core.ink.DrawingSurface
 import com.archnote.core.ink.LocalTextureStore
 import com.archnote.core.model.ActiveTool
 import com.archnote.core.model.DockAnchor
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 /**
  * ArchNote Editor Screen implementing strict Wet/Dry isolation (Law P-1),
@@ -86,6 +105,83 @@ fun EditorScreen(
                 onNavigateBack = onNavigateBack,
                 onOpenSettings = onOpenSettings,
             )
+
+            // Sibling 3: Transient Zoom Percentage Pill (isolated via derivedStateOf, auto-fades after 1.5s)
+            ZoomIndicatorPill(
+                cameraState = cameraState,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = ArchNoteSpacing.topBarHeight + ArchNoteSpacing.space3),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZoomIndicatorPill(
+    cameraState: CameraState,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    val zoomPercent by remember(cameraState) {
+        derivedStateOf { (cameraState.zoom * 100f).roundToInt() }
+    }
+    var visible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(cameraState.zoomIndicatorTrigger, cameraState.isGesturing) {
+        if (cameraState.zoomIndicatorTrigger > 0L) {
+            visible = true
+            if (!cameraState.isGesturing) {
+                delay(1500L)
+                visible = false
+            }
+        }
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(ArchNoteMotion.popoverEnter()) + scaleIn(
+            initialScale = 0.92f,
+            animationSpec = ArchNoteMotion.popoverEnter(),
+        ),
+        exit = fadeOut(ArchNoteMotion.popoverExitNormal()),
+        modifier = modifier,
+    ) {
+        ArchNoteGlassSurface(
+            modifier = Modifier.height(36.dp),
+            shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+            surfaceColor = colors.surfacePopover,
+            elevation = 8.dp,
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 12.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "$zoomPercent%",
+                    style = ArchNoteTypography.labelMedium,
+                    color = colors.onSurface,
+                )
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { cameraState.toggleZoomLock() },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (cameraState.isZoomLocked) ArchNoteIcons.Lock else ArchNoteIcons.LockOpen,
+                        contentDescription = if (cameraState.isZoomLocked) "Unlock zoom" else "Lock zoom",
+                        tint = if (cameraState.isZoomLocked) colors.primary else colors.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -162,7 +258,6 @@ private fun EditorChromeOverlay(
     val isCompact = windowSizeClass.windowWidthSizeClass == WindowWidthSizeClass.COMPACT
     // Always honor user's chosen dockAnchor reactively across portrait and landscape tablet widths
     val effectiveAnchor = state.settings.dockAnchor
-    val isVerticalDock = effectiveAnchor == DockAnchor.LEFT || effectiveAnchor == DockAnchor.RIGHT
     val isRetreated = chromeHolder.dockVisibility == DockVisibility.RETREATED
     val isPinned = chromeHolder.isPinned(state.workspaceMode)
 
@@ -233,7 +328,7 @@ private fun EditorChromeOverlay(
         // Single Transient Surface Host (Zero-Overlap Law Z-1 & Stylus Instant Dismiss Law Z-2)
         // Strictly constrained inside window safe bounds AND offset away from the Top Bar & active Dock edge.
         val surface = chromeHolder.activeSurface
-        val dockClearance = ArchNoteSpacing.dockThickness + ArchNoteSpacing.space4 + ArchNoteSpacing.popoverGap
+        val dockClearance = ArchNoteSpacing.dockThickness + ArchNoteSpacing.space6 + ArchNoteSpacing.popoverGap
         val topBarClearance = ArchNoteSpacing.topBarHeight + ArchNoteSpacing.space2 + ArchNoteSpacing.popoverGap
         val edgeMargin = ArchNoteSpacing.space4
 
@@ -309,6 +404,7 @@ private fun EditorChromeOverlay(
                                 brushRegistry = viewModel.brushRegistry,
                                 displayInkMapper = viewModel.displayInkMapper,
                                 textureStore = viewModel.textureStore,
+                                pressureSensitivity = state.settings.pressureSensitivity,
                                 onUpdate = { kind, color, size, style, hardness ->
                                     chromeHolder.onChromeInteraction()
                                     viewModel.updatePenSlot(
@@ -404,7 +500,8 @@ private fun EditorChromeOverlay(
         FloatingPenDock(
             state = state,
             isPinned = isPinned,
-            isVertical = isVerticalDock,
+            anchor = effectiveAnchor,
+            isCompact = isCompact,
             displayInkMapper = viewModel.displayInkMapper,
             onToggleMode = {
                 chromeHolder.onChromeInteraction()
@@ -412,11 +509,7 @@ private fun EditorChromeOverlay(
                 viewModel.toggleWorkspaceMode()
             },
             onPenSlotClick = { idx ->
-                val targetTool = when (idx) {
-                    0 -> ActiveTool.PEN_SLOT_0
-                    1 -> ActiveTool.PEN_SLOT_1
-                    else -> ActiveTool.PEN_SLOT_2
-                }
+                val targetTool = PenSlotStateReducer.activeToolForSlot(idx)
                 if (state.activeTool == targetTool) {
                     chromeHolder.toggleSurface(TransientSurface.PenConfig(idx))
                 } else {
@@ -450,6 +543,10 @@ private fun EditorChromeOverlay(
             },
             onLineStyleClick = {
                 chromeHolder.toggleSurface(TransientSurface.LineStylePicker)
+            },
+            onQuickColorClick = { argb ->
+                chromeHolder.onChromeInteraction()
+                viewModel.selectQuickColor(argb)
             },
             onTogglePin = {
                 chromeHolder.togglePin(state.workspaceMode)

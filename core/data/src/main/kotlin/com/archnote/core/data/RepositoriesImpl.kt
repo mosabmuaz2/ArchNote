@@ -43,6 +43,7 @@ import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PenSlot
+import com.archnote.core.model.PressureSensitivity
 import com.archnote.core.model.SeedIds
 import com.archnote.core.model.Subject
 import com.archnote.core.model.TemplateType
@@ -377,6 +378,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val PAPER_FOLLOWS_NIGHT = booleanPreferencesKey("paper_follows_system_night")
         val HIDE_SYSTEM_BARS = booleanPreferencesKey("hide_system_bars_while_writing")
         val ERASER_SIZE = stringPreferencesKey("eraser_size")
+        val PRESSURE_SENSITIVITY = stringPreferencesKey("pressure_sensitivity")
     }
 
     override val settings: Flow<AppSettings> = context.archNoteDataStore.data.map { prefs ->
@@ -386,6 +388,7 @@ class SettingsRepositoryImpl @Inject constructor(
             paperFollowsSystemNight = prefs[Keys.PAPER_FOLLOWS_NIGHT] ?: true,
             hideSystemBarsWhileWriting = prefs[Keys.HIDE_SYSTEM_BARS] ?: false,
             eraserSize = enumOrDefault(prefs[Keys.ERASER_SIZE], EraserSize.STANDARD),
+            pressureSensitivity = enumOrDefault(prefs[Keys.PRESSURE_SENSITIVITY], PressureSensitivity.NATURAL),
         )
     }
 
@@ -407,6 +410,10 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setEraserSize(size: EraserSize) {
         context.archNoteDataStore.edit { it[Keys.ERASER_SIZE] = size.name }
+    }
+
+    override suspend fun setPressureSensitivity(sensitivity: PressureSensitivity) {
+        context.archNoteDataStore.edit { it[Keys.PRESSURE_SENSITIVITY] = sensitivity.name }
     }
 }
 

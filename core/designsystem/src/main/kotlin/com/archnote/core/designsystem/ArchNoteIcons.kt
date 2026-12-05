@@ -402,4 +402,37 @@ object ArchNoteIcons {
             }
         }
     }
+
+    val Lock: ImageVector by lazy {
+        icon("Lock") {
+            strokePath {
+                moveTo(6f, 11f)
+                horizontalLineTo(18f)
+                verticalLineTo(20f)
+                horizontalLineTo(6f)
+                close()
+                moveTo(8.5f, 11f)
+                verticalLineTo(8f)
+                curveTo(8.5f, 5.8f, 10f, 4.5f, 12f, 4.5f)
+                curveTo(14f, 4.5f, 15.5f, 5.8f, 15.5f, 8f)
+                verticalLineTo(11f)
+            }
+        }
+    }
+
+    val LockOpen: ImageVector by lazy {
+        icon("LockOpen") {
+            strokePath {
+                moveTo(6f, 11f)
+                horizontalLineTo(18f)
+                verticalLineTo(20f)
+                horizontalLineTo(6f)
+                close()
+                moveTo(8.5f, 11f)
+                verticalLineTo(8f)
+                curveTo(8.5f, 5.8f, 10f, 4.5f, 12f, 4.5f)
+                curveTo(13.8f, 4.5f, 15f, 5.5f, 15.4f, 7f)
+            }
+        }
+    }
 }

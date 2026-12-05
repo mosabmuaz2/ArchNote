@@ -8,6 +8,7 @@ import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PenSlot
+import com.archnote.core.model.PressureSensitivity
 import com.archnote.core.model.Subject
 import com.archnote.core.model.TemplateType
 import com.archnote.core.model.WorkspaceMode
@@ -60,4 +61,5 @@ interface SettingsRepository {
     suspend fun setPaperFollowsSystemNight(enabled: Boolean)
     suspend fun setHideSystemBarsWhileWriting(enabled: Boolean)
     suspend fun setEraserSize(size: EraserSize)
+    suspend fun setPressureSensitivity(sensitivity: PressureSensitivity)
 }

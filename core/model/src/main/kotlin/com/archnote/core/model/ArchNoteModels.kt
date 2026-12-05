@@ -99,6 +99,13 @@ enum class Handedness {
 }
 
 @Serializable
+enum class PressureSensitivity(val label: String) {
+    LOW("Low"),
+    NATURAL("Natural"),
+    HIGH("High"),
+}
+
+@Serializable
 enum class ActiveTool {
     PEN_SLOT_0,
     PEN_SLOT_1,
@@ -172,6 +179,7 @@ data class AppSettings(
     val paperFollowsSystemNight: Boolean = true,
     val hideSystemBarsWhileWriting: Boolean = false,
     val eraserSize: EraserSize = EraserSize.STANDARD,
+    val pressureSensitivity: PressureSensitivity = PressureSensitivity.NATURAL,
 )
 
 object SeedIds {
