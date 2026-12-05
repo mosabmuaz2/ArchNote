@@ -939,7 +939,10 @@ Each phase lists **Scope**, **Technical Design** (only decisions not already fix
 | TM | Technische Mechanik (engineering mechanics) |
 | DIN line widths | ISO 128 / DIN 15 series 0.13, 0.18, 0.25, 0.35, 0.5, 0.7 mm |
 
-## 10. Decisions Requiring Owner Confirmation at Phase 1 Kickoff
-1. **Reference device** model (fixes the denominators of §6.2 budgets) — recorded in the Phase 1 report.
-2. **ADR-01 fallback acceptance**: if any `.brush` asset cannot be decoded by Ink 1.0.0, accept the documented fallback (Graphite → textured-less marker, Dotted/Dash-Dot → dashed) **or** authorize moving the whole app to the next stable Ink release.
-3. **ADR-06 fallback acceptance**: if Spike S-1 fails, accept the `InProgressStrokesView` adapter (F-1).
+## 10. Decisions Confirmed at Phase 1 Kickoff
+1. **Reference / target device**: **HONOR MagicPad 4** — APPROVED. Tablet layout, high-refresh-rate stylus latency, and §6.2 memory/frame budgets are optimized for this device.
+2. **ADR-01 custom brushes & fallback**: **APPROVED**. Proceed with the build-only `:tools:brushgen` generator + verification test confirming `androidx.ink 1.0.0` loads `.brush` assets cleanly, with safe stock fallback (Graphite → textureless marker, Dotted/Dash-Dot → dashed) if needed.
+3. **ADR-06 palm rejection spike (S-1) & fallback (F-1)**: **APPROVED**. Run the stylus-only event filtering check first. True hardware palm rejection (stylus draws ONLY, fingers exclusively pan/zoom) is non-negotiable; if the Compose `InProgressStrokes` surface leaks finger touches into ink, immediately use the `InProgressStrokesView` fallback (F-1) and record it as a documented exception here.
+4. **ADR-08 `PdfBox-Android`**: **APPROVED**.
+5. **ADR-10 one-time Wi-Fi download for ML Kit offline models**: **APPROVED**.
+6. **Smaller architectural defaults (`minSdk` 29, 0.1 mm physical world units, whole-stroke eraser in v1, `mXparser 6.1.0` for personal university use)**: **ALL APPROVED**.
