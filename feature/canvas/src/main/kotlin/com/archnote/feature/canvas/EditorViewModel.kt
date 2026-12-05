@@ -31,7 +31,10 @@ import com.archnote.core.ink.BrushRegistry
 import com.archnote.core.ink.CameraState
 import com.archnote.core.ink.DisplayInkMapper
 import com.archnote.core.ink.GeometryStrokeFactory
+import com.archnote.core.ink.HandleVisualKind
 import com.archnote.core.ink.ProjectedStrokeSample
+import com.archnote.core.ink.RenderHandleItem
+import com.archnote.core.ink.RenderStampLabel
 import com.archnote.core.ink.RenderStrokeItem
 import com.archnote.core.ink.SpatialIndex
 import com.archnote.core.ink.StrokeEraserEngine
@@ -62,7 +65,9 @@ import com.archnote.core.sketch.ShapeEditor
 import com.archnote.core.sketch.ShapeGeometry
 import com.archnote.core.sketch.ShapeState
 import com.archnote.core.sketch.SketchGeometry
+import com.archnote.core.sketch.StampHandleKind
 import com.archnote.core.sketch.StampLibrary
+import com.archnote.core.sketch.StampTransformState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -84,6 +89,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
+@Immutable
+data class SelectedStampUiInfo(
+    val stampId: String,
+    val kind: StampKind,
+    val clockwise: Boolean,
+    val showTicks: Boolean,
+    val labelText: String,
+)
+
 /**
  * Partitioned high-frequency canvas render state (PROJECT_SPEC §3.3, Law P-1).
  * Changing tools, popovers, or undo/redo flags NEVER emits to this flow.
@@ -93,6 +107,7 @@ data class PageRenderState(
     val pageId: String = "",
     val strokesRevision: Long = 0L,
     val strokes: ImmutableList<RenderStrokeItem> = persistentListOf(),
+    val stampLabels: ImmutableList<RenderStampLabel> = persistentListOf(),
     val effectivePaper: PaperType = PaperType.WARM_IVORY,
     val template: TemplateType = TemplateType.GRID_5MM,
     val pageWidthUnits: Float = WorldUnits.A4_WIDTH_UNITS,
@@ -102,6 +117,8 @@ data class PageRenderState(
     val lassoDragOffsetWorld: Point2D = Point2D(0f, 0f),
     val activeLassoPolygonWorld: ImmutableList<Point2D> = persistentListOf(),
     val shapeHandlesWorld: ImmutableList<Point2D> = persistentListOf(),
+    val handleItemsWorld: ImmutableList<RenderHandleItem> = persistentListOf(),
+    val isSingleStampSelected: Boolean = false,
     val rotationHandleWorld: Point2D? = null,
     val transformBadgeText: String? = null,
 )
@@ -128,6 +145,8 @@ data class EditorChromeUiState(
     val recentColors: ImmutableList<Int> = persistentListOf(),
     val settings: AppSettings = AppSettings(),
     val hasSelection: Boolean = false,
+    val selectedStampInfo: SelectedStampUiInfo? = null,
+    val isEditingDimensionLabel: Boolean = false,
     val isRulerVisible: Boolean = false,
 ) {
     val activePenSlot: PenSlot?
@@ -356,7 +375,7 @@ class EditorViewModel @Inject constructor(
         resetLassoDragOffset: Boolean = false,
     ) {
         val page = activePage
-        val items = withContext(defaultDispatcher) {
+        val (items, labels) = withContext(defaultDispatcher) {
             val boxes = ArrayList<Pair<String, ImmutableBox>>(content.strokes.size)
             val renderItems = content.strokes.map { item ->
                 boxes.add(item.id to item.bounds)
@@ -367,6 +386,13 @@ class EditorViewModel @Inject constructor(
                     paper = paper,
                     layer = item.layer,
                 )
+                val needsDash = (item.layer == InkLayer.INK) &&
+                    (item.lineStyle == LineStyle.DASHED || item.lineStyle == LineStyle.DASH_DOT)
+                val dashPts = if (needsDash) {
+                    GeometryStrokeFactory.strokeInputPoints(displayStroke).toImmutableList()
+                } else {
+                    null
+                }
                 RenderStrokeItem(
                     id = item.id,
                     displayStroke = displayStroke,
@@ -375,24 +401,39 @@ class EditorViewModel @Inject constructor(
                     minY = item.bounds.yMin,
                     maxX = item.bounds.xMax,
                     maxY = item.bounds.yMax,
+                    lineStyle = if (needsDash) item.lineStyle else LineStyle.SOLID,
+                    displayColorArgb = if (needsDash) displayStroke.brush.colorIntArgb else 0,
+                    strokeWidthUnits = if (needsDash) item.sizeUnits else 0f,
+                    dashPolyline = dashPts,
                 )
             }
             val shapeItems = content.shapes.map { shape ->
                 boxes.add(shape.id to shape.bounds)
+                val displayStroke = displayInkMapper.mapStroke(
+                    strokeId = shape.id,
+                    stroke = shape.render,
+                    trueColorArgb = shape.trueColorArgb,
+                    paper = paper,
+                    layer = InkLayer.INK,
+                )
+                val needsDash = (shape.lineStyle == LineStyle.DASHED || shape.lineStyle == LineStyle.DASH_DOT)
+                val dashPts = if (needsDash) {
+                    ShapeGeometry.polyline(shape.kind, shape.controlPoints, shape.arrowHeadUnits).toImmutableList()
+                } else {
+                    null
+                }
                 RenderStrokeItem(
                     id = shape.id,
-                    displayStroke = displayInkMapper.mapStroke(
-                        strokeId = shape.id,
-                        stroke = shape.render,
-                        trueColorArgb = shape.trueColorArgb,
-                        paper = paper,
-                        layer = InkLayer.INK,
-                    ),
+                    displayStroke = displayStroke,
                     layer = InkLayer.INK,
                     minX = shape.bounds.xMin,
                     minY = shape.bounds.yMin,
                     maxX = shape.bounds.xMax,
                     maxY = shape.bounds.yMax,
+                    lineStyle = if (needsDash) shape.lineStyle else LineStyle.SOLID,
+                    displayColorArgb = if (needsDash) displayStroke.brush.colorIntArgb else 0,
+                    strokeWidthUnits = if (needsDash) shape.sizeUnits else 0f,
+                    dashPolyline = dashPts,
                 )
             }
             val stampItems = content.stamps.flatMap { stamp ->
@@ -415,8 +456,31 @@ class EditorViewModel @Inject constructor(
                     )
                 }
             }
+            val stampLabelsList = content.stamps.flatMap { stamp ->
+                val displayColorArgb = displayInkMapper.mapColor(stamp.trueColorArgb, paper, InkLayer.INK)
+                StampLibrary.worldLabels(
+                    kind = stamp.kind,
+                    anchor = stamp.anchor,
+                    rotationDeg = stamp.rotationDeg,
+                    scale = stamp.scale,
+                    mirrored = stamp.mirrored,
+                    params = stamp.params,
+                ).map { lbl ->
+                    RenderStampLabel(
+                        stampId = stamp.id,
+                        text = lbl.text,
+                        worldX = lbl.position.x,
+                        worldY = lbl.position.y,
+                        rotationDeg = lbl.rotationDeg,
+                        fontSizeUnits = lbl.fontSizeUnits,
+                        colorArgb = displayColorArgb,
+                        isInteractiveLabel = lbl.isInteractiveLabel,
+                    )
+                }
+            }.toImmutableList()
+
             spatialIndex.rebuild(boxes)
-            if (shapeItems.isEmpty() && stampItems.isEmpty()) {
+            val ordered = if (shapeItems.isEmpty() && stampItems.isEmpty()) {
                 renderItems.toImmutableList()
             } else {
                 val zById = HashMap<String, Long>()
@@ -425,14 +489,20 @@ class EditorViewModel @Inject constructor(
                 content.stamps.forEach { zById[it.id] = it.zIndex }
                 (renderItems + shapeItems + stampItems).sortedBy { zById[it.id] ?: 0L }.toImmutableList()
             }
+            ordered to stampLabelsList
         }
 
+        val currentSel = _pageRenderState.value.selectedStrokeIds
+        val selStampInfo = selectedStampInfoFor(content, currentSel)
         _pageRenderState.update { current ->
             current.copy(
                 pageId = page?.id.orEmpty(),
                 strokesRevision = current.strokesRevision + 1L,
                 strokes = items,
+                stampLabels = labels,
                 shapeHandlesWorld = handlesFor(content, current.selectedStrokeIds),
+                handleItemsWorld = handleItemsFor(content, current.selectedStrokeIds),
+                isSingleStampSelected = selStampInfo != null,
                 rotationHandleWorld = rotationHandleFor(content, current.selectedStrokeIds),
                 effectivePaper = paper,
                 template = page?.template ?: current.template,
@@ -442,6 +512,7 @@ class EditorViewModel @Inject constructor(
                 lassoDragOffsetWorld = if (resetLassoDragOffset) Point2D(0f, 0f) else current.lassoDragOffsetWorld,
             )
         }
+        _chromeState.update { it.copy(selectedStampInfo = selStampInfo) }
     }
 
     private fun rebuildWetBrush() {
@@ -663,6 +734,7 @@ class EditorViewModel @Inject constructor(
                 pageId = newPage.id,
                 strokesRevision = current.strokesRevision + 1L,
                 strokes = persistentListOf(),
+                stampLabels = persistentListOf(),
                 effectivePaper = effectivePaper,
                 template = newPage.template,
                 pageWidthUnits = newPage.widthUnits,
@@ -672,6 +744,8 @@ class EditorViewModel @Inject constructor(
                 lassoDragOffsetWorld = Point2D(0f, 0f),
                 activeLassoPolygonWorld = persistentListOf(),
                 shapeHandlesWorld = persistentListOf(),
+                handleItemsWorld = persistentListOf(),
+                isSingleStampSelected = false,
                 rotationHandleWorld = null,
                 transformBadgeText = null,
             )
@@ -685,6 +759,8 @@ class EditorViewModel @Inject constructor(
                 canUndo = false,
                 canRedo = false,
                 hasSelection = false,
+                selectedStampInfo = null,
+                isEditingDimensionLabel = false,
                 isRulerVisible = false,
             )
         }
@@ -922,11 +998,10 @@ class EditorViewModel @Inject constructor(
         val brushKind = slot?.brushKind ?: BrushKind.FINELINER
         val colorArgb = slot?.colorArgb ?: ArchNoteInkPalette.INK_BLACK
         val sizeUnits = slot?.sizeUnits ?: DinFinelinerWidths.DEFAULT_UNITS
-        val lineStyle = slot?.effectiveLineStyle() ?: LineStyle.SOLID
-        val params = StampParams(
+        val params = StampLibrary.defaultParamsFor(
+            kind = kind,
             brushKind = brushKind,
             sizeUnits = sizeUnits,
-            lineStyle = lineStyle,
         )
 
         val pageW = page.widthUnits
@@ -943,6 +1018,7 @@ class EditorViewModel @Inject constructor(
             rotationDeg = 0f,
             scale = 1f,
             mirrored = false,
+            params = params,
         )
         val strokes = GeometryStrokeFactory.createStampStrokes(
             polylines = polylines,
@@ -975,11 +1051,14 @@ class EditorViewModel @Inject constructor(
         // Select the newly placed stamp immediately and switch to Lasso so user can position/scale/rotate it.
         val ids = persistentSetOf(stamp.id)
         lastToolByMode[state.workspaceMode] = ActiveTool.LASSO
+        val selInfo = stampUiInfo(stamp)
         _pageRenderState.update {
             it.copy(
                 selectedStrokeIds = ids,
                 selectionBoundsWorld = Rect2D(stamp.bounds.xMin, stamp.bounds.yMin, stamp.bounds.xMax, stamp.bounds.yMax),
                 shapeHandlesWorld = stampScaleHandles(stamp),
+                handleItemsWorld = stampHandleItems(stamp),
+                isSingleStampSelected = true,
                 rotationHandleWorld = stampRotationHandle(stamp),
                 lassoDragOffsetWorld = Point2D(0f, 0f),
                 transformBadgeText = null,
@@ -989,6 +1068,8 @@ class EditorViewModel @Inject constructor(
             it.copy(
                 activeTool = ActiveTool.LASSO,
                 hasSelection = true,
+                selectedStampInfo = selInfo,
+                isEditingDimensionLabel = false,
             )
         }
         commitMutation(page.id, previous, after)
@@ -1111,12 +1192,14 @@ class EditorViewModel @Inject constructor(
         NONE,
         SCALE,
         ROTATE,
+        PARAMETRIC_HANDLE,
     }
 
     private var activeHandleIndex = -1
     private var handleDragBase: VectorShape? = null
     private var liveShape: VectorShape? = null
     private var stampTransformMode = StampTransformMode.NONE
+    private var stampParamHandleIndex = -1
     private var stampDragBase: EngineeringStamp? = null
     private var liveStamp: EngineeringStamp? = null
     private var stampScaleBaseDist = 1f
@@ -1137,19 +1220,76 @@ class EditorViewModel @Inject constructor(
         return history.current.stamps.firstOrNull { it.id == id }
     }
 
-    private fun stampScaleHandles(stamp: EngineeringStamp): ImmutableList<Point2D> {
-        val b = stamp.bounds
-        return persistentListOf(
-            Point2D(b.xMin, b.yMin),
-            Point2D(b.xMax, b.yMin),
-            Point2D(b.xMax, b.yMax),
-            Point2D(b.xMin, b.yMax),
-        )
+    private fun stampUiInfo(stamp: EngineeringStamp): SelectedStampUiInfo = SelectedStampUiInfo(
+        stampId = stamp.id,
+        kind = stamp.kind,
+        clockwise = stamp.params.clockwise xor stamp.mirrored,
+        showTicks = stamp.params.showTicks,
+        labelText = stamp.params.label ?: "",
+    )
+
+    private fun selectedStampInfoFor(content: PageContent, ids: Set<String>): SelectedStampUiInfo? {
+        if (ids.size != 1) return null
+        val id = ids.first()
+        val stamp = content.stamps.firstOrNull { it.id == id } ?: return null
+        return stampUiInfo(stamp)
     }
+
+    private fun StampTransformState.toDomainStamp(
+        base: EngineeringStamp,
+        now: Long,
+    ): EngineeringStamp = rebuildStamp(
+        stamp = base,
+        anchor = anchor,
+        rotationDeg = rotationDeg,
+        scale = scale,
+        mirrored = mirrored,
+        params = params,
+        now = now,
+    )
+
+    private fun EngineeringStamp.toTransformState(): StampTransformState = StampTransformState(
+        kind = kind,
+        anchor = anchor,
+        rotationDeg = rotationDeg,
+        scale = scale,
+        mirrored = mirrored,
+        params = params,
+    )
+
+    private fun stampHandleItems(stamp: EngineeringStamp): ImmutableList<RenderHandleItem> =
+        StampLibrary.handles(stamp.toTransformState()).map { h ->
+            val kind = when (h.kind) {
+                StampHandleKind.ENDPOINT_START, StampHandleKind.ENDPOINT_END, StampHandleKind.AXIS_X, StampHandleKind.AXIS_Y ->
+                    HandleVisualKind.ENDPOINT
+                StampHandleKind.HEIGHT, StampHandleKind.ORIGIN, StampHandleKind.RADIUS ->
+                    HandleVisualKind.PARAMETRIC
+                StampHandleKind.SCALE_CORNER ->
+                    HandleVisualKind.CORNER
+            }
+            RenderHandleItem(h.position, kind)
+        }.toImmutableList()
+
+    private fun stampScaleHandles(stamp: EngineeringStamp): ImmutableList<Point2D> =
+        StampLibrary.handles(stamp.toTransformState()).map { it.position }.toImmutableList()
 
     private fun stampRotationHandle(stamp: EngineeringStamp): Point2D {
         val b = stamp.bounds
         return Point2D((b.xMin + b.xMax) * 0.5f, b.yMin - 80f)
+    }
+
+    private fun handleItemsFor(content: PageContent, ids: Set<String>): ImmutableList<RenderHandleItem> {
+        if (ids.size != 1) return persistentListOf()
+        val id = ids.first()
+        content.shapes.firstOrNull { it.id == id }?.let { shape ->
+            return ShapeEditor.handles(ShapeState(shape.kind, shape.controlPoints))
+                .map { RenderHandleItem(it, HandleVisualKind.ENDPOINT) }
+                .toImmutableList()
+        }
+        content.stamps.firstOrNull { it.id == id }?.let { stamp ->
+            return stampHandleItems(stamp)
+        }
+        return persistentListOf()
     }
 
     private fun handlesFor(content: PageContent, ids: Set<String>): ImmutableList<Point2D> {
@@ -1171,45 +1311,88 @@ class EditorViewModel @Inject constructor(
         return stampRotationHandle(stamp)
     }
 
-    fun onLassoDown(worldPoint: Point2D, hitRadiusWorld: Float) {
+    // --- External Selection Handles (Side Move Grip, Rotation Handle, Parametric Handles, accessible regardless of tool) ---
+
+    fun onExternalMoveHandleDown(worldPoint: Point2D) {
+        if (_pageRenderState.value.selectedStrokeIds.isEmpty()) return
+        isDraggingSelection = true
+        lassoDragStartWorld = worldPoint
+        _pageRenderState.update { it.copy(lassoDragOffsetWorld = Point2D(0f, 0f)) }
+    }
+
+    fun onExternalMoveHandleMove(worldPoint: Point2D) {
+        if (!isDraggingSelection) return
+        val start = lassoDragStartWorld ?: return
+        _pageRenderState.update {
+            it.copy(lassoDragOffsetWorld = Point2D(worldPoint.x - start.x, worldPoint.y - start.y))
+        }
+    }
+
+    fun onExternalMoveHandleUp() {
+        if (isDraggingSelection) {
+            onLassoUp()
+        }
+    }
+
+    fun onExternalRotateHandleDown(worldPoint: Point2D) {
+        val selectedStamp = singleSelectedStamp() ?: return
+        stampTransformMode = StampTransformMode.ROTATE
+        stampDragBase = selectedStamp
+        liveStamp = selectedStamp
+        stampRotateStartAngleDeg = Math.toDegrees(
+            kotlin.math.atan2(
+                (worldPoint.y - selectedStamp.anchor.y).toDouble(),
+                (worldPoint.x - selectedStamp.anchor.x).toDouble(),
+            ),
+        ).toFloat()
+        isDraggingSelection = false
+    }
+
+    fun onExternalRotateHandleMove(worldPoint: Point2D) {
+        onLassoMove(worldPoint)
+    }
+
+    fun onExternalRotateHandleUp() {
+        onLassoUp()
+    }
+
+    fun onParametricHandleDown(worldPoint: Point2D, hitRadiusWorld: Float): Boolean {
         lassoHitRadiusWorld = hitRadiusWorld
         val selectedStamp = singleSelectedStamp()
         if (selectedStamp != null) {
-            val rotHandle = stampRotationHandle(selectedStamp)
-            val rotDist = kotlin.math.hypot((rotHandle.x - worldPoint.x).toDouble(), (rotHandle.y - worldPoint.y).toDouble()).toFloat()
-            if (rotDist <= hitRadiusWorld) {
-                stampTransformMode = StampTransformMode.ROTATE
-                stampDragBase = selectedStamp
-                liveStamp = selectedStamp
-                stampRotateStartAngleDeg = Math.toDegrees(
-                    kotlin.math.atan2(
-                        (worldPoint.y - selectedStamp.anchor.y).toDouble(),
+            val handles = StampLibrary.handles(selectedStamp.toTransformState())
+            var bestIdx = -1
+            var bestDist = hitRadiusWorld
+            handles.forEachIndexed { idx, h ->
+                val d = kotlin.math.hypot((h.position.x - worldPoint.x).toDouble(), (h.position.y - worldPoint.y).toDouble()).toFloat()
+                if (d <= bestDist) {
+                    bestDist = d
+                    bestIdx = idx
+                }
+            }
+            if (bestIdx >= 0) {
+                val handle = handles[bestIdx]
+                if (handle.kind == StampHandleKind.SCALE_CORNER) {
+                    stampTransformMode = StampTransformMode.SCALE
+                    stampParamHandleIndex = -1
+                    stampDragBase = selectedStamp
+                    liveStamp = selectedStamp
+                    stampScaleBaseDist = kotlin.math.hypot(
                         (worldPoint.x - selectedStamp.anchor.x).toDouble(),
-                    ),
-                ).toFloat()
+                        (worldPoint.y - selectedStamp.anchor.y).toDouble(),
+                    ).toFloat().coerceAtLeast(20f)
+                } else {
+                    stampTransformMode = StampTransformMode.PARAMETRIC_HANDLE
+                    stampParamHandleIndex = bestIdx
+                    stampDragBase = selectedStamp
+                    liveStamp = selectedStamp
+                }
                 isDraggingSelection = false
-                return
-            }
-            val scaleHandles = stampScaleHandles(selectedStamp)
-            val hitCorner = scaleHandles.any { h ->
-                kotlin.math.hypot((h.x - worldPoint.x).toDouble(), (h.y - worldPoint.y).toDouble()).toFloat() <= hitRadiusWorld
-            }
-            if (hitCorner) {
-                stampTransformMode = StampTransformMode.SCALE
-                stampDragBase = selectedStamp
-                liveStamp = selectedStamp
-                stampScaleBaseDist = kotlin.math.hypot(
-                    (worldPoint.x - selectedStamp.anchor.x).toDouble(),
-                    (worldPoint.y - selectedStamp.anchor.y).toDouble(),
-                ).toFloat().coerceAtLeast(20f)
-                isDraggingSelection = false
-                return
+                return true
             }
         }
-
         val shape = singleSelectedShape()
         if (shape != null) {
-            // Shape control handle hit (min 48 dp target -> 24 dp radius supplied by the surface)
             val handles = ShapeEditor.handles(ShapeState(shape.kind, shape.controlPoints))
             var idx = -1
             var best = hitRadiusWorld
@@ -1225,8 +1408,176 @@ class EditorViewModel @Inject constructor(
                 handleDragBase = shape
                 liveShape = shape
                 isDraggingSelection = false
+                return true
+            }
+        }
+        return false
+    }
+
+    fun onParametricHandleMove(worldPoint: Point2D) {
+        onLassoMove(worldPoint)
+    }
+
+    fun onParametricHandleUp() {
+        onLassoUp()
+    }
+
+    fun openDimensionLabelEditor(stampId: String? = null) {
+        val target = if (stampId != null) {
+            history.current.stamps.firstOrNull { it.id == stampId }
+        } else {
+            singleSelectedStamp()
+        } ?: return
+        if (target.kind != StampKind.MASSLINIE) return
+        _chromeState.update {
+            it.copy(
+                selectedStampInfo = stampUiInfo(target),
+                isEditingDimensionLabel = true,
+            )
+        }
+    }
+
+    fun dismissDimensionLabelEditor() {
+        _chromeState.update { it.copy(isEditingDimensionLabel = false) }
+    }
+
+    fun setSelectedStampLabel(rawLabel: String?) {
+        val page = activePage ?: return
+        val stamp = singleSelectedStamp() ?: return
+        val cleaned = rawLabel?.trim()?.takeIf { it.isNotEmpty() }
+        val before = history.current
+        val updated = rebuildStamp(
+            stamp = stamp,
+            params = stamp.params.copy(label = cleaned),
+            now = clock.nowMillis(),
+        )
+        val after = before.copy(stamps = before.stamps.map { if (it.id == updated.id) updated else it }.toPersistentList())
+        _chromeState.update {
+            it.copy(
+                selectedStampInfo = stampUiInfo(updated),
+                isEditingDimensionLabel = false,
+            )
+        }
+        commitMutation(page.id, before, after)
+    }
+
+    fun rotateSelectedStampBy(deltaDeg: Float) {
+        val page = activePage ?: return
+        val stamp = singleSelectedStamp() ?: return
+        val before = history.current
+        val nextRot = RulerMath.normalizeAngleDeg(stamp.rotationDeg + deltaDeg)
+        val updated = rebuildStamp(stamp, rotationDeg = nextRot, now = clock.nowMillis())
+        val after = before.copy(stamps = before.stamps.map { if (it.id == updated.id) updated else it }.toPersistentList())
+        _pageRenderState.update {
+            it.copy(
+                selectionBoundsWorld = Rect2D(updated.bounds.xMin, updated.bounds.yMin, updated.bounds.xMax, updated.bounds.yMax),
+                shapeHandlesWorld = stampScaleHandles(updated),
+                handleItemsWorld = stampHandleItems(updated),
+                rotationHandleWorld = stampRotationHandle(updated),
+            )
+        }
+        commitMutation(page.id, before, after)
+    }
+
+    fun flipSelectedStamp() {
+        val page = activePage ?: return
+        val stamp = singleSelectedStamp() ?: return
+        val before = history.current
+        val flipped = StampLibrary.flip(stamp.toTransformState())
+        val updated = flipped.toDomainStamp(stamp, clock.nowMillis())
+        val after = before.copy(stamps = before.stamps.map { if (it.id == updated.id) updated else it }.toPersistentList())
+        _pageRenderState.update {
+            it.copy(
+                selectionBoundsWorld = Rect2D(updated.bounds.xMin, updated.bounds.yMin, updated.bounds.xMax, updated.bounds.yMax),
+                shapeHandlesWorld = stampScaleHandles(updated),
+                handleItemsWorld = stampHandleItems(updated),
+                rotationHandleWorld = stampRotationHandle(updated),
+            )
+        }
+        _chromeState.update { it.copy(selectedStampInfo = stampUiInfo(updated)) }
+        commitMutation(page.id, before, after)
+    }
+
+    fun toggleSelectedAxesTicks() {
+        val page = activePage ?: return
+        val stamp = singleSelectedStamp() ?: return
+        if (stamp.kind != StampKind.AXES) return
+        val before = history.current
+        val updated = rebuildStamp(
+            stamp = stamp,
+            params = stamp.params.copy(showTicks = !stamp.params.showTicks),
+            now = clock.nowMillis(),
+        )
+        val after = before.copy(stamps = before.stamps.map { if (it.id == updated.id) updated else it }.toPersistentList())
+        _pageRenderState.update {
+            it.copy(
+                selectionBoundsWorld = Rect2D(updated.bounds.xMin, updated.bounds.yMin, updated.bounds.xMax, updated.bounds.yMax),
+                shapeHandlesWorld = stampScaleHandles(updated),
+                handleItemsWorld = stampHandleItems(updated),
+                rotationHandleWorld = stampRotationHandle(updated),
+            )
+        }
+        _chromeState.update { it.copy(selectedStampInfo = stampUiInfo(updated)) }
+        commitMutation(page.id, before, after)
+    }
+
+    fun duplicateSelectedStamp() {
+        val page = activePage ?: return
+        val stamp = singleSelectedStamp() ?: return
+        val before = history.current
+        val now = clock.nowMillis()
+        val z = nextZIndex++
+        val offset = 70f
+        val newAnchor = Point2D(
+            (stamp.anchor.x + offset).coerceIn(80f, (page.widthUnits - 80f).coerceAtLeast(80f)),
+            (stamp.anchor.y + offset).coerceIn(80f, (page.heightUnits - 80f).coerceAtLeast(80f)),
+        )
+        val clone = rebuildStamp(
+            stamp = stamp.copy(id = UuidV7.next(now + z), zIndex = z),
+            anchor = newAnchor,
+            now = now,
+        )
+        val after = before.copy(stamps = before.stamps.add(clone))
+        val ids = persistentSetOf(clone.id)
+        _pageRenderState.update {
+            it.copy(
+                selectedStrokeIds = ids,
+                selectionBoundsWorld = Rect2D(clone.bounds.xMin, clone.bounds.yMin, clone.bounds.xMax, clone.bounds.yMax),
+                shapeHandlesWorld = stampScaleHandles(clone),
+                handleItemsWorld = stampHandleItems(clone),
+                isSingleStampSelected = true,
+                rotationHandleWorld = stampRotationHandle(clone),
+                lassoDragOffsetWorld = Point2D(0f, 0f),
+                transformBadgeText = null,
+            )
+        }
+        _chromeState.update {
+            it.copy(
+                hasSelection = true,
+                selectedStampInfo = stampUiInfo(clone),
+            )
+        }
+        commitMutation(page.id, before, after)
+    }
+
+    fun onLassoDown(worldPoint: Point2D, hitRadiusWorld: Float) {
+        lassoHitRadiusWorld = hitRadiusWorld
+        val selectedStamp = singleSelectedStamp()
+        if (selectedStamp != null) {
+            val rotHandle = stampRotationHandle(selectedStamp)
+            val rotDist = kotlin.math.hypot((rotHandle.x - worldPoint.x).toDouble(), (rotHandle.y - worldPoint.y).toDouble()).toFloat()
+            if (rotDist <= hitRadiusWorld) {
+                onExternalRotateHandleDown(worldPoint)
                 return
             }
+            if (onParametricHandleDown(worldPoint, hitRadiusWorld)) {
+                return
+            }
+        }
+
+        val shape = singleSelectedShape()
+        if (shape != null && onParametricHandleDown(worldPoint, hitRadiusWorld)) {
+            return
         }
 
         val bounds = _pageRenderState.value.selectionBoundsWorld
@@ -1250,13 +1601,21 @@ class EditorViewModel @Inject constructor(
                     selectedStrokeIds = persistentSetOf(),
                     selectionBoundsWorld = null,
                     shapeHandlesWorld = persistentListOf(),
+                    handleItemsWorld = persistentListOf(),
+                    isSingleStampSelected = false,
                     rotationHandleWorld = null,
                     transformBadgeText = null,
                     lassoDragOffsetWorld = Point2D(0f, 0f),
                     activeLassoPolygonWorld = persistentListOf(worldPoint),
                 )
             }
-            _chromeState.update { it.copy(hasSelection = false) }
+            _chromeState.update {
+                it.copy(
+                    hasSelection = false,
+                    selectedStampInfo = null,
+                    isEditingDimensionLabel = false,
+                )
+            }
         }
     }
 
@@ -1273,7 +1632,7 @@ class EditorViewModel @Inject constructor(
                         ),
                     ).toFloat()
                     val delta = RulerMath.normalizeDeltaDeg(curAng - stampRotateStartAngleDeg)
-                    val snap = RulerMath.snapAngle(base.rotationDeg + delta, windowDeg = 3f)
+                    val snap = RulerMath.snapAngle(base.rotationDeg + delta, windowDeg = 3.5f)
                     val rebuilt = rebuildStamp(base, rotationDeg = snap.angleDeg, now = now)
                     val displayDeg = ((-snap.angleDeg) % 360f + 360f) % 360f
                     val label = String.format(java.util.Locale.ROOT, "%.0f°", displayDeg)
@@ -1284,10 +1643,37 @@ class EditorViewModel @Inject constructor(
                         (worldPoint.x - base.anchor.x).toDouble(),
                         (worldPoint.y - base.anchor.y).toDouble(),
                     ).toFloat()
-                    val nextScale = (base.scale * (curDist / stampScaleBaseDist)).coerceIn(0.4f, 4.0f)
+                    val nextScale = (base.scale * (curDist / stampScaleBaseDist)).coerceIn(0.3f, 15.0f)
                     val rebuilt = rebuildStamp(base, scale = nextScale, now = now)
                     val label = String.format(java.util.Locale.ROOT, "%.1f×", nextScale)
                     rebuilt to label
+                }
+                StampTransformMode.PARAMETRIC_HANDLE -> {
+                    val nextState = StampLibrary.dragHandle(
+                        state = base.toTransformState(),
+                        handleIndex = stampParamHandleIndex,
+                        targetWorld = worldPoint,
+                        snapAngle = true,
+                    )
+                    val rebuilt = nextState.toDomainStamp(base, now)
+                    val badgeLabel = when (rebuilt.kind) {
+                        StampKind.MASSLINIE, StampKind.STRECKENLAST -> {
+                            val span = rebuilt.params.spanUnits ?: StampLibrary.DEFAULT_MASSLINIE_SPAN
+                            val ang = RulerMath.formatAngleLabel(rebuilt.rotationDeg)
+                            "$ang · ${RulerMath.formatLengthLabel(span)}"
+                        }
+                        StampKind.AXES -> {
+                            val xl = (rebuilt.params.xLengthUnits ?: StampLibrary.DEFAULT_AXIS_LENGTH) / 10f
+                            val yl = (rebuilt.params.yLengthUnits ?: StampLibrary.DEFAULT_AXIS_LENGTH) / 10f
+                            String.format(java.util.Locale.ROOT, "X %.0f · Y %.0f mm", xl, yl)
+                        }
+                        StampKind.MOMENT -> {
+                            val r = (rebuilt.params.radiusUnits ?: StampLibrary.DEFAULT_MOMENT_RADIUS) / 10f
+                            String.format(java.util.Locale.ROOT, "r = %.1f mm", r)
+                        }
+                        else -> null
+                    }
+                    rebuilt to badgeLabel
                 }
                 StampTransformMode.NONE -> return
             }
@@ -1329,11 +1715,12 @@ class EditorViewModel @Inject constructor(
     fun onLassoUp() {
         val page = activePage ?: return
 
-        // Stamp scale / rotate commit: ONE undo step
+        // Stamp scale / rotate / parametric handle commit: ONE undo step
         if (stampTransformMode != StampTransformMode.NONE) {
             val base = stampDragBase
             val live = liveStamp
             stampTransformMode = StampTransformMode.NONE
+            stampParamHandleIndex = -1
             stampDragBase = null
             liveStamp = null
             _pageRenderState.update { it.copy(transformBadgeText = null) }
@@ -1479,15 +1866,24 @@ class EditorViewModel @Inject constructor(
                 }
                 hits.toImmutableSet() to Rect2D.unionOf(hitRects)
             }
+            val selStampInfo = selectedStampInfoFor(content, selectedIds)
             _pageRenderState.update {
                 it.copy(
                     selectedStrokeIds = selectedIds,
                     selectionBoundsWorld = unionRect,
                     shapeHandlesWorld = handlesFor(content, selectedIds),
+                    handleItemsWorld = handleItemsFor(content, selectedIds),
+                    isSingleStampSelected = selStampInfo != null,
                     rotationHandleWorld = rotationHandleFor(content, selectedIds),
                 )
             }
-            _chromeState.update { it.copy(hasSelection = selectedIds.isNotEmpty()) }
+            _chromeState.update {
+                it.copy(
+                    hasSelection = selectedIds.isNotEmpty(),
+                    selectedStampInfo = selStampInfo,
+                    isEditingDimensionLabel = false,
+                )
+            }
         }
     }
 
@@ -1511,11 +1907,19 @@ class EditorViewModel @Inject constructor(
                 selectedStrokeIds = ids,
                 selectionBoundsWorld = Rect2D(shape.bounds.xMin, shape.bounds.yMin, shape.bounds.xMax, shape.bounds.yMax),
                 shapeHandlesWorld = handlesFor(content, ids),
+                handleItemsWorld = handleItemsFor(content, ids),
+                isSingleStampSelected = false,
                 rotationHandleWorld = null,
                 lassoDragOffsetWorld = Point2D(0f, 0f),
             )
         }
-        _chromeState.update { it.copy(hasSelection = true) }
+        _chromeState.update {
+            it.copy(
+                hasSelection = true,
+                selectedStampInfo = null,
+                isEditingDimensionLabel = false,
+            )
+        }
         return true
     }
 
@@ -1533,6 +1937,7 @@ class EditorViewModel @Inject constructor(
                 scale = stamp.scale,
                 mirrored = stamp.mirrored,
                 worldPoint = world,
+                params = stamp.params,
             )
             if (d <= bestD) {
                 bestD = d
@@ -1541,17 +1946,26 @@ class EditorViewModel @Inject constructor(
         }
         val stamp = best ?: return false
         val ids = persistentSetOf(stamp.id)
+        val selInfo = stampUiInfo(stamp)
         _pageRenderState.update {
             it.copy(
                 selectedStrokeIds = ids,
                 selectionBoundsWorld = Rect2D(stamp.bounds.xMin, stamp.bounds.yMin, stamp.bounds.xMax, stamp.bounds.yMax),
                 shapeHandlesWorld = stampScaleHandles(stamp),
+                handleItemsWorld = stampHandleItems(stamp),
+                isSingleStampSelected = true,
                 rotationHandleWorld = stampRotationHandle(stamp),
                 lassoDragOffsetWorld = Point2D(0f, 0f),
                 transformBadgeText = null,
             )
         }
-        _chromeState.update { it.copy(hasSelection = true) }
+        _chromeState.update {
+            it.copy(
+                hasSelection = true,
+                selectedStampInfo = selInfo,
+                isEditingDimensionLabel = false,
+            )
+        }
         return true
     }
 
@@ -1565,6 +1979,12 @@ class EditorViewModel @Inject constructor(
                 paper = cur.effectivePaper,
                 layer = InkLayer.INK,
             )
+            val needsDash = (updated.lineStyle == LineStyle.DASHED || updated.lineStyle == LineStyle.DASH_DOT)
+            val dashPts = if (needsDash) {
+                ShapeGeometry.polyline(updated.kind, updated.controlPoints, updated.arrowHeadUnits).toImmutableList()
+            } else {
+                null
+            }
             val item = RenderStrokeItem(
                 id = updated.id,
                 displayStroke = display,
@@ -1573,6 +1993,10 @@ class EditorViewModel @Inject constructor(
                 minY = updated.bounds.yMin,
                 maxX = updated.bounds.xMax,
                 maxY = updated.bounds.yMax,
+                lineStyle = if (needsDash) updated.lineStyle else LineStyle.SOLID,
+                displayColorArgb = if (needsDash) display.brush.colorIntArgb else 0,
+                strokeWidthUnits = if (needsDash) updated.sizeUnits else 0f,
+                dashPolyline = dashPts,
             )
             val idx = cur.strokes.indexOfFirst { it.id == updated.id }
             val list = if (idx >= 0) cur.strokes.toPersistentList().set(idx, item) else cur.strokes
@@ -1580,11 +2004,14 @@ class EditorViewModel @Inject constructor(
                 strokes = list,
                 selectionBoundsWorld = Rect2D(updated.bounds.xMin, updated.bounds.yMin, updated.bounds.xMax, updated.bounds.yMax),
                 shapeHandlesWorld = ShapeEditor.handles(ShapeState(updated.kind, updated.controlPoints)).toImmutableList(),
+                handleItemsWorld = ShapeEditor.handles(ShapeState(updated.kind, updated.controlPoints))
+                    .map { RenderHandleItem(it, HandleVisualKind.ENDPOINT) }
+                    .toImmutableList(),
             )
         }
     }
 
-    /** Live (uncommitted) stamp rotate/scale edit: swap all sub-strokes in place; Undo/Room only on lift. */
+    /** Live (uncommitted) stamp rotate/scale/parametric edit: swap sub-strokes & labels in place; Undo/Room only on lift. */
     private fun publishLiveStamp(updated: EngineeringStamp, badge: String?) {
         _pageRenderState.update { cur ->
             val firstIdx = cur.strokes.indexOfFirst { it.id == updated.id }
@@ -1612,10 +2039,34 @@ class EditorViewModel @Inject constructor(
             } else {
                 cur.strokes
             }
+            val displayColorArgb = displayInkMapper.mapColor(updated.trueColorArgb, cur.effectivePaper, InkLayer.INK)
+            val updatedLabels = StampLibrary.worldLabels(
+                kind = updated.kind,
+                anchor = updated.anchor,
+                rotationDeg = updated.rotationDeg,
+                scale = updated.scale,
+                mirrored = updated.mirrored,
+                params = updated.params,
+            ).map { lbl ->
+                RenderStampLabel(
+                    stampId = updated.id,
+                    text = lbl.text,
+                    worldX = lbl.position.x,
+                    worldY = lbl.position.y,
+                    rotationDeg = lbl.rotationDeg,
+                    fontSizeUnits = lbl.fontSizeUnits,
+                    colorArgb = displayColorArgb,
+                    isInteractiveLabel = lbl.isInteractiveLabel,
+                )
+            }
+            val mergedLabels = (cur.stampLabels.filterNot { it.stampId == updated.id } + updatedLabels).toImmutableList()
             cur.copy(
                 strokes = list,
+                stampLabels = mergedLabels,
                 selectionBoundsWorld = Rect2D(updated.bounds.xMin, updated.bounds.yMin, updated.bounds.xMax, updated.bounds.yMax),
                 shapeHandlesWorld = stampScaleHandles(updated),
+                handleItemsWorld = stampHandleItems(updated),
+                isSingleStampSelected = true,
                 rotationHandleWorld = stampRotationHandle(updated),
                 transformBadgeText = badge,
             )
@@ -1680,6 +2131,7 @@ class EditorViewModel @Inject constructor(
         handleDragBase = null
         liveShape = null
         stampTransformMode = StampTransformMode.NONE
+        stampParamHandleIndex = -1
         stampDragBase = null
         liveStamp = null
         _pageRenderState.update {
@@ -1687,13 +2139,21 @@ class EditorViewModel @Inject constructor(
                 selectedStrokeIds = persistentSetOf(),
                 selectionBoundsWorld = null,
                 shapeHandlesWorld = persistentListOf(),
+                handleItemsWorld = persistentListOf(),
+                isSingleStampSelected = false,
                 rotationHandleWorld = null,
                 transformBadgeText = null,
                 lassoDragOffsetWorld = Point2D(0f, 0f),
                 activeLassoPolygonWorld = persistentListOf(),
             )
         }
-        _chromeState.update { it.copy(hasSelection = false) }
+        _chromeState.update {
+            it.copy(
+                hasSelection = false,
+                selectedStampInfo = null,
+                isEditingDimensionLabel = false,
+            )
+        }
     }
 
     // --- Vector shape helpers ---
@@ -1745,29 +2205,36 @@ class EditorViewModel @Inject constructor(
 
     private fun rebuildStamp(
         stamp: EngineeringStamp,
+        anchor: Point2D = stamp.anchor,
         rotationDeg: Float = stamp.rotationDeg,
         scale: Float = stamp.scale,
+        mirrored: Boolean = stamp.mirrored,
+        params: StampParams = stamp.params,
         colorArgb: Int = stamp.trueColorArgb,
         now: Long = clock.nowMillis(),
     ): EngineeringStamp {
         val polylines = StampLibrary.worldPolylines(
             kind = stamp.kind,
-            anchor = stamp.anchor,
+            anchor = anchor,
             rotationDeg = rotationDeg,
             scale = scale,
-            mirrored = stamp.mirrored,
+            mirrored = mirrored,
+            params = params,
         )
         val strokes = GeometryStrokeFactory.createStampStrokes(
             polylines = polylines,
-            brushKind = stamp.params.brushKind,
-            lineStyle = stamp.params.lineStyle,
+            brushKind = params.brushKind,
+            lineStyle = params.lineStyle,
             trueColorArgb = colorArgb,
-            baseSizeUnits = stamp.params.sizeUnits,
+            baseSizeUnits = params.sizeUnits,
             brushRegistry = brushRegistry,
         )
         return stamp.copy(
+            anchor = anchor,
             rotationDeg = rotationDeg,
             scale = scale,
+            mirrored = mirrored,
+            params = params,
             trueColorArgb = colorArgb,
             render = strokes,
             bounds = GeometryStrokeFactory.unionBounds(strokes, stamp.bounds),

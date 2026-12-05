@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -139,7 +140,15 @@ fun FloatingPenDock(
 
     // Two-layer Box (`clip = false` outer) so realistic pens protrude smoothly out of the pill case!
     Box(
-        modifier = modifier,
+        modifier = modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    // Block non-sibling fallthrough across the full dock envelope (including gaps
+                    // between protruding pen nibs) without consuming child button clicks.
+                    awaitPointerEvent(PointerEventPass.Final)
+                }
+            }
+        },
         contentAlignment = pillAlignment,
     ) {
         // Layer 1: Glassmorphic pen case body

@@ -5,12 +5,45 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import com.archnote.core.designsystem.ArchNoteMotion
 import com.archnote.core.model.WorkspaceMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/**
+ * Tracks live screen-space bounds of visible chrome overlays (dock, top bar, active popover,
+ * floating action pills, zoom badge) in root coordinates so canvas pointer routing never
+ * steals or auto-dismisses stylus touches that land on chrome controls.
+ */
+@Stable
+class ChromeBoundsRegistry {
+    private val boundsByKey = HashMap<String, Rect>()
+    var canvasOriginInRoot: Offset = Offset.Zero
+
+    fun update(key: String, rectInRoot: Rect) {
+        if (rectInRoot.width > 0f && rectInRoot.height > 0f) {
+            boundsByKey[key] = rectInRoot
+        } else {
+            boundsByKey.remove(key)
+        }
+    }
+
+    fun remove(key: String) {
+        boundsByKey.remove(key)
+    }
+
+    fun containsCanvasPoint(canvasPos: Offset): Boolean {
+        val rootPos = canvasPos + canvasOriginInRoot
+        for (rect in boundsByKey.values) {
+            if (rect.contains(rootPos)) return true
+        }
+        return false
+    }
+}
 
 /**
  * Single nullable sealed surface enforcing Zero-Overlap Law Z-1 BY TYPE.

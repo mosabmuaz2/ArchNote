@@ -1,8 +1,11 @@
 package com.archnote.feature.canvas
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -21,17 +25,29 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import com.archnote.core.model.StampKind
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import com.archnote.core.designsystem.ArchNoteGlassSurface
 import com.archnote.core.designsystem.ArchNoteIcons
 import com.archnote.core.designsystem.ArchNoteInkPalette
@@ -102,6 +118,7 @@ fun PenConfigPopover(
                 brush = previewBrush,
                 paperType = paperType,
                 textureStore = textureStore,
+                lineStyle = slot.effectiveLineStyle(),
             )
 
             // Pen Kind Selector
@@ -177,18 +194,34 @@ fun PenConfigPopover(
                     BrushKind.GRAPHITE -> 3f..12f
                     else -> 3f..15f
                 }
-                Slider(
+                ArchNoteThicknessSlider(
                     value = slot.sizeUnits.coerceIn(range.start, range.endInclusive),
-                    onValueChange = { v ->
-                        val snapped = (v * 2f).roundToInt() / 2f
-                        onUpdate(null, null, snapped, null, null)
-                    },
                     valueRange = range,
-                    colors = SliderDefaults.colors(
-                        thumbColor = colors.primary,
-                        activeTrackColor = colors.primary,
-                    ),
+                    step = 0.5f,
+                    accentColor = colors.primary,
+                    onValueChange = { v -> onUpdate(null, null, v, null, null) },
                 )
+                val presetMm = when (slot.brushKind) {
+                    BrushKind.FOUNTAIN -> listOf(0.35f, 0.50f, 0.70f, 1.00f, 1.40f)
+                    BrushKind.BALLPOINT -> listOf(0.30f, 0.50f, 0.70f, 1.00f)
+                    BrushKind.GRAPHITE -> listOf(0.30f, 0.50f, 0.80f, 1.20f)
+                    else -> listOf(0.35f, 0.50f, 0.70f, 1.00f)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    presetMm.forEach { mm ->
+                        val units = mm * 10f
+                        val selected = kotlin.math.abs(slot.sizeUnits - units) < 0.05f
+                        CompactChip(
+                            label = String.format(Locale.ROOT, "%.2f", mm),
+                            selected = selected,
+                            onClick = { onUpdate(null, null, units, null, null) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
 
             // Line Styles (ISO 128-20) for Ballpoint & DIN Fineliner
@@ -297,14 +330,12 @@ fun HighlighterConfigPopover(
                 Text("Smart Highlighter", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
                 Text("${(sizeUnits / 10f).roundToInt()} mm", style = ArchNoteTypography.labelMedium, color = colors.onSurface)
             }
-            Slider(
+            ArchNoteThicknessSlider(
                 value = sizeUnits.coerceIn(40f, 100f),
-                onValueChange = { onUpdate(null, (it / 5f).roundToInt() * 5f) },
                 valueRange = 40f..100f,
-                colors = SliderDefaults.colors(
-                    thumbColor = colors.primary,
-                    activeTrackColor = colors.primary,
-                ),
+                step = 5f,
+                accentColor = colors.primary,
+                onValueChange = { v -> onUpdate(null, v) },
             )
             SwatchGrid(
                 swatches = ArchNoteInkPalette.highlighterSwatches.map { it.argb },
@@ -664,5 +695,380 @@ private fun SwatchCircle(
             .background(Color(argb))
             .border(1.dp, colors.outlineHairline, CircleShape)
             .clickable(onClick = onClick),
+    )
+}
+
+/**
+ * Pure-JVM testable math for [ArchNoteThicknessSlider].
+ */
+object ThicknessSliderMath {
+    fun snapToStep(
+        raw: Float,
+        range: ClosedFloatingPointRange<Float>,
+        step: Float,
+    ): Float {
+        val clamped = raw.coerceIn(range.start, range.endInclusive)
+        if (step <= 0f) return clamped
+        val steps = ((clamped - range.start) / step).roundToInt()
+        return (range.start + steps * step).coerceIn(range.start, range.endInclusive)
+    }
+
+    fun valueForX(
+        xPx: Float,
+        widthPx: Float,
+        horizontalInsetPx: Float,
+        range: ClosedFloatingPointRange<Float>,
+        step: Float,
+    ): Float {
+        val usable = (widthPx - 2f * horizontalInsetPx).coerceAtLeast(1f)
+        val fraction = ((xPx - horizontalInsetPx) / usable).coerceIn(0f, 1f)
+        val raw = range.start + (range.endInclusive - range.start) * fraction
+        return snapToStep(raw, range, step)
+    }
+
+    fun stepValue(
+        current: Float,
+        deltaSteps: Int,
+        range: ClosedFloatingPointRange<Float>,
+        step: Float,
+    ): Float = snapToStep(current + deltaSteps * step, range, step)
+}
+
+/**
+ * High-sensitivity horizontal thickness slider built specifically for both 240Hz Stylus & Touch:
+ * - 48 dp full-height hit target with 0-pixel drag slop (responds on DOWN + very first pixel)
+ * - Consumes horizontal drag immediately so parent `verticalScroll` never steals it
+ * - Generous 26 dp thumb + flanking `−` / `+` fine-step buttons
+ */
+@Composable
+fun ArchNoteThicknessSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    step: Float,
+    accentColor: Color,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestValue by rememberUpdatedState(value)
+    var isDragging by remember { mutableStateOf(false) }
+
+    val canDecrement = value > valueRange.start + step * 0.25f
+    val canIncrement = value < valueRange.endInclusive - step * 0.25f
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SliderStepButton(
+            symbol = "−",
+            enabled = canDecrement,
+            onClick = {
+                val next = ThicknessSliderMath.stepValue(latestValue, -1, valueRange, step)
+                if (next != latestValue) latestOnChange(next)
+            },
+        )
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .pointerInput(valueRange, step) {
+                    val insetPx = 14.dp.toPx()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        isDragging = true
+                        var lastEmitted = ThicknessSliderMath.valueForX(
+                            xPx = down.position.x,
+                            widthPx = size.width.toFloat(),
+                            horizontalInsetPx = insetPx,
+                            range = valueRange,
+                            step = step,
+                        )
+                        latestOnChange(lastEmitted)
+
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                            if (change == null || !change.pressed) {
+                                change?.consume()
+                                break
+                            }
+                            change.consume()
+                            val next = ThicknessSliderMath.valueForX(
+                                xPx = change.position.x,
+                                widthPx = size.width.toFloat(),
+                                horizontalInsetPx = insetPx,
+                                range = valueRange,
+                                step = step,
+                            )
+                            if (next != lastEmitted) {
+                                lastEmitted = next
+                                latestOnChange(next)
+                            }
+                        }
+                        isDragging = false
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val insetPx = 14.dp.toPx()
+                val usableW = (size.width - 2f * insetPx).coerceAtLeast(1f)
+                val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-4f)
+                val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+                val centerY = size.height * 0.5f
+                val thumbX = insetPx + usableW * fraction
+                val trackH = 8.dp.toPx()
+                val trackTop = centerY - trackH * 0.5f
+                val corner = CornerRadius(trackH * 0.5f, trackH * 0.5f)
+
+                drawRoundRect(
+                    color = colors.outlineHairline.copy(alpha = 0.55f),
+                    topLeft = Offset(insetPx, trackTop),
+                    size = Size(usableW, trackH),
+                    cornerRadius = corner,
+                )
+                drawRoundRect(
+                    color = accentColor,
+                    topLeft = Offset(insetPx, trackTop),
+                    size = Size((thumbX - insetPx).coerceAtLeast(trackH), trackH),
+                    cornerRadius = corner,
+                )
+
+                val thumbRadius = if (isDragging) 14.dp.toPx() else 13.dp.toPx()
+                if (isDragging) {
+                    drawCircle(
+                        color = accentColor.copy(alpha = 0.22f),
+                        radius = thumbRadius + 6.dp.toPx(),
+                        center = Offset(thumbX, centerY),
+                    )
+                }
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.16f),
+                    radius = thumbRadius,
+                    center = Offset(thumbX, centerY + 1.5.dp.toPx()),
+                )
+                drawCircle(
+                    color = colors.surface,
+                    radius = thumbRadius,
+                    center = Offset(thumbX, centerY),
+                )
+                drawCircle(
+                    color = accentColor,
+                    radius = thumbRadius - 3.dp.toPx(),
+                    center = Offset(thumbX, centerY),
+                )
+            }
+        }
+
+        SliderStepButton(
+            symbol = "+",
+            enabled = canIncrement,
+            onClick = {
+                val next = ThicknessSliderMath.stepValue(latestValue, +1, valueRange, step)
+                if (next != latestValue) latestOnChange(next)
+            },
+        )
+    }
+}
+
+@Composable
+private fun SliderStepButton(
+    symbol: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalArchNoteColors.current
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(if (enabled) colors.surface.copy(alpha = 0.72f) else Color.Transparent)
+            .border(1.dp, colors.outlineHairline, CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = symbol,
+            style = ArchNoteTypography.titleMedium,
+            color = if (enabled) colors.onSurface else colors.onSurfaceDisabled,
+        )
+    }
+}
+
+/**
+ * Compact floating action pill rendered near a selected engineering stamp (or parametric tool).
+ * Works seamlessly with BOTH Stylus and Touch:
+ * - `↻ 90°` quick rotate
+ * - `⇄ Flip` (Moment CW ↻ ↔ CCW ↺, or mirror supports/load direction)
+ * - `Ticks` toggle (X-Y Axes) / `Label` edit (Maßlinie)
+ * - `Duplicate` and `Delete`
+ */
+@Composable
+fun StampFloatingActionPill(
+    stampInfo: SelectedStampUiInfo,
+    onRotate90: () -> Unit,
+    onFlip: () -> Unit,
+    onToggleTicks: () -> Unit,
+    onEditLabel: () -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    ArchNoteGlassSurface(
+        modifier = modifier.height(44.dp),
+        shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+        surfaceColor = colors.surfacePopover,
+        elevation = 10.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            PillActionChip(
+                label = "↻ 90°",
+                selected = false,
+                onClick = onRotate90,
+            )
+            val flipLabel = when (stampInfo.kind) {
+                StampKind.MOMENT -> if (stampInfo.clockwise) "↻ CW" else "↺ CCW"
+                else -> "⇄ Flip"
+            }
+            PillActionChip(
+                label = flipLabel,
+                selected = stampInfo.kind == StampKind.MOMENT,
+                onClick = onFlip,
+            )
+            if (stampInfo.kind == StampKind.AXES) {
+                PillActionChip(
+                    label = if (stampInfo.showTicks) "Ticks On" else "Ticks",
+                    selected = stampInfo.showTicks,
+                    onClick = onToggleTicks,
+                )
+            }
+            if (stampInfo.kind == StampKind.MASSLINIE) {
+                PillActionChip(
+                    label = if (stampInfo.labelText.isNotBlank()) "✎ ${stampInfo.labelText}" else "✎ Label",
+                    selected = stampInfo.labelText.isNotBlank(),
+                    onClick = onEditLabel,
+                )
+            }
+            PillActionChip(
+                label = "Copy",
+                selected = false,
+                onClick = onDuplicate,
+            )
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDelete,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = ArchNoteIcons.Delete,
+                    contentDescription = "Delete stamp",
+                    tint = colors.destructive,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDone,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = ArchNoteIcons.Check,
+                    contentDescription = "Done",
+                    tint = colors.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PillActionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalArchNoteColors.current
+    Box(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(ArchNoteRadius.radiusSm))
+            .background(if (selected) colors.primaryContainer else colors.surface.copy(alpha = 0.6f))
+            .border(
+                width = 1.dp,
+                color = if (selected) colors.primary else colors.outlineHairline,
+                shape = RoundedCornerShape(ArchNoteRadius.radiusSm),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = ArchNoteTypography.labelSmall,
+            color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+fun DimensionLabelDialog(
+    initialLabel: String,
+    onConfirm: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember(initialLabel) { mutableStateOf(initialLabel) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Dimension Label", style = ArchNoteTypography.titleMedium) },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                placeholder = { Text("e.g. l = 4.5 m (blank = auto)") },
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(text) }) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { onConfirm(null) }) {
+                    Text("Auto")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            }
+        },
     )
 }

@@ -40,10 +40,10 @@ fun ArchNoteGlassSurface(
         Modifier.pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Main)
-                    event.changes.forEach { change ->
-                        if (!change.isConsumed) change.consume()
-                    }
+                    // Register a non-sibling-sharing pointer input node on Final pass so events
+                    // inside chrome surfaces never fall through to sibling canvas layers, while
+                    // never consuming Main-pass events needed by child clickable/slider/scroll nodes.
+                    awaitPointerEvent(PointerEventPass.Final)
                 }
             }
         }

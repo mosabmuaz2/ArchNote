@@ -303,5 +303,122 @@ class InputRouterPalmRejectionTest {
         assertThat(latestPreview).isNull()
         assertThat(committed).hasSize(1)
         assertThat(committed.first().kind).isEqualTo(ShapeKind.LINE)
+        assertThat(router.consumeSuppressFinishedWetStroke()).isTrue()
+        assertThat(router.consumeSuppressFinishedWetStroke()).isFalse()
+    }
+
+    @Test
+    fun stylusTapInsideChromeOverlayDoesNotDismissPopoverOrStartInkWhileBareCanvasTapDismisses() {
+        val router = InputRouterState(xdpi = 264f)
+        var stylusDownCount = 0
+        val chromeRect = androidx.compose.ui.geometry.Rect(100f, 100f, 500f, 500f)
+
+        val callbacks = InputRouterState.Callbacks(
+            isStylusInkingTool = { true },
+            isHighlighterTool = { false },
+            isLassoTool = { false },
+            isEraserTool = { false },
+            screenToWorld = { Point2D(it.x, it.y) },
+            isPointInChromeOverlay = { pos -> chromeRect.contains(pos) },
+            onStylusDown = { stylusDownCount++ },
+            onEraseStart = {},
+            onEraseMove = {},
+            onEraseEnd = {},
+            onLassoDown = {},
+            onLassoMove = {},
+            onLassoUp = {},
+            onPanZoomStart = {},
+            onPanZoom = { _, _, _ -> },
+            onPanZoomEnd = {},
+            onSingleFingerTap = {},
+            onDoubleFingerTap = {},
+            onTwoFingerTapUndo = {},
+            onThreeFingerTapRedo = {},
+        )
+
+        // Stylus down INSIDE popover/chrome bounds: consumed (never hits wet ink) and NEVER calls onStylusDown
+        val insideDown = fakeChange(10L, PointerType.Stylus, Offset(250f, 250f), pressed = true, prevPressed = false)
+        router.processInitialPass(PointerEvent(listOf(insideDown)), nowMs = 2000L, callbacks = callbacks)
+        assertThat(insideDown.isConsumed).isTrue()
+        assertThat(router.allowNextStylusBrush).isFalse()
+        assertThat(stylusDownCount).isEqualTo(0)
+
+        val insideUp = fakeChange(10L, PointerType.Stylus, Offset(250f, 250f), pressed = false, prevPressed = true)
+        router.processInitialPass(PointerEvent(listOf(insideUp)), nowMs = 2030L, callbacks = callbacks)
+        assertThat(insideUp.isConsumed).isTrue()
+
+        // Stylus down on bare canvas OUTSIDE chrome bounds: falls through to wet ink AND dismisses popover
+        val outsideDown = fakeChange(11L, PointerType.Stylus, Offset(700f, 700f), pressed = true, prevPressed = false)
+        router.processInitialPass(PointerEvent(listOf(outsideDown)), nowMs = 2100L, callbacks = callbacks)
+        assertThat(outsideDown.isConsumed).isFalse()
+        assertThat(router.allowNextStylusBrush).isTrue()
+        assertThat(stylusDownCount).isEqualTo(1)
+    }
+
+    @Test
+    fun selectionHandlesRespondToBothStylusAndTouchWithoutDrawingInk() {
+        val router = InputRouterState(xdpi = 264f)
+        val handleCenter = Offset(400f, 400f)
+        var handleDowns = 0
+        var handleMoves = 0
+        var handleUps = 0
+        var stylusDownDismissCalls = 0
+
+        val callbacks = InputRouterState.Callbacks(
+            isStylusInkingTool = { true },
+            isHighlighterTool = { false },
+            isLassoTool = { false },
+            isEraserTool = { false },
+            screenToWorld = { Point2D(it.x, it.y) },
+            hitTestSelectionHandle = { pos ->
+                kotlin.math.hypot((pos.x - handleCenter.x).toDouble(), (pos.y - handleCenter.y).toDouble()) <= 48.0
+            },
+            onSelectionHandleDown = { handleDowns++ },
+            onSelectionHandleMove = { handleMoves++ },
+            onSelectionHandleUp = { handleUps++ },
+            onStylusDown = { stylusDownDismissCalls++ },
+            onEraseStart = {},
+            onEraseMove = {},
+            onEraseEnd = {},
+            onLassoDown = {},
+            onLassoMove = {},
+            onLassoUp = {},
+            onPanZoomStart = {},
+            onPanZoom = { _, _, _ -> },
+            onPanZoomEnd = {},
+            onSingleFingerTap = {},
+            onDoubleFingerTap = {},
+            onTwoFingerTapUndo = {},
+            onThreeFingerTapRedo = {},
+        )
+
+        // 1. Stylus drags selection handle -> routed to handle, NOT ink, and does NOT dismiss selection bar
+        val sDown = fakeChange(20L, PointerType.Stylus, Offset(405f, 402f), pressed = true, prevPressed = false)
+        router.processInitialPass(PointerEvent(listOf(sDown)), nowMs = 3000L, callbacks = callbacks)
+        assertThat(sDown.isConsumed).isTrue()
+        assertThat(router.allowNextStylusBrush).isFalse()
+        assertThat(stylusDownDismissCalls).isEqualTo(0)
+
+        val sMove = fakeChange(20L, PointerType.Stylus, Offset(520f, 410f), pressed = true, prevPressed = true)
+        router.processInitialPass(PointerEvent(listOf(sMove)), nowMs = 3016L, callbacks = callbacks)
+        val sUp = fakeChange(20L, PointerType.Stylus, Offset(520f, 410f), pressed = false, prevPressed = true)
+        router.processInitialPass(PointerEvent(listOf(sUp)), nowMs = 3032L, callbacks = callbacks)
+        assertThat(handleDowns).isEqualTo(1)
+        assertThat(handleMoves).isEqualTo(1)
+        assertThat(handleUps).isEqualTo(1)
+
+        // 2. Finger/Touch drags selection handle after grace window -> also works seamlessly
+        val tDown = fakeChange(21L, PointerType.Touch, Offset(398f, 396f), pressed = true, prevPressed = false)
+        router.processInitialPass(PointerEvent(listOf(tDown)), nowMs = 4000L, callbacks = callbacks)
+        assertThat(tDown.isConsumed).isTrue()
+        assertThat(router.allowNextStylusBrush).isFalse()
+
+        val tMove = fakeChange(21L, PointerType.Touch, Offset(460f, 420f), pressed = true, prevPressed = true)
+        router.processInitialPass(PointerEvent(listOf(tMove)), nowMs = 4016L, callbacks = callbacks)
+        val tUp = fakeChange(21L, PointerType.Touch, Offset(460f, 420f), pressed = false, prevPressed = true)
+        router.processInitialPass(PointerEvent(listOf(tUp)), nowMs = 4032L, callbacks = callbacks)
+        assertThat(handleDowns).isEqualTo(2)
+        assertThat(handleMoves).isEqualTo(2)
+        assertThat(handleUps).isEqualTo(2)
     }
 }

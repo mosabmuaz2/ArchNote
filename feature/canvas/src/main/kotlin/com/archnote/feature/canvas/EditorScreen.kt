@@ -31,8 +31,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -46,10 +48,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -94,6 +99,7 @@ fun EditorScreen(
 
     val chromeScope = rememberCoroutineScope()
     val chromeHolder = remember(chromeScope) { ChromeStateHolder(chromeScope) }
+    val chromeBoundsRegistry = remember { ChromeBoundsRegistry() }
     val viewportSizeHolder = remember { ViewportSizeHolder() }
     val getViewportCenterWorld = remember(cameraState, viewportSizeHolder) {
         {
@@ -110,6 +116,9 @@ fun EditorScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    chromeBoundsRegistry.canvasOriginInRoot = coords.boundsInRoot().topLeft
+                }
                 .onSizeChanged { viewportSizeHolder.size = it },
         ) {
             // Sibling 1: Dry + Wet Ink Canvas (reads ONLY pageRenderState — never recomposes on chrome changes!)
@@ -117,12 +126,22 @@ fun EditorScreen(
                 viewModel = viewModel,
                 cameraState = cameraState,
                 chromeHolder = chromeHolder,
+                chromeBoundsRegistry = chromeBoundsRegistry,
+            )
+
+            // Sibling 1b: Floating Action Pill anchored near a selected engineering stamp (reads selection bounds)
+            SelectedStampActionOverlay(
+                viewModel = viewModel,
+                cameraState = cameraState,
+                chromeBoundsRegistry = chromeBoundsRegistry,
+                viewportSizeHolder = viewportSizeHolder,
             )
 
             // Sibling 2: Paper-First Chrome Overlay (reads ONLY chromeState & ChromeStateHolder)
             EditorChromeOverlay(
                 viewModel = viewModel,
                 chromeHolder = chromeHolder,
+                chromeBoundsRegistry = chromeBoundsRegistry,
                 getViewportCenterWorld = getViewportCenterWorld,
                 onNavigateBack = onNavigateBack,
                 onOpenSettings = onOpenSettings,
@@ -131,6 +150,7 @@ fun EditorScreen(
             // Sibling 3: Transient Zoom Percentage Pill (isolated via derivedStateOf, auto-fades after 1.5s)
             ZoomIndicatorPill(
                 cameraState = cameraState,
+                chromeBoundsRegistry = chromeBoundsRegistry,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.statusBars)
@@ -143,6 +163,7 @@ fun EditorScreen(
 @Composable
 private fun ZoomIndicatorPill(
     cameraState: CameraState,
+    chromeBoundsRegistry: ChromeBoundsRegistry,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
@@ -171,7 +192,9 @@ private fun ZoomIndicatorPill(
         modifier = modifier,
     ) {
         ArchNoteGlassSurface(
-            modifier = Modifier.height(36.dp),
+            modifier = Modifier
+                .height(36.dp)
+                .registerChromeBounds(chromeBoundsRegistry, "zoom_pill"),
             shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
             surfaceColor = colors.surfacePopover,
             elevation = 8.dp,
@@ -213,6 +236,7 @@ private fun EditorCanvasLayer(
     viewModel: EditorViewModel,
     cameraState: CameraState,
     chromeHolder: ChromeStateHolder,
+    chromeBoundsRegistry: ChromeBoundsRegistry,
 ) {
     val pageState by viewModel.pageRenderState.collectAsStateWithLifecycle()
     val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
@@ -221,6 +245,8 @@ private fun EditorCanvasLayer(
     val activeStrokeColor = Color(
         viewModel.displayInkMapper.mapColor(trueColorArgb, pageState.effectivePaper, InkLayer.INK),
     )
+    val activeLineStyle = chromeState.activePenSlot?.effectiveLineStyle() ?: com.archnote.core.model.LineStyle.SOLID
+    val activeStrokeWidthUnits = chromeState.activePenSlot?.sizeUnits ?: 3.5f
 
     DrawingSurface(
         pageId = pageState.pageId,
@@ -231,10 +257,15 @@ private fun EditorCanvasLayer(
         lassoDragOffsetWorld = pageState.lassoDragOffsetWorld,
         activeLassoPolygonWorld = pageState.activeLassoPolygonWorld,
         shapeHandlesWorld = pageState.shapeHandlesWorld,
+        handleItemsWorld = pageState.handleItemsWorld,
+        stampLabels = pageState.stampLabels,
+        isSingleStampSelected = pageState.isSingleStampSelected,
         rotationHandleWorld = pageState.rotationHandleWorld,
         transformBadgeText = pageState.transformBadgeText,
         rulerState = viewModel.rulerState,
         activeStrokeColor = activeStrokeColor,
+        activeLineStyle = activeLineStyle,
+        activeStrokeWidthUnits = activeStrokeWidthUnits,
         paperType = pageState.effectivePaper,
         templateType = pageState.template,
         pageWidthUnits = pageState.pageWidthUnits,
@@ -263,6 +294,17 @@ private fun EditorCanvasLayer(
                 hasActiveSelection = chromeState.hasSelection,
             )
         },
+        isPointInChromeOverlay = chromeBoundsRegistry::containsCanvasPoint,
+        onExternalMoveHandleDown = viewModel::onExternalMoveHandleDown,
+        onExternalMoveHandleMove = viewModel::onExternalMoveHandleMove,
+        onExternalMoveHandleUp = viewModel::onExternalMoveHandleUp,
+        onExternalRotateHandleDown = viewModel::onExternalRotateHandleDown,
+        onExternalRotateHandleMove = viewModel::onExternalRotateHandleMove,
+        onExternalRotateHandleUp = viewModel::onExternalRotateHandleUp,
+        onParametricHandleDown = viewModel::onParametricHandleDown,
+        onParametricHandleMove = viewModel::onParametricHandleMove,
+        onParametricHandleUp = viewModel::onParametricHandleUp,
+        onDimensionLabelTapped = viewModel::openDimensionLabelEditor,
         onEraseStart = viewModel::onEraseStart,
         onEraseMove = viewModel::onEraseMove,
         onEraseEnd = viewModel::onEraseEnd,
@@ -281,9 +323,78 @@ private fun EditorCanvasLayer(
 }
 
 @Composable
+private fun SelectedStampActionOverlay(
+    viewModel: EditorViewModel,
+    cameraState: CameraState,
+    chromeBoundsRegistry: ChromeBoundsRegistry,
+    viewportSizeHolder: ViewportSizeHolder,
+) {
+    val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
+    val pageState by viewModel.pageRenderState.collectAsStateWithLifecycle()
+    val stampInfo = chromeState.selectedStampInfo
+    val bounds = pageState.selectionBoundsWorld
+
+    if (stampInfo != null && bounds != null) {
+        val density = LocalDensity.current
+        var pillSize by remember { mutableStateOf(IntSize.Zero) }
+        val vp = viewportSizeHolder.size
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            StampFloatingActionPill(
+                stampInfo = stampInfo,
+                onRotate90 = { viewModel.rotateSelectedStampBy(90f) },
+                onFlip = { viewModel.flipSelectedStamp() },
+                onToggleTicks = { viewModel.toggleSelectedAxesTicks() },
+                onEditLabel = { viewModel.openDimensionLabelEditor(stampInfo.stampId) },
+                onDuplicate = { viewModel.duplicateSelectedStamp() },
+                onDelete = { viewModel.deleteSelection() },
+                onDone = { viewModel.clearSelection() },
+                modifier = Modifier
+                    .onSizeChanged { pillSize = it }
+                    .offset {
+                        val moved = bounds.translated(
+                            pageState.lassoDragOffsetWorld.x,
+                            pageState.lassoDragOffsetWorld.y,
+                        )
+                        val tl = cameraState.worldToScreen(moved.left, moved.top)
+                        val br = cameraState.worldToScreen(moved.right, moved.bottom)
+                        val gapPx = with(density) { 18.dp.toPx() }
+                        val marginPx = with(density) { 16.dp.toPx() }
+                        val topSafePx = with(density) { (ArchNoteSpacing.topBarHeight + 24.dp).toPx() }
+                        val bottomSafePx = with(density) { (ArchNoteSpacing.dockThickness + 36.dp).toPx() }
+                        val pw = pillSize.width.toFloat().coerceAtLeast(1f)
+                        val ph = pillSize.height.toFloat().coerceAtLeast(1f)
+                        val maxX = (vp.width.toFloat() - pw - marginPx).coerceAtLeast(marginPx)
+                        val maxY = (vp.height.toFloat() - ph - bottomSafePx).coerceAtLeast(topSafePx)
+                        val desiredX = ((tl.x + br.x) * 0.5f - pw * 0.5f).coerceIn(marginPx, maxX)
+                        val belowY = br.y + gapPx
+                        val aboveY = tl.y - ph - gapPx * 3.2f
+                        val desiredY = when {
+                            belowY <= maxY -> belowY
+                            aboveY >= topSafePx -> aboveY
+                            else -> maxY
+                        }
+                        IntOffset(desiredX.roundToInt(), desiredY.roundToInt())
+                    }
+                    .registerChromeBounds(chromeBoundsRegistry, "stamp_action_pill"),
+            )
+        }
+    }
+
+    if (chromeState.isEditingDimensionLabel && stampInfo != null) {
+        DimensionLabelDialog(
+            initialLabel = stampInfo.labelText,
+            onConfirm = { label -> viewModel.setSelectedStampLabel(label) },
+            onDismiss = { viewModel.dismissDimensionLabelEditor() },
+        )
+    }
+}
+
+@Composable
 private fun EditorChromeOverlay(
     viewModel: EditorViewModel,
     chromeHolder: ChromeStateHolder,
+    chromeBoundsRegistry: ChromeBoundsRegistry,
     getViewportCenterWorld: () -> Point2D,
     onNavigateBack: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -363,7 +474,10 @@ private fun EditorChromeOverlay(
                 .graphicsLayer {
                     translationY = -(1f - dockProgress) * topBarRetreatPx
                     alpha = dockAlpha.coerceIn(0f, 1f)
-                },
+                }
+                .then(
+                    if (!isRetreated) Modifier.registerChromeBounds(chromeBoundsRegistry, "top_bar") else Modifier,
+                ),
         )
 
         // Single Transient Surface Host (Zero-Overlap Law Z-1 & Stylus Instant Dismiss Law Z-2)
@@ -402,8 +516,12 @@ private fun EditorChromeOverlay(
             val maxSafeWidthPx = constraints.maxWidth
             val maxSafeHeightPx = constraints.maxHeight
 
+            val showTransientSurface = surface != null &&
+                !isRetreated &&
+                !(surface == TransientSurface.SelectionBar && state.selectedStampInfo != null)
+
             AnimatedVisibility(
-                visible = surface != null && !isRetreated,
+                visible = showTransientSurface,
                 enter = fadeIn(ArchNoteMotion.popoverEnter()) + scaleIn(
                     initialScale = 0.92f,
                     transformOrigin = TransformOrigin.Center,
@@ -419,6 +537,9 @@ private fun EditorChromeOverlay(
                 },
                 modifier = Modifier
                     .align(surfaceAlignment)
+                    .then(
+                        if (showTransientSurface) Modifier.registerChromeBounds(chromeBoundsRegistry, "active_popover") else Modifier,
+                    )
                     .layout { measurable, childConstraints ->
                         val bounded = childConstraints.copy(
                             minWidth = 0,
@@ -626,7 +747,10 @@ private fun EditorChromeOverlay(
                         DockAnchor.RIGHT -> translationX = (1f - dockProgress) * retreatDistancePx
                     }
                     alpha = dockAlpha.coerceIn(0f, 1f)
-                },
+                }
+                .then(
+                    if (!isRetreated) Modifier.registerChromeBounds(chromeBoundsRegistry, "pen_dock") else Modifier,
+                ),
         )
 
         // Retreated Edge Handle: sits >= 20 dp above navigationBars / gesture bar so it never
@@ -653,9 +777,25 @@ private fun EditorChromeOverlay(
                 modifier = Modifier
                     .align(dockAlignment)
                     .then(handlePadding)
-                    .graphicsLayer { alpha = handleAlpha.coerceIn(0f, 1f) },
+                    .graphicsLayer { alpha = handleAlpha.coerceIn(0f, 1f) }
+                    .then(
+                        if (isRetreated) Modifier.registerChromeBounds(chromeBoundsRegistry, "edge_handle") else Modifier,
+                    ),
             )
         }
+    }
+}
+
+@Composable
+private fun Modifier.registerChromeBounds(
+    registry: ChromeBoundsRegistry,
+    key: String,
+): Modifier {
+    DisposableEffect(registry, key) {
+        onDispose { registry.remove(key) }
+    }
+    return this.onGloballyPositioned { coords ->
+        registry.update(key, coords.boundsInRoot())
     }
 }
 

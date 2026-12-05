@@ -168,9 +168,8 @@ class BrushRegistry(
         val supportsPattern = kind == BrushKind.BALLPOINT || kind == BrushKind.FINELINER
         if (supportsPattern && lineStyle != LineStyle.SOLID) {
             return when (lineStyle) {
-                LineStyle.DASHED -> if (isAssetLoaded(FAMILY_DASHED_ISO_ASSET)) FAMILY_DASHED_ISO_ASSET else FAMILY_DASHED_STOCK
+                LineStyle.DASHED, LineStyle.DASH_DOT -> FAMILY_DASHED_STOCK
                 LineStyle.DOTTED -> if (isAssetLoaded(FAMILY_DOTTED_ASSET)) FAMILY_DOTTED_ASSET else FAMILY_DASHED_STOCK
-                LineStyle.DASH_DOT -> if (isAssetLoaded(FAMILY_DASHDOT_ASSET)) FAMILY_DASHDOT_ASSET else FAMILY_DASHED_STOCK
                 LineStyle.SOLID -> FAMILY_MARKER
             }
         }
@@ -202,9 +201,9 @@ class BrushRegistry(
         FAMILY_DASHED_STOCK -> dashedLineV1
         FAMILY_GRAPHITE_ASSET -> decodedAssets[FAMILY_GRAPHITE_ASSET] ?: markerV1
         FAMILY_GRAPHITE_FALLBACK -> markerV1
-        FAMILY_DASHED_ISO_ASSET -> decodedAssets[FAMILY_DASHED_ISO_ASSET] ?: dashedLineV1
+        FAMILY_DASHED_ISO_ASSET -> dashedLineV1
         FAMILY_DOTTED_ASSET -> decodedAssets[FAMILY_DOTTED_ASSET] ?: dashedLineV1
-        FAMILY_DASHDOT_ASSET -> decodedAssets[FAMILY_DASHDOT_ASSET] ?: dashedLineV1
+        FAMILY_DASHDOT_ASSET -> dashedLineV1
         else -> markerV1
     }
 

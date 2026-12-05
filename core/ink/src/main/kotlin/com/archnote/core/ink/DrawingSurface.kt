@@ -1,7 +1,10 @@
 package com.archnote.core.ink
 
+import android.graphics.DashPathEffect as AndroidDashPathEffect
 import android.graphics.Matrix as AndroidMatrix
 import android.graphics.Paint as AndroidPaint
+import android.graphics.Path as AndroidPath
+import android.graphics.Typeface
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -9,7 +12,10 @@ import android.view.ViewGroup
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
+import com.archnote.core.model.LineStyle
+import com.archnote.core.sketch.DashedStrokeGeometry
 import com.archnote.core.sketch.RecognizedShape
 import com.archnote.core.sketch.RulerState
 import com.archnote.core.sketch.ShapeGeometry
@@ -83,12 +89,44 @@ data class RenderStrokeItem(
     val minY: Float,
     val maxX: Float,
     val maxY: Float,
+    val lineStyle: LineStyle = LineStyle.SOLID,
+    val displayColorArgb: Int = 0,
+    val strokeWidthUnits: Float = 0f,
+    val dashPolyline: ImmutableList<Point2D>? = null,
+)
+
+@Immutable
+data class RenderStampLabel(
+    val stampId: String,
+    val text: String,
+    val worldX: Float,
+    val worldY: Float,
+    val rotationDeg: Float,
+    val fontSizeUnits: Float,
+    val colorArgb: Int,
+    val isInteractiveLabel: Boolean = false,
+)
+
+enum class HandleVisualKind {
+    ENDPOINT,
+    PARAMETRIC,
+    CORNER,
+}
+
+@Immutable
+data class RenderHandleItem(
+    val positionWorld: Point2D,
+    val kind: HandleVisualKind,
 )
 
 private data class PendingWetStroke(
     val stroke: Stroke,
     val layer: InkLayer,
     val submittedAtRevision: Long,
+    val lineStyle: LineStyle = LineStyle.SOLID,
+    val displayColorArgb: Int = 0,
+    val strokeWidthUnits: Float = 0f,
+    val dashPolyline: List<Point2D>? = null,
 )
 
 /**
@@ -114,10 +152,15 @@ fun DrawingSurface(
     lassoDragOffsetWorld: Point2D,
     activeLassoPolygonWorld: ImmutableList<Point2D>,
     shapeHandlesWorld: ImmutableList<Point2D>,
+    handleItemsWorld: ImmutableList<RenderHandleItem> = kotlinx.collections.immutable.persistentListOf(),
+    stampLabels: ImmutableList<RenderStampLabel> = kotlinx.collections.immutable.persistentListOf(),
+    isSingleStampSelected: Boolean = false,
     rotationHandleWorld: Point2D? = null,
     transformBadgeText: String? = null,
     rulerState: State<RulerState>,
     activeStrokeColor: Color = Color(0xFF1C1C1E),
+    activeLineStyle: LineStyle = LineStyle.SOLID,
+    activeStrokeWidthUnits: Float = 3.5f,
     paperType: PaperType,
     templateType: TemplateType,
     pageWidthUnits: Float,
@@ -136,6 +179,17 @@ fun DrawingSurface(
     onRulerUpdate: (RulerState) -> Unit,
     onRulerStrokeFinished: (List<ProjectedStrokeSample>) -> Stroke?,
     onStylusDown: () -> Unit,
+    isPointInChromeOverlay: (Offset) -> Boolean = { false },
+    onExternalMoveHandleDown: (Point2D) -> Unit = {},
+    onExternalMoveHandleMove: (Point2D) -> Unit = {},
+    onExternalMoveHandleUp: () -> Unit = {},
+    onExternalRotateHandleDown: (Point2D) -> Unit = {},
+    onExternalRotateHandleMove: (Point2D) -> Unit = {},
+    onExternalRotateHandleUp: () -> Unit = {},
+    onParametricHandleDown: (Point2D, Float) -> Boolean = { _, _ -> false },
+    onParametricHandleMove: (Point2D) -> Unit = {},
+    onParametricHandleUp: () -> Unit = {},
+    onDimensionLabelTapped: (String) -> Unit = {},
     onEraseStart: (Point2D) -> Unit,
     onEraseMove: (Point2D) -> Unit,
     onEraseEnd: () -> Unit,
@@ -178,6 +232,23 @@ fun DrawingSurface(
     val lassoPath = remember { Path() }
     val lassoDashEffect = remember(density) {
         PathEffect.dashPathEffect(floatArrayOf(6f * density.density, 4f * density.density), 0f)
+    }
+    val dashPath = remember { AndroidPath() }
+    val dashPaint = remember {
+        AndroidPaint().apply {
+            isAntiAlias = true
+            style = AndroidPaint.Style.STROKE
+            strokeCap = AndroidPaint.Cap.ROUND
+            strokeJoin = AndroidPaint.Join.ROUND
+        }
+    }
+    val dashEffectCache = remember { HashMap<Long, AndroidDashPathEffect>() }
+    val stampLabelPaint = remember {
+        AndroidPaint().apply {
+            isAntiAlias = true
+            textAlign = AndroidPaint.Align.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
     }
 
     // High-frequency eraser cursor state read ONLY in draw scope (never triggers recomposition)
@@ -227,6 +298,26 @@ fun DrawingSurface(
     val latestOnRedo by rememberUpdatedState(onThreeFingerTapRedo)
     val latestPageW by rememberUpdatedState(pageWidthUnits)
     val latestPageH by rememberUpdatedState(pageHeightUnits)
+    val latestActiveLineStyle by rememberUpdatedState(activeLineStyle)
+    val latestActiveStrokeColor by rememberUpdatedState(activeStrokeColor)
+    val latestActiveStrokeWidth by rememberUpdatedState(activeStrokeWidthUnits)
+    val latestIsPointInChromeOverlay by rememberUpdatedState(isPointInChromeOverlay)
+    val latestSelectionBounds by rememberUpdatedState(selectionBoundsWorld)
+    val latestSelectedIds by rememberUpdatedState(selectedStrokeIds)
+    val latestIsSingleStampSelected by rememberUpdatedState(isSingleStampSelected)
+    val latestShapeHandles by rememberUpdatedState(shapeHandlesWorld)
+    val latestHandleItems by rememberUpdatedState(handleItemsWorld)
+    val latestStampLabels by rememberUpdatedState(stampLabels)
+    val latestOnExternalMoveDown by rememberUpdatedState(onExternalMoveHandleDown)
+    val latestOnExternalMoveMove by rememberUpdatedState(onExternalMoveHandleMove)
+    val latestOnExternalMoveUp by rememberUpdatedState(onExternalMoveHandleUp)
+    val latestOnExternalRotateDown by rememberUpdatedState(onExternalRotateHandleDown)
+    val latestOnExternalRotateMove by rememberUpdatedState(onExternalRotateHandleMove)
+    val latestOnExternalRotateUp by rememberUpdatedState(onExternalRotateHandleUp)
+    val latestOnParametricDown by rememberUpdatedState(onParametricHandleDown)
+    val latestOnParametricMove by rememberUpdatedState(onParametricHandleMove)
+    val latestOnParametricUp by rememberUpdatedState(onParametricHandleUp)
+    val latestOnDimensionLabelTapped by rememberUpdatedState(onDimensionLabelTapped)
 
     BoxWithConstraints(
         modifier = modifier
@@ -378,20 +469,50 @@ fun DrawingSurface(
                                 item.maxX >= cullMinX && item.minX <= cullMaxX &&
                                 item.maxY >= cullMinY && item.minY <= cullMaxY
                             ) {
-                                renderer.draw(
-                                    canvas = this,
-                                    stroke = item.displayStroke,
-                                    strokeToScreenTransform = worldToScreenMatrix,
-                                )
+                                if ((item.lineStyle == LineStyle.DASHED || item.lineStyle == LineStyle.DASH_DOT) &&
+                                    item.dashPolyline != null && item.dashPolyline.size >= 2
+                                ) {
+                                    drawDashedPolylineNative(
+                                        nativeCanvas = this,
+                                        pts = item.dashPolyline,
+                                        lineStyle = item.lineStyle,
+                                        strokeWidthUnits = item.strokeWidthUnits,
+                                        colorArgb = item.displayColorArgb,
+                                        dashPath = dashPath,
+                                        dashPaint = dashPaint,
+                                        cache = dashEffectCache,
+                                    )
+                                } else {
+                                    renderer.draw(
+                                        canvas = this,
+                                        stroke = item.displayStroke,
+                                        strokeToScreenTransform = worldToScreenMatrix,
+                                    )
+                                }
                             }
                         }
                         pendingStrokes.fastForEach { pending ->
                             if (pending.layer == InkLayer.INK) {
-                                renderer.draw(
-                                    canvas = this,
-                                    stroke = pending.stroke,
-                                    strokeToScreenTransform = worldToScreenMatrix,
-                                )
+                                if ((pending.lineStyle == LineStyle.DASHED || pending.lineStyle == LineStyle.DASH_DOT) &&
+                                    pending.dashPolyline != null && pending.dashPolyline.size >= 2
+                                ) {
+                                    drawDashedPolylineNative(
+                                        nativeCanvas = this,
+                                        pts = pending.dashPolyline,
+                                        lineStyle = pending.lineStyle,
+                                        strokeWidthUnits = pending.strokeWidthUnits,
+                                        colorArgb = pending.displayColorArgb,
+                                        dashPath = dashPath,
+                                        dashPaint = dashPaint,
+                                        cache = dashEffectCache,
+                                    )
+                                } else {
+                                    renderer.draw(
+                                        canvas = this,
+                                        stroke = pending.stroke,
+                                        strokeToScreenTransform = worldToScreenMatrix,
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -405,11 +526,26 @@ fun DrawingSurface(
                                 if (visible) {
                                     withSave {
                                         concat(mat)
-                                        renderer.draw(
-                                            canvas = this,
-                                            stroke = item.displayStroke,
-                                            strokeToScreenTransform = mat,
-                                        )
+                                        if ((item.lineStyle == LineStyle.DASHED || item.lineStyle == LineStyle.DASH_DOT) &&
+                                            item.dashPolyline != null && item.dashPolyline.size >= 2
+                                        ) {
+                                            drawDashedPolylineNative(
+                                                nativeCanvas = this,
+                                                pts = item.dashPolyline,
+                                                lineStyle = item.lineStyle,
+                                                strokeWidthUnits = item.strokeWidthUnits,
+                                                colorArgb = item.displayColorArgb,
+                                                dashPath = dashPath,
+                                                dashPaint = dashPaint,
+                                                cache = dashEffectCache,
+                                            )
+                                        } else {
+                                            renderer.draw(
+                                                canvas = this,
+                                                stroke = item.displayStroke,
+                                                strokeToScreenTransform = mat,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -418,11 +554,57 @@ fun DrawingSurface(
                             if (pending.layer == InkLayer.INK) {
                                 withSave {
                                     concat(worldToScreenMatrix)
-                                    renderer.draw(
-                                        canvas = this,
-                                        stroke = pending.stroke,
-                                        strokeToScreenTransform = worldToScreenMatrix,
-                                    )
+                                    if ((pending.lineStyle == LineStyle.DASHED || pending.lineStyle == LineStyle.DASH_DOT) &&
+                                        pending.dashPolyline != null && pending.dashPolyline.size >= 2
+                                    ) {
+                                        drawDashedPolylineNative(
+                                            nativeCanvas = this,
+                                            pts = pending.dashPolyline,
+                                            lineStyle = pending.lineStyle,
+                                            strokeWidthUnits = pending.strokeWidthUnits,
+                                            colorArgb = pending.displayColorArgb,
+                                            dashPath = dashPath,
+                                            dashPaint = dashPaint,
+                                            cache = dashEffectCache,
+                                        )
+                                    } else {
+                                        renderer.draw(
+                                            canvas = this,
+                                            stroke = pending.stroke,
+                                            strokeToScreenTransform = worldToScreenMatrix,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Layer 4b: Engineering stamp parametric labels (Maßlinie measurement, X-Y axis labels/ticks)
+                    if (stampLabels.isNotEmpty()) {
+                        stampLabels.fastForEach { label ->
+                            val isSelectedStamp = label.stampId in selectedStrokeIds
+                            val lx = label.worldX + if (isSelectedStamp) lassoDragOffsetWorld.x else 0f
+                            val ly = label.worldY + if (isSelectedStamp) lassoDragOffsetWorld.y else 0f
+                            if (lx in cullMinX..cullMaxX && ly in cullMinY..cullMaxY) {
+                                val scr = cameraState.worldToScreen(lx, ly)
+                                val textPx = (label.fontSizeUnits * scale).coerceIn(10f * density.density, 32f * density.density)
+                                stampLabelPaint.textSize = textPx
+                                stampLabelPaint.color = label.colorArgb
+                                nativeCanvas.withSave {
+                                    translate(scr.x, scr.y)
+                                    if (label.rotationDeg != 0f) rotate(label.rotationDeg)
+                                    if (isSelectedStamp && label.isInteractiveLabel) {
+                                        val tw = stampLabelPaint.measureText(label.text)
+                                        val padH = 6f * density.density
+                                        val padV = 3f * density.density
+                                        drawRoundRect(
+                                            color = archColors.primaryContainer.copy(alpha = 0.85f),
+                                            topLeft = Offset(-tw * 0.5f - padH, -textPx * 0.85f - padV),
+                                            size = Size(tw + 2f * padH, textPx * 1.15f + 2f * padV),
+                                            cornerRadius = CornerRadius(6f * density.density),
+                                        )
+                                    }
+                                    drawText(label.text, 0f, textPx * 0.15f, stampLabelPaint)
                                 }
                             }
                         }
@@ -460,57 +642,140 @@ fun DrawingSurface(
                     size = boxSize,
                     style = ComposeStrokeStyle(width = 1.5f * density.density, pathEffect = lassoDashEffect),
                 )
-                // Corner visual handles (DESIGN_SYSTEM §9.6) — shapes show their own control handles instead
-                val handleRadius = 5f * density.density
-                val corners = if (shapeHandlesWorld.isNotEmpty()) {
-                    shapeHandlesWorld.map {
-                        cameraState.worldToScreen(it.x + lassoDragOffsetWorld.x, it.y + lassoDragOffsetWorld.y)
+                // Corner / parametric visual handles (DESIGN_SYSTEM §9.6)
+                val handleRadius = 6f * density.density
+                if (handleItemsWorld.isNotEmpty()) {
+                    handleItemsWorld.forEach { h ->
+                        val scr = cameraState.worldToScreen(
+                            h.positionWorld.x + lassoDragOffsetWorld.x,
+                            h.positionWorld.y + lassoDragOffsetWorld.y,
+                        )
+                        val fillColor = when (h.kind) {
+                            HandleVisualKind.ENDPOINT -> archColors.surface
+                            HandleVisualKind.PARAMETRIC -> archColors.snapGuide
+                            HandleVisualKind.CORNER -> archColors.surface
+                        }
+                        val strokeColor = when (h.kind) {
+                            HandleVisualKind.ENDPOINT -> archColors.primary
+                            HandleVisualKind.PARAMETRIC -> archColors.surface
+                            HandleVisualKind.CORNER -> archColors.selectionStroke
+                        }
+                        val r = if (h.kind == HandleVisualKind.CORNER) handleRadius else handleRadius * 1.2f
+                        drawCircle(color = fillColor, radius = r, center = scr)
+                        drawCircle(
+                            color = strokeColor,
+                            radius = r,
+                            center = scr,
+                            style = ComposeStrokeStyle(width = 2f * density.density),
+                        )
                     }
                 } else {
-                    listOf(
-                        tl,
-                        Offset(br.x, tl.y),
-                        Offset(tl.x, br.y),
-                        br,
-                    )
-                }
-                corners.forEach { corner ->
-                    drawCircle(color = archColors.surface, radius = handleRadius, center = corner)
-                    drawCircle(
-                        color = archColors.selectionStroke,
-                        radius = handleRadius,
-                        center = corner,
-                        style = ComposeStrokeStyle(width = 1.5f * density.density),
-                    )
+                    val corners = if (shapeHandlesWorld.isNotEmpty()) {
+                        shapeHandlesWorld.map {
+                            cameraState.worldToScreen(it.x + lassoDragOffsetWorld.x, it.y + lassoDragOffsetWorld.y)
+                        }
+                    } else {
+                        listOf(
+                            tl,
+                            Offset(br.x, tl.y),
+                            Offset(tl.x, br.y),
+                            br,
+                        )
+                    }
+                    corners.forEach { corner ->
+                        drawCircle(color = archColors.surface, radius = handleRadius, center = corner)
+                        drawCircle(
+                            color = archColors.selectionStroke,
+                            radius = handleRadius,
+                            center = corner,
+                            style = ComposeStrokeStyle(width = 1.5f * density.density),
+                        )
+                    }
                 }
 
-                // Stamp / selection rotation handle (24 dp above top-center, DESIGN_SYSTEM §9.6)
-                if (rotationHandleWorld != null) {
-                    val topCenter = Offset((tl.x + br.x) * 0.5f, tl.y)
-                    val rotScreen = cameraState.worldToScreen(
-                        rotationHandleWorld.x + lassoDragOffsetWorld.x,
-                        rotationHandleWorld.y + lassoDragOffsetWorld.y,
+                // External Side Move Handle + External Rotation Handle for selected engineering stamps
+                if (isSingleStampSelected) {
+                    val sideOffsetPx = 42f * density.density
+                    val placeOnLeft = (br.x + sideOffsetPx + 24f * density.density) > size.width
+                    val moveAnchorX = if (placeOnLeft) tl.x else br.x
+                    val moveScr = Offset(
+                        x = if (placeOnLeft) tl.x - sideOffsetPx else br.x + sideOffsetPx,
+                        y = (tl.y + br.y) * 0.5f,
                     )
+                    drawLine(
+                        color = archColors.selectionStroke,
+                        start = Offset(moveAnchorX, moveScr.y),
+                        end = moveScr,
+                        strokeWidth = 1.5f * density.density,
+                    )
+                    val gripR = 14f * density.density
+                    drawCircle(color = Color.Black.copy(alpha = 0.14f), radius = gripR, center = Offset(moveScr.x, moveScr.y + 1.5f * density.density))
+                    drawCircle(color = archColors.surface, radius = gripR, center = moveScr)
+                    drawCircle(
+                        color = archColors.primary,
+                        radius = gripR,
+                        center = moveScr,
+                        style = ComposeStrokeStyle(width = 2f * density.density),
+                    )
+                    // 4-way move crosshair arrows inside the side move grip
+                    val arm = 6.5f * density.density
+                    val tip = 2.5f * density.density
+                    drawLine(archColors.primary, Offset(moveScr.x - arm, moveScr.y), Offset(moveScr.x + arm, moveScr.y), strokeWidth = 1.6f * density.density, cap = StrokeCap.Round)
+                    drawLine(archColors.primary, Offset(moveScr.x, moveScr.y - arm), Offset(moveScr.x, moveScr.y + arm), strokeWidth = 1.6f * density.density, cap = StrokeCap.Round)
+                    drawLine(archColors.primary, Offset(moveScr.x - arm + tip, moveScr.y - tip), Offset(moveScr.x - arm, moveScr.y), strokeWidth = 1.6f * density.density, cap = StrokeCap.Round)
+                    drawLine(archColors.primary, Offset(moveScr.x - arm + tip, moveScr.y + tip), Offset(moveScr.x - arm, moveScr.y), strokeWidth = 1.6f * density.density, cap = StrokeCap.Round)
+                    drawLine(archColors.primary, Offset(moveScr.x + arm - tip, moveScr.y - tip), Offset(moveScr.x + arm, moveScr.y), strokeWidth = 1.6f * density.density, cap = StrokeCap.Round)
+                    drawLine(archColors.primary, Offset(moveScr.x + arm - tip, moveScr.y + tip), Offset(moveScr.x + arm, moveScr.y), strokeWidth = 1.6f * density.density, cap = StrokeCap.Round)
+                    drawLine(archColors.primary, Offset(moveScr.x - tip, moveScr.y - arm + tip), Offset(moveScr.x, moveScr.y - arm), strokeWidth = 1.6f * density.density, cap = StrokeCap.Round)
+                    drawLine(archColors.primary, Offset(moveScr.x + tip, moveScr.y - arm + tip), Offset(moveScr.x, moveScr.y - arm), strokeWidth = 1.6f * density.density, cap = StrokeCap.Round)
+                    drawLine(archColors.primary, Offset(moveScr.x - tip, moveScr.y + arm - tip), Offset(moveScr.x, moveScr.y + arm), strokeWidth = 1.6f * density.density, cap = StrokeCap.Round)
+                    drawLine(archColors.primary, Offset(moveScr.x + tip, moveScr.y + arm - tip), Offset(moveScr.x, moveScr.y + arm), strokeWidth = 1.6f * density.density, cap = StrokeCap.Round)
+                }
+
+                // Stamp / selection rotation handle (offset cleanly above top-center, DESIGN_SYSTEM §9.6)
+                if (rotationHandleWorld != null || isSingleStampSelected) {
+                    val topCenter = Offset((tl.x + br.x) * 0.5f, tl.y)
+                    val rotScreen = if (isSingleStampSelected) {
+                        Offset(topCenter.x, (tl.y - 38f * density.density).coerceAtLeast(24f * density.density))
+                    } else {
+                        cameraState.worldToScreen(
+                            rotationHandleWorld!!.x + lassoDragOffsetWorld.x,
+                            rotationHandleWorld.y + lassoDragOffsetWorld.y,
+                        )
+                    }
                     drawLine(
                         color = archColors.selectionStroke,
                         start = topCenter,
                         end = rotScreen,
                         strokeWidth = 1.5f * density.density,
                     )
-                    drawCircle(color = archColors.surface, radius = handleRadius * 1.1f, center = rotScreen)
+                    val rotR = if (isSingleStampSelected) 13f * density.density else handleRadius * 1.1f
+                    drawCircle(color = archColors.surface, radius = rotR, center = rotScreen)
                     drawCircle(
                         color = archColors.primary,
-                        radius = handleRadius * 1.1f,
+                        radius = rotR,
                         center = rotScreen,
-                        style = ComposeStrokeStyle(width = 1.75f * density.density),
+                        style = ComposeStrokeStyle(width = 2f * density.density),
                     )
+                    if (isSingleStampSelected) {
+                        val arcR = 5.5f * density.density
+                        drawArc(
+                            color = archColors.primary,
+                            startAngle = -40f,
+                            sweepAngle = 250f,
+                            useCenter = false,
+                            topLeft = Offset(rotScreen.x - arcR, rotScreen.y - arcR),
+                            size = Size(arcR * 2f, arcR * 2f),
+                            style = ComposeStrokeStyle(width = 1.6f * density.density, cap = StrokeCap.Round),
+                        )
+                    }
                     val badge = transformBadgeText
                     if (badge != null) {
                         val textW = badgePaint.measureText(badge)
                         val padH = 8f * density.density
                         val pillH = 24f * density.density
                         val left = (rotScreen.x - textW * 0.5f - padH).coerceIn(4f, (size.width - textW - 2 * padH - 4f).coerceAtLeast(4f))
-                        val top = (rotScreen.y - pillH - 12f * density.density).coerceAtLeast(4f)
+                        val top = (rotScreen.y - pillH - 16f * density.density).coerceAtLeast(4f)
                         drawRoundRect(
                             color = archColors.snapGuide.copy(alpha = 0.90f),
                             topLeft = Offset(left, top),
@@ -580,6 +845,8 @@ fun DrawingSurface(
             rulerState = rulerState,
             liveStrokeState = rulerLiveStrokeState,
             activeStrokeColor = activeStrokeColor,
+            activeLineStyle = activeLineStyle,
+            activeStrokeWidthUnits = activeStrokeWidthUnits,
             cameraState = cameraState,
         )
 
@@ -599,6 +866,9 @@ fun DrawingSurface(
                 pointerEventToWorldTransform = pointerToWorldMatrix,
                 textureBitmapStore = textureStore,
                 onStrokesFinished = { finished ->
+                    if (routerState.consumeSuppressFinishedWetStroke()) {
+                        return@InProgressStrokes
+                    }
                     val layer = if (latestIsHighlighter) InkLayer.HIGHLIGHT else InkLayer.INK
                     val rev = latestRevision
                     val snapped = if (latestIsHighlighter) null else routerState.consumeSnappedShape()
@@ -634,7 +904,23 @@ fun DrawingSurface(
                     // Synchronous same-frame Snapshot State handoff (ZERO flicker!)
                     val discarded = latestOnFinished(finalStrokes)
                     if (!discarded) {
-                        pendingStrokes = pendingStrokes + finalStrokes.map { PendingWetStroke(it, layer, rev) }
+                        val curStyle = latestActiveLineStyle
+                        val curColorArgb = latestActiveStrokeColor.toArgb()
+                        val curWidthUnits = latestActiveStrokeWidth
+                        val needsDashPath = (layer == InkLayer.INK) &&
+                            (curStyle == LineStyle.DASHED || curStyle == LineStyle.DASH_DOT)
+                        pendingStrokes = pendingStrokes + finalStrokes.map { stroke ->
+                            val pts = if (needsDashPath) GeometryStrokeFactory.strokeInputPoints(stroke) else null
+                            PendingWetStroke(
+                                stroke = stroke,
+                                layer = layer,
+                                submittedAtRevision = rev,
+                                lineStyle = if (needsDashPath) curStyle else LineStyle.SOLID,
+                                displayColorArgb = curColorArgb,
+                                strokeWidthUnits = curWidthUnits,
+                                dashPolyline = pts,
+                            )
+                        }
                     }
                 },
             )
@@ -642,16 +928,114 @@ fun DrawingSurface(
 
         // Layer 7 (Top sibling): InputRouter with sibling fallthrough (Spike S-1)
         // Placed AFTER InProgressStrokes so Compose hit-tests it FIRST in Initial pass.
+        val activeHandleDragMode = remember { mutableStateOf(ActiveExternalHandle.NONE) }
+        val activeLabelTapStampId = remember { mutableStateOf<String?>(null) }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInputWithSiblingFallthrough(Unit) {
+                    fun hitExternalHandle(screenPos: Offset): ActiveExternalHandle {
+                        val bounds = latestSelectionBounds ?: return ActiveExternalHandle.NONE
+                        val vp = latestViewportSize
+                        val hitPx = 28f * density.density
+                        val worldPt = cameraState.screenToWorld(screenPos.x, screenPos.y)
+                        val hitWorld = hitPx / cameraState.worldToScreenScale.coerceAtLeast(1e-4f)
+
+                        if (latestIsSingleStampSelected) {
+                            val tl = cameraState.worldToScreen(bounds.left, bounds.top)
+                            val br = cameraState.worldToScreen(bounds.right, bounds.bottom)
+                            val sideOffsetPx = 42f * density.density
+                            val placeOnLeft = (br.x + sideOffsetPx + 24f * density.density) > vp.width.toFloat()
+                            val moveScr = Offset(
+                                x = if (placeOnLeft) tl.x - sideOffsetPx else br.x + sideOffsetPx,
+                                y = (tl.y + br.y) * 0.5f,
+                            )
+                            if (kotlin.math.hypot((screenPos.x - moveScr.x).toDouble(), (screenPos.y - moveScr.y).toDouble()) <= hitPx) {
+                                return ActiveExternalHandle.MOVE
+                            }
+                            val rotScr = Offset(
+                                x = (tl.x + br.x) * 0.5f,
+                                y = (tl.y - 38f * density.density).coerceAtLeast(24f * density.density),
+                            )
+                            if (kotlin.math.hypot((screenPos.x - rotScr.x).toDouble(), (screenPos.y - rotScr.y).toDouble()) <= hitPx) {
+                                return ActiveExternalHandle.ROTATE
+                            }
+                        }
+
+                        // Check parametric / shape handles when an item is selected
+                        if (latestSelectedIds.isNotEmpty()) {
+                            val handles = if (latestHandleItems.isNotEmpty()) {
+                                latestHandleItems.map { it.positionWorld }
+                            } else {
+                                latestShapeHandles
+                            }
+                            val hitParam = handles.any { h ->
+                                kotlin.math.hypot((h.x - worldPt.x).toDouble(), (h.y - worldPt.y).toDouble()) <= hitWorld
+                            }
+                            if (hitParam) return ActiveExternalHandle.PARAMETRIC
+
+                            // Check tappable dimension label on selected Maßlinie
+                            val hitLabel = latestStampLabels.firstOrNull { lbl ->
+                                lbl.isInteractiveLabel &&
+                                    lbl.stampId in latestSelectedIds &&
+                                    kotlin.math.hypot((lbl.worldX - worldPt.x).toDouble(), (lbl.worldY - worldPt.y).toDouble()) <= hitWorld * 1.4f
+                            }
+                            if (hitLabel != null) {
+                                activeLabelTapStampId.value = hitLabel.stampId
+                                return ActiveExternalHandle.LABEL_TAP
+                            }
+                        }
+                        return ActiveExternalHandle.NONE
+                    }
+
                     val callbacks = InputRouterState.Callbacks(
                         isStylusInkingTool = { latestIsInking },
                         isHighlighterTool = { latestIsHighlighter },
                         isLassoTool = { latestIsLasso },
                         isEraserTool = { latestIsEraser },
                         screenToWorld = { offset -> cameraState.screenToWorld(offset.x, offset.y) },
+                        isPointInChromeOverlay = { pos -> latestIsPointInChromeOverlay(pos) },
+                        hitTestSelectionHandle = { pos -> hitExternalHandle(pos) != ActiveExternalHandle.NONE },
+                        onSelectionHandleDown = { pos ->
+                            val mode = hitExternalHandle(pos)
+                            activeHandleDragMode.value = mode
+                            val worldPt = cameraState.screenToWorld(pos.x, pos.y)
+                            val hitWorld = 28f * density.density / cameraState.worldToScreenScale.coerceAtLeast(1e-4f)
+                            when (mode) {
+                                ActiveExternalHandle.MOVE -> latestOnExternalMoveDown(worldPt)
+                                ActiveExternalHandle.ROTATE -> latestOnExternalRotateDown(worldPt)
+                                ActiveExternalHandle.PARAMETRIC -> {
+                                    if (!latestOnParametricDown(worldPt, hitWorld)) {
+                                        latestOnLassoDown(worldPt, hitWorld)
+                                    }
+                                }
+                                ActiveExternalHandle.LABEL_TAP -> Unit
+                                ActiveExternalHandle.NONE -> Unit
+                            }
+                        },
+                        onSelectionHandleMove = { pos ->
+                            val worldPt = cameraState.screenToWorld(pos.x, pos.y)
+                            when (activeHandleDragMode.value) {
+                                ActiveExternalHandle.MOVE -> latestOnExternalMoveMove(worldPt)
+                                ActiveExternalHandle.ROTATE -> latestOnExternalRotateMove(worldPt)
+                                ActiveExternalHandle.PARAMETRIC -> latestOnParametricMove(worldPt)
+                                ActiveExternalHandle.LABEL_TAP, ActiveExternalHandle.NONE -> Unit
+                            }
+                        },
+                        onSelectionHandleUp = {
+                            when (activeHandleDragMode.value) {
+                                ActiveExternalHandle.MOVE -> latestOnExternalMoveUp()
+                                ActiveExternalHandle.ROTATE -> latestOnExternalRotateUp()
+                                ActiveExternalHandle.PARAMETRIC -> latestOnParametricUp()
+                                ActiveExternalHandle.LABEL_TAP -> {
+                                    activeLabelTapStampId.value?.let { latestOnDimensionLabelTapped(it) }
+                                    activeLabelTapStampId.value = null
+                                }
+                                ActiveExternalHandle.NONE -> Unit
+                            }
+                            activeHandleDragMode.value = ActiveExternalHandle.NONE
+                        },
                         onStylusDown = { latestOnStylusDown() },
                         onEraseStart = { pos ->
                             eraserCursorScreen.value = pos
@@ -769,7 +1153,20 @@ fun DrawingSurface(
                             val rev = latestRevision
                             val displayStroke = latestOnRulerStrokeFinished(samples)
                             if (displayStroke != null) {
-                                pendingStrokes = pendingStrokes + PendingWetStroke(displayStroke, InkLayer.INK, rev)
+                                val curStyle = latestActiveLineStyle
+                                val curColorArgb = latestActiveStrokeColor.toArgb()
+                                val curWidthUnits = latestActiveStrokeWidth
+                                val needsDashPath = (curStyle == LineStyle.DASHED || curStyle == LineStyle.DASH_DOT)
+                                val pts = if (needsDashPath) GeometryStrokeFactory.strokeInputPoints(displayStroke) else null
+                                pendingStrokes = pendingStrokes + PendingWetStroke(
+                                    stroke = displayStroke,
+                                    layer = InkLayer.INK,
+                                    submittedAtRevision = rev,
+                                    lineStyle = if (needsDashPath) curStyle else LineStyle.SOLID,
+                                    displayColorArgb = curColorArgb,
+                                    strokeWidthUnits = curWidthUnits,
+                                    dashPolyline = pts,
+                                )
                             }
                         },
                     )
@@ -801,12 +1198,55 @@ fun DrawingSurface(
 @OptIn(ExperimentalCustomShapeWorkflowApi::class)
 private fun cancelActiveWetStrokes(view: View) {
     when (view) {
-        is InProgressShapesView<*, *, *> -> view.cancelUnfinishedShapes()
-        is InProgressStrokesView -> view.cancelUnfinishedStrokes()
+        is InProgressShapesView<*, *, *> -> {
+            view.cancelUnfinishedShapes()
+            view.invalidate()
+        }
+        is InProgressStrokesView -> {
+            view.cancelUnfinishedStrokes()
+            view.invalidate()
+        }
         is ViewGroup -> {
             for (i in 0 until view.childCount) {
                 cancelActiveWetStrokes(view.getChildAt(i))
             }
         }
     }
+}
+
+private enum class ActiveExternalHandle {
+    NONE,
+    MOVE,
+    ROTATE,
+    PARAMETRIC,
+    LABEL_TAP,
+}
+
+private fun drawDashedPolylineNative(
+    nativeCanvas: android.graphics.Canvas,
+    pts: List<Point2D>,
+    lineStyle: LineStyle,
+    strokeWidthUnits: Float,
+    colorArgb: Int,
+    dashPath: AndroidPath,
+    dashPaint: AndroidPaint,
+    cache: HashMap<Long, AndroidDashPathEffect>,
+) {
+    if (pts.size < 2) return
+    dashPath.reset()
+    dashPath.moveTo(pts[0].x, pts[0].y)
+    for (i in 1 until pts.size) {
+        dashPath.lineTo(pts[i].x, pts[i].y)
+    }
+    val w = strokeWidthUnits.coerceAtLeast(1.0f)
+    val key = (lineStyle.ordinal.toLong() shl 32) or (w * 100f).toLong()
+    val effect = cache.getOrPut(key) {
+        val intervals = DashedStrokeGeometry.dashIntervals(lineStyle, w)
+            ?: floatArrayOf(7.5f * w, 4.5f * w)
+        AndroidDashPathEffect(intervals, 0f)
+    }
+    dashPaint.color = colorArgb
+    dashPaint.strokeWidth = w
+    dashPaint.pathEffect = effect
+    nativeCanvas.drawPath(dashPath, dashPaint)
 }

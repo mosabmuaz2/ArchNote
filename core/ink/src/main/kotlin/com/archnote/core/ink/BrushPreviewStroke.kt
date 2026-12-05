@@ -1,6 +1,9 @@
 package com.archnote.core.ink
 
+import android.graphics.DashPathEffect as AndroidDashPathEffect
 import android.graphics.Matrix as AndroidMatrix
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Path as AndroidPath
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,8 +27,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.LocalArchNoteColors
 import com.archnote.core.designsystem.PaperPalettes
+import com.archnote.core.model.LineStyle
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.WorldUnits
+import com.archnote.core.sketch.DashedStrokeGeometry
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -39,6 +44,7 @@ fun BrushPreviewStroke(
     paperType: PaperType,
     textureStore: AppTextureBitmapStore,
     modifier: Modifier = Modifier,
+    lineStyle: LineStyle = LineStyle.SOLID,
 ) {
     val colors = LocalArchNoteColors.current
     val paperPalette = PaperPalettes.forPaper(paperType)
@@ -84,6 +90,15 @@ fun BrushPreviewStroke(
     }
 
     val matrix = remember { AndroidMatrix() }
+    val dashPath = remember { AndroidPath() }
+    val dashPaint = remember {
+        AndroidPaint().apply {
+            isAntiAlias = true
+            style = AndroidPaint.Style.STROKE
+            strokeCap = AndroidPaint.Cap.ROUND
+            strokeJoin = AndroidPaint.Join.ROUND
+        }
+    }
     val shape = RoundedCornerShape(ArchNoteRadius.radiusSm)
 
     Canvas(
@@ -105,11 +120,31 @@ fun BrushPreviewStroke(
 
         drawContext.canvas.nativeCanvas.withSave {
             concat(matrix)
-            renderer.draw(
-                canvas = this,
-                stroke = previewStroke,
-                strokeToScreenTransform = matrix,
-            )
+            val intervals = if (!isWideHighlighter) {
+                DashedStrokeGeometry.dashIntervals(lineStyle, brush.size.coerceAtLeast(2.2f))
+            } else {
+                null
+            }
+            if (intervals != null) {
+                val pts = GeometryStrokeFactory.strokeInputPoints(previewStroke)
+                if (pts.size >= 2) {
+                    dashPath.reset()
+                    dashPath.moveTo(pts[0].x, pts[0].y)
+                    for (i in 1 until pts.size) {
+                        dashPath.lineTo(pts[i].x, pts[i].y)
+                    }
+                    dashPaint.color = brush.colorIntArgb
+                    dashPaint.strokeWidth = brush.size.coerceAtLeast(2.2f)
+                    dashPaint.pathEffect = AndroidDashPathEffect(intervals, 0f)
+                    drawPath(dashPath, dashPaint)
+                }
+            } else {
+                renderer.draw(
+                    canvas = this,
+                    stroke = previewStroke,
+                    strokeToScreenTransform = matrix,
+                )
+            }
         }
     }
 }

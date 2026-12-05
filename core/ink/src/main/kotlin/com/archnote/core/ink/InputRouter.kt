@@ -41,6 +41,8 @@ enum class PointerRoute {
     STYLUS_LASSO,
     TOUCH_NAVIGATION,
     TOUCH_RULER_MANIPULATE,
+    CHROME_BLOCKED,
+    SELECTION_HANDLE_DRAG,
     IGNORED_PALM_OR_GRACE,
 }
 
@@ -61,6 +63,9 @@ class InputRouterState(
     @Volatile
     private var committedSnap: RecognizedShape? = null
 
+    @Volatile
+    private var suppressNextFinishedWetStroke: Boolean = false
+
     /** True while a dwell timer is armed, so the caller should poll [tick] even without pointer events. */
     val needsTick: Boolean get() = holdActive && snapShape == null && !holdTracker.fired
 
@@ -71,6 +76,13 @@ class InputRouterState(
         return s
     }
 
+    /** Returns (once) whether the next wet stroke finish callback came from a hold-to-snap cancellation. */
+    fun consumeSuppressFinishedWetStroke(): Boolean {
+        val v = suppressNextFinishedWetStroke
+        suppressNextFinishedWetStroke = false
+        return v
+    }
+
     fun tick(nowMs: Long, callbacks: Callbacks) {
         if (holdActive && snapShape == null && holdTracker.poll(nowMs)) trySnap(callbacks)
     }
@@ -79,6 +91,7 @@ class InputRouterState(
         if (!callbacks.isHoldToSnapEnabled()) return
         val shape = shapeRecognizer.recognize(holdPoints) ?: return
         snapShape = shape
+        suppressNextFinishedWetStroke = true
         callbacks.onCancelWetStroke()
         callbacks.onSnapHaptic()
         callbacks.onSnapPreview(SnapPreview(shape, badgeFor(shape)))
@@ -110,6 +123,7 @@ class InputRouterState(
         holdPoints.add(world)
         snapShape = null
         committedSnap = null
+        suppressNextFinishedWetStroke = false
         holdActive = true
         holdTracker.start(position.x, position.y, nowMs)
     }
@@ -283,6 +297,11 @@ class InputRouterState(
         val onRulerManipulateEnd: () -> Unit = {},
         val onRulerLiveStroke: (RulerLiveStroke?) -> Unit = {},
         val onRulerStrokeCommit: (List<ProjectedStrokeSample>) -> Unit = {},
+        val isPointInChromeOverlay: (Offset) -> Boolean = { false },
+        val hitTestSelectionHandle: (Offset) -> Boolean = { false },
+        val onSelectionHandleDown: (Offset) -> Unit = {},
+        val onSelectionHandleMove: (Offset) -> Unit = {},
+        val onSelectionHandleUp: () -> Unit = {},
     )
 
     fun processInitialPass(
@@ -306,15 +325,33 @@ class InputRouterState(
             val isUp = change.previousPressed && !change.pressed
 
             val route = if (isNewDown) {
-                var r = classifyNewPointer(
-                    change = change,
-                    motionEvent = motionEvent,
-                    nowMs = nowMs,
-                    isStylusInkingTool = callbacks.isStylusInkingTool(),
-                    isLassoTool = callbacks.isLassoTool(),
-                    isEraserTool = callbacks.isEraserTool(),
-                )
-                if (callbacks.isRulerVisible()) {
+                var r = if (callbacks.isPointInChromeOverlay(change.position)) {
+                    allowNextStylusBrush = false
+                    PointerRoute.CHROME_BLOCKED
+                } else {
+                    classifyNewPointer(
+                        change = change,
+                        motionEvent = motionEvent,
+                        nowMs = nowMs,
+                        isStylusInkingTool = callbacks.isStylusInkingTool(),
+                        isLassoTool = callbacks.isLassoTool(),
+                        isEraserTool = callbacks.isEraserTool(),
+                    )
+                }
+                if (r != PointerRoute.CHROME_BLOCKED &&
+                    r != PointerRoute.IGNORED_PALM_OR_GRACE &&
+                    r != PointerRoute.STYLUS_ERASER &&
+                    activeNavTouchPositions.isEmpty() &&
+                    activeRulerTouchPositions.isEmpty() &&
+                    callbacks.hitTestSelectionHandle(change.position)
+                ) {
+                    allowNextStylusBrush = false
+                    r = PointerRoute.SELECTION_HANDLE_DRAG
+                }
+                if (r != PointerRoute.CHROME_BLOCKED &&
+                    r != PointerRoute.SELECTION_HANDLE_DRAG &&
+                    callbacks.isRulerVisible()
+                ) {
                     val ruler = callbacks.getRulerState()
                     val worldPt = callbacks.screenToWorld(change.position)
                     if (r == PointerRoute.STYLUS_INK_FALLTHROUGH && !callbacks.isHighlighterTool()) {
@@ -337,7 +374,9 @@ class InputRouterState(
                     }
                 }
                 pointerRoutes[change.id] = r
-                if (change.type == PointerType.Stylus || change.type == PointerType.Eraser) {
+                if (r != PointerRoute.CHROME_BLOCKED &&
+                    (change.type == PointerType.Stylus || change.type == PointerType.Eraser)
+                ) {
                     stylusDownThisEvent = true
                 }
                 r
@@ -531,6 +570,33 @@ class InputRouterState(
                         callbacks.onLassoUp()
                         activeStylusPointers.remove(change.id)
                         lastStylusUpTimeMs = nowMs
+                        pointerRoutes.remove(change.id)
+                    }
+                }
+
+                PointerRoute.CHROME_BLOCKED -> {
+                    change.consume()
+                    if (isUp) {
+                        if (change.type == PointerType.Stylus || change.type == PointerType.Eraser) {
+                            activeStylusPointers.remove(change.id)
+                        }
+                        pointerRoutes.remove(change.id)
+                    }
+                }
+
+                PointerRoute.SELECTION_HANDLE_DRAG -> {
+                    change.consume()
+                    if (isNewDown) {
+                        callbacks.onSelectionHandleDown(change.position)
+                    } else if (change.pressed) {
+                        callbacks.onSelectionHandleMove(change.position)
+                    }
+                    if (isUp) {
+                        callbacks.onSelectionHandleUp()
+                        if (change.type == PointerType.Stylus || change.type == PointerType.Eraser) {
+                            activeStylusPointers.remove(change.id)
+                            lastStylusUpTimeMs = nowMs
+                        }
                         pointerRoutes.remove(change.id)
                     }
                 }

@@ -313,7 +313,26 @@ object ArchNoteBrushGenerator {
     }
 
     /**
-     * ISO 128-20 Dashed line (dash 12d, gap 3d) using discrete elongated capsules.
+     * Rotates elongated nibs (`scaleX > 1`) along the stroke's travel direction so dashes never
+     * turn into horizontal rungs when drawing vertically or at steep angles.
+     */
+    private fun travelDirectionRotationBehavior(): BrushBehavior = BrushBehavior(
+        terminalNode = TargetNode(
+            target = TargetNode.Target.ROTATION_OFFSET_IN_RADIANS,
+            targetModifierRangeStart = -Math.PI.toFloat(),
+            targetModifierRangeEnd = Math.PI.toFloat(),
+            input = SourceNode(
+                source = SourceNode.Source.DIRECTION_ABOUT_ZERO_IN_RADIANS,
+                sourceValueRangeStart = -Math.PI.toFloat(),
+                sourceValueRangeEnd = Math.PI.toFloat(),
+                sourceOutOfRangeBehavior = OutOfRange.CLAMP,
+            ),
+        ),
+    )
+
+    /**
+     * ISO 128-20 Dashed line (dash 12d, gap 3d) using discrete elongated capsules
+     * aligned strictly along stroke travel direction.
      */
     fun createDashedIsoFamily(): BrushFamily {
         val tip = BrushTip(
@@ -321,6 +340,7 @@ object ArchNoteBrushGenerator {
             scaleY = 1.0f,
             cornerRounding = 0.2f,
             particleGapDistanceScale = 9.0f,
+            behaviors = listOf(travelDirectionRotationBehavior()),
         )
         return BrushFamily(
             coats = listOf(BrushCoat(tip = tip, paint = BrushPaint(selfOverlap = SelfOverlap.DISCARD))),
@@ -329,7 +349,8 @@ object ArchNoteBrushGenerator {
     }
 
     /**
-     * ISO 128-20 Dash-Dot line (long dash coat + alternating dot coat).
+     * ISO 128-20 Dash-Dot line (long dash coat + alternating dot coat),
+     * aligned strictly along stroke travel direction.
      */
     fun createDashDotIsoFamily(): BrushFamily {
         val dashCoat = BrushCoat(
@@ -338,6 +359,7 @@ object ArchNoteBrushGenerator {
                 scaleY = 1.0f,
                 cornerRounding = 0.2f,
                 particleGapDistanceScale = 16.0f,
+                behaviors = listOf(travelDirectionRotationBehavior()),
             ),
             paint = BrushPaint(selfOverlap = SelfOverlap.DISCARD),
         )

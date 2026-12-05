@@ -52,6 +52,7 @@ internal object StampMapping {
             rotationDeg = entity.rotationDeg,
             scale = entity.scale,
             mirrored = entity.mirrored,
+            params = params,
         )
         val strokes = GeometryStrokeFactory.createStampStrokes(
             polylines = polylines,

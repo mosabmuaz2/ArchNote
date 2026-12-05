@@ -13,12 +13,15 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStrokeStyle
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
 import com.archnote.core.designsystem.LocalArchNoteColors
+import com.archnote.core.model.LineStyle
+import com.archnote.core.sketch.DashedStrokeGeometry
 import com.archnote.core.sketch.Point2D
 import com.archnote.core.sketch.RulerEdge
 import com.archnote.core.sketch.RulerMath
@@ -42,6 +45,8 @@ fun RulerOverlay(
     rulerState: State<RulerState>,
     liveStrokeState: State<RulerLiveStroke?>,
     activeStrokeColor: Color,
+    activeLineStyle: LineStyle = LineStyle.SOLID,
+    activeStrokeWidthUnits: Float = 3.5f,
     cameraState: CameraState,
     modifier: Modifier = Modifier,
 ) {
@@ -205,12 +210,25 @@ fun RulerOverlay(
         if (live != null) {
             val startScr = cameraState.worldToScreen(live.startWorld.x, live.startWorld.y)
             val endScr = cameraState.worldToScreen(live.endWorld.x, live.endWorld.y)
+            val strokePx = (activeStrokeWidthUnits * scale).coerceAtLeast(2.0f * density.density)
+            val pathEffect = when (activeLineStyle) {
+                LineStyle.DASHED, LineStyle.DASH_DOT -> {
+                    val intervals = DashedStrokeGeometry.dashIntervals(activeLineStyle, strokePx)
+                    intervals?.let { PathEffect.dashPathEffect(it, 0f) }
+                }
+                LineStyle.DOTTED -> PathEffect.dashPathEffect(
+                    floatArrayOf(0.1f * strokePx, 3.2f * strokePx),
+                    0f,
+                )
+                LineStyle.SOLID -> null
+            }
             drawLine(
                 color = activeStrokeColor,
                 start = startScr,
                 end = endScr,
-                strokeWidth = (2.5f * density.density),
+                strokeWidth = strokePx,
                 cap = StrokeCap.Round,
+                pathEffect = pathEffect,
             )
             val midX = (startScr.x + endScr.x) * 0.5f
             val midY = ((startScr.y + endScr.y) * 0.5f - 28f * density.density).coerceAtLeast(24f * density.density)

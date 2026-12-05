@@ -86,6 +86,13 @@ data class StampParams(
     val sizeUnits: Float = DinFinelinerWidths.DEFAULT_UNITS,
     val lineStyle: LineStyle = LineStyle.SOLID,
     val label: String? = null,
+    val spanUnits: Float? = null,
+    val heightUnits: Float? = null,
+    val xLengthUnits: Float? = null,
+    val yLengthUnits: Float? = null,
+    val showTicks: Boolean = false,
+    val radiusUnits: Float? = null,
+    val clockwise: Boolean = true,
 )
 
 @Serializable
