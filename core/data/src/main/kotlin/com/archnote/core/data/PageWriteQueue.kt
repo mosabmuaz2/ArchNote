@@ -5,6 +5,7 @@ import com.archnote.core.common.DefaultDispatcher
 import com.archnote.core.common.IoDispatcher
 import com.archnote.core.database.dao.PageContentDao
 import com.archnote.core.database.entity.StrokeEntity
+import com.archnote.core.domain.EngineeringStamp
 import com.archnote.core.domain.InkStroke
 import com.archnote.core.domain.PageDiff
 import com.archnote.core.domain.VectorShape
@@ -121,13 +122,24 @@ class PageWriteQueue @Inject constructor(
             batch.shapeDeletes.remove(shape.id)
             batch.shapeUpserts[shape.id] = shape
         }
+        for (removedId in diff.removedStampIds) {
+            batch.stampUpserts.remove(removedId)
+            batch.stampDeletes.add(removedId)
+        }
+        for (stamp in diff.addedStamps + diff.updatedStamps) {
+            batch.stampDeletes.remove(stamp.id)
+            batch.stampUpserts[stamp.id] = stamp
+        }
     }
 
     private suspend fun persistBatch(batch: MutablePageBatch) {
-        val entities = withContext(defaultDispatcher) {
-            batch.upserts.values.map { stroke -> stroke.toEntity(batch.pageId) }
+        val (entities, shapeEntities, stampEntities) = withContext(defaultDispatcher) {
+            Triple(
+                batch.upserts.values.map { stroke -> stroke.toEntity(batch.pageId) },
+                batch.shapeUpserts.values.map { ShapeMapping.toEntity(batch.pageId, it) },
+                batch.stampUpserts.values.map { StampMapping.toEntity(batch.pageId, it) },
+            )
         }
-        val shapeEntities = batch.shapeUpserts.values.map { ShapeMapping.toEntity(batch.pageId, it) }
         withContext(ioDispatcher) {
             pageContentDao.applyContentDiff(
                 pageId = batch.pageId,
@@ -135,6 +147,8 @@ class PageWriteQueue @Inject constructor(
                 strokeIdsToDelete = batch.deletes.toList(),
                 shapesToUpsert = shapeEntities,
                 shapeIdsToDelete = batch.shapeDeletes.toList(),
+                stampsToUpsert = stampEntities,
+                stampIdsToDelete = batch.stampDeletes.toList(),
                 nextZIndex = batch.nextZIndex,
                 now = clock.nowMillis(),
             )
@@ -167,6 +181,8 @@ class PageWriteQueue @Inject constructor(
         val deletes: LinkedHashSet<String> = LinkedHashSet(),
         val shapeUpserts: LinkedHashMap<String, VectorShape> = LinkedHashMap(),
         val shapeDeletes: LinkedHashSet<String> = LinkedHashSet(),
+        val stampUpserts: LinkedHashMap<String, EngineeringStamp> = LinkedHashMap(),
+        val stampDeletes: LinkedHashSet<String> = LinkedHashSet(),
     )
 
     companion object {

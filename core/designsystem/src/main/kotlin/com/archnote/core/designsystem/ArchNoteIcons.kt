@@ -435,4 +435,46 @@ object ArchNoteIcons {
             }
         }
     }
+
+    val Ruler: ImageVector by lazy {
+        icon("Ruler") {
+            strokePath {
+                moveTo(3.5f, 15.5f)
+                lineTo(15.5f, 3.5f)
+                lineTo(20.5f, 8.5f)
+                lineTo(8.5f, 20.5f)
+                close()
+                moveTo(13f, 6f)
+                lineTo(14.8f, 7.8f)
+                moveTo(10.5f, 8.5f)
+                lineTo(12f, 10f)
+                moveTo(8f, 11f)
+                lineTo(9.8f, 12.8f)
+                moveTo(5.5f, 13.5f)
+                lineTo(7f, 15f)
+            }
+        }
+    }
+
+    val Stamps: ImageVector by lazy {
+        icon("Stamps") {
+            // Fixed-support triangle + hatched ground glyph
+            strokePath {
+                moveTo(12f, 5f)
+                lineTo(6.5f, 15f)
+                horizontalLineTo(17.5f)
+                close()
+                moveTo(4f, 15f)
+                horizontalLineTo(20f)
+                moveTo(7f, 15f)
+                lineTo(5f, 18.5f)
+                moveTo(11f, 15f)
+                lineTo(9f, 18.5f)
+                moveTo(15f, 15f)
+                lineTo(13f, 18.5f)
+                moveTo(19f, 15f)
+                lineTo(17f, 18.5f)
+            }
+        }
+    }
 }

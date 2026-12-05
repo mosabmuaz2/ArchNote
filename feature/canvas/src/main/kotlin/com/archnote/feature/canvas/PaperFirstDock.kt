@@ -68,6 +68,7 @@ import com.archnote.core.model.WorkspaceMode
 fun FloatingPenDock(
     state: EditorChromeUiState,
     isPinned: Boolean,
+    isStampPickerOpen: Boolean,
     anchor: DockAnchor,
     isCompact: Boolean,
     displayInkMapper: DisplayInkMapper,
@@ -76,7 +77,9 @@ fun FloatingPenDock(
     onHighlighterClick: () -> Unit,
     onEraserClick: () -> Unit,
     onLassoClick: () -> Unit,
+    onRulerClick: () -> Unit,
     onLineStyleClick: () -> Unit,
+    onStampsClick: () -> Unit,
     onQuickColorClick: (Int) -> Unit,
     onTogglePin: () -> Unit,
     modifier: Modifier = Modifier,
@@ -84,8 +87,16 @@ fun FloatingPenDock(
     val isVertical = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
     val colors = LocalArchNoteColors.current
     val activeSlot = state.activePenSlot
-    val showLineStyle = state.workspaceMode == WorkspaceMode.ENGINEERING &&
-        activeSlot != null && activeSlot.supportsLineStyle()
+    val isEngineering = state.workspaceMode == WorkspaceMode.ENGINEERING
+    val showLineStyle = isEngineering && activeSlot != null && activeSlot.supportsLineStyle()
+    val dockItemPad = if (isVertical) {
+        Modifier.padding(
+            start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
+            end = if (anchor == DockAnchor.LEFT) 12.dp else 0.dp,
+        )
+    } else {
+        Modifier.padding(top = 12.dp)
+    }
 
     // Quick color swatches: 5 iconic colors for pens, or 5 highlighter colors when Highlighter active
     val quickSwatches = remember(state.activeTool, state.activePenSlot?.colorArgb, state.highlighterColorArgb) {
@@ -222,32 +233,34 @@ fun FloatingPenDock(
                 onClick = onLassoClick,
             )
 
-            // Engineering cluster: Line Style when Ballpoint or Fineliner is active
-            if (showLineStyle) {
+            // Engineering cluster: Ruler, Line Style (when supported), & Stamps — Engineering Mode only
+            if (isEngineering) {
                 DockSeparator(
                     isVertical = isVertical,
-                    modifier = if (isVertical) {
-                        Modifier.padding(
-                            start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
-                            end = if (anchor == DockAnchor.LEFT) 12.dp else 0.dp,
-                        )
-                    } else {
-                        Modifier.padding(top = 12.dp)
-                    },
+                    modifier = dockItemPad,
                 )
                 DockIconButton(
-                    icon = lineStyleIcon(activeSlot.effectiveLineStyle()),
-                    contentDesc = "Line style ${activeSlot.effectiveLineStyle().name}",
-                    selected = false,
-                    onClick = onLineStyleClick,
-                    modifier = if (isVertical) {
-                        Modifier.padding(
-                            start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
-                            end = if (anchor == DockAnchor.LEFT) 12.dp else 0.dp,
-                        )
-                    } else {
-                        Modifier.padding(top = 12.dp)
-                    },
+                    icon = ArchNoteIcons.Ruler,
+                    contentDesc = if (state.isRulerVisible) "Hide drafting ruler" else "Show drafting ruler",
+                    selected = state.isRulerVisible,
+                    onClick = onRulerClick,
+                    modifier = dockItemPad,
+                )
+                if (showLineStyle) {
+                    DockIconButton(
+                        icon = lineStyleIcon(activeSlot.effectiveLineStyle()),
+                        contentDesc = "Line style ${activeSlot.effectiveLineStyle().name}",
+                        selected = false,
+                        onClick = onLineStyleClick,
+                        modifier = dockItemPad,
+                    )
+                }
+                DockIconButton(
+                    icon = ArchNoteIcons.Stamps,
+                    contentDesc = "Engineering stamps",
+                    selected = isStampPickerOpen,
+                    onClick = onStampsClick,
+                    modifier = dockItemPad,
                 )
             }
 

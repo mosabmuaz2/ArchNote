@@ -43,17 +43,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowWidthSizeClass
 import com.archnote.core.designsystem.ArchNoteGlassSurface
 import com.archnote.core.designsystem.ArchNoteIcons
+import com.archnote.core.designsystem.ArchNoteInkPalette
 import com.archnote.core.designsystem.ArchNoteMotion
 import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.ArchNoteSpacing
@@ -64,6 +68,8 @@ import com.archnote.core.ink.DrawingSurface
 import com.archnote.core.ink.LocalTextureStore
 import com.archnote.core.model.ActiveTool
 import com.archnote.core.model.DockAnchor
+import com.archnote.core.model.InkLayer
+import com.archnote.core.sketch.Point2D
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -88,9 +94,24 @@ fun EditorScreen(
 
     val chromeScope = rememberCoroutineScope()
     val chromeHolder = remember(chromeScope) { ChromeStateHolder(chromeScope) }
+    val viewportSizeHolder = remember { ViewportSizeHolder() }
+    val getViewportCenterWorld = remember(cameraState, viewportSizeHolder) {
+        {
+            val sz = viewportSizeHolder.size
+            if (sz.width > 0 && sz.height > 0) {
+                cameraState.screenToWorld(sz.width * 0.5f, sz.height * 0.5f)
+            } else {
+                Point2D(1050f, 1485f)
+            }
+        }
+    }
 
     CompositionLocalProvider(LocalTextureStore provides viewModel.textureStore) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { viewportSizeHolder.size = it },
+        ) {
             // Sibling 1: Dry + Wet Ink Canvas (reads ONLY pageRenderState — never recomposes on chrome changes!)
             EditorCanvasLayer(
                 viewModel = viewModel,
@@ -102,6 +123,7 @@ fun EditorScreen(
             EditorChromeOverlay(
                 viewModel = viewModel,
                 chromeHolder = chromeHolder,
+                getViewportCenterWorld = getViewportCenterWorld,
                 onNavigateBack = onNavigateBack,
                 onOpenSettings = onOpenSettings,
             )
@@ -195,6 +217,10 @@ private fun EditorCanvasLayer(
     val pageState by viewModel.pageRenderState.collectAsStateWithLifecycle()
     val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
     val wetBrush by viewModel.currentWetBrush.collectAsStateWithLifecycle()
+    val trueColorArgb = chromeState.activePenSlot?.colorArgb ?: ArchNoteInkPalette.INK_BLACK
+    val activeStrokeColor = Color(
+        viewModel.displayInkMapper.mapColor(trueColorArgb, pageState.effectivePaper, InkLayer.INK),
+    )
 
     DrawingSurface(
         pageId = pageState.pageId,
@@ -205,6 +231,10 @@ private fun EditorCanvasLayer(
         lassoDragOffsetWorld = pageState.lassoDragOffsetWorld,
         activeLassoPolygonWorld = pageState.activeLassoPolygonWorld,
         shapeHandlesWorld = pageState.shapeHandlesWorld,
+        rotationHandleWorld = pageState.rotationHandleWorld,
+        transformBadgeText = pageState.transformBadgeText,
+        rulerState = viewModel.rulerState,
+        activeStrokeColor = activeStrokeColor,
         paperType = pageState.effectivePaper,
         templateType = pageState.template,
         pageWidthUnits = pageState.pageWidthUnits,
@@ -219,6 +249,14 @@ private fun EditorCanvasLayer(
         eraserRadiusUnits = chromeState.eraserSize.radiusUnits,
         onStrokesFinished = viewModel::onStrokesFinished,
         onShapeSnapped = viewModel::onShapeSnapped,
+        onRulerManipulateStart = {
+            chromeHolder.onChromeInteraction()
+            if (chromeHolder.activeSurface != TransientSurface.SelectionBar) {
+                chromeHolder.dismissSurface()
+            }
+        },
+        onRulerUpdate = viewModel::updateRuler,
+        onRulerStrokeFinished = viewModel::onRulerStrokeFinished,
         onStylusDown = {
             chromeHolder.onStylusDownOnCanvas(
                 mode = chromeState.workspaceMode,
@@ -246,6 +284,7 @@ private fun EditorCanvasLayer(
 private fun EditorChromeOverlay(
     viewModel: EditorViewModel,
     chromeHolder: ChromeStateHolder,
+    getViewportCenterWorld: () -> Point2D,
     onNavigateBack: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -469,6 +508,21 @@ private fun EditorChromeOverlay(
                             },
                         )
                     }
+                    TransientSurface.StampPicker -> {
+                        val rawColor = state.activePenSlot?.colorArgb
+                            ?: state.penSlots.firstOrNull()?.colorArgb
+                            ?: ArchNoteInkPalette.INK_BLACK
+                        val displayColor = Color(
+                            viewModel.displayInkMapper.mapColor(rawColor, state.effectivePaper, InkLayer.INK),
+                        )
+                        EngineeringStampPopover(
+                            activeInkColor = displayColor,
+                            onSelectStamp = { kind ->
+                                chromeHolder.dismissSurface()
+                                viewModel.placeStamp(kind, getViewportCenterWorld())
+                            },
+                        )
+                    }
                     TransientSurface.SelectionBar -> {
                         SelectionContextBar(
                             onRecolor = { argb -> viewModel.recolorSelection(argb) },
@@ -502,6 +556,7 @@ private fun EditorChromeOverlay(
         FloatingPenDock(
             state = state,
             isPinned = isPinned,
+            isStampPickerOpen = surface == TransientSurface.StampPicker,
             anchor = effectiveAnchor,
             isCompact = isCompact,
             displayInkMapper = viewModel.displayInkMapper,
@@ -543,8 +598,16 @@ private fun EditorChromeOverlay(
                 chromeHolder.dismissSurface()
                 viewModel.selectTool(ActiveTool.LASSO)
             },
+            onRulerClick = {
+                chromeHolder.onChromeInteraction()
+                chromeHolder.dismissSurface()
+                viewModel.toggleRuler(getViewportCenterWorld())
+            },
             onLineStyleClick = {
                 chromeHolder.toggleSurface(TransientSurface.LineStylePicker)
+            },
+            onStampsClick = {
+                chromeHolder.toggleSurface(TransientSurface.StampPicker)
             },
             onQuickColorClick = { argb ->
                 chromeHolder.onChromeInteraction()
@@ -594,4 +657,8 @@ private fun EditorChromeOverlay(
             )
         }
     }
+}
+
+private class ViewportSizeHolder {
+    var size: IntSize = IntSize.Zero
 }

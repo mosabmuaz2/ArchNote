@@ -6,6 +6,8 @@ import com.archnote.core.model.BrushKind
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.LineStyle
 import com.archnote.core.model.ShapeKind
+import com.archnote.core.model.StampKind
+import com.archnote.core.model.StampParams
 import com.archnote.core.sketch.Point2D
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.persistentListOf
@@ -57,11 +59,31 @@ data class VectorShape(
     val updatedAt: Long,
 ) : CanvasObject
 
+/**
+ * Editable architectural / mechanics vector stamp (Phase 2B, ADR-09).
+ * Parametric transform + params are source of truth; [render] holds synthesized TRUE-colour strokes.
+ */
+data class EngineeringStamp(
+    override val id: ObjectId,
+    override val zIndex: Long,
+    override val bounds: ImmutableBox,
+    val kind: StampKind,
+    val anchor: Point2D,
+    val rotationDeg: Float,
+    val scale: Float,
+    val mirrored: Boolean,
+    val params: StampParams,
+    val trueColorArgb: Int,
+    val render: List<Stroke>,
+    val updatedAt: Long,
+) : CanvasObject
+
 data class PageContent(
     val strokes: PersistentList<InkStroke> = persistentListOf(),
     val shapes: PersistentList<VectorShape> = persistentListOf(),
+    val stamps: PersistentList<EngineeringStamp> = persistentListOf(),
 ) {
-    val isEmpty: Boolean get() = strokes.isEmpty() && shapes.isEmpty()
+    val isEmpty: Boolean get() = strokes.isEmpty() && shapes.isEmpty() && stamps.isEmpty()
 }
 
 data class PageDiff(
@@ -73,25 +95,25 @@ data class PageDiff(
     val addedShapes: List<VectorShape> = emptyList(),
     val removedShapeIds: List<ObjectId> = emptyList(),
     val updatedShapes: List<VectorShape> = emptyList(),
+    val addedStamps: List<EngineeringStamp> = emptyList(),
+    val removedStampIds: List<ObjectId> = emptyList(),
+    val updatedStamps: List<EngineeringStamp> = emptyList(),
 ) {
     val isEmpty: Boolean
         get() = addedStrokes.isEmpty() && removedStrokeIds.isEmpty() && updatedStrokes.isEmpty() &&
-            addedShapes.isEmpty() && removedShapeIds.isEmpty() && updatedShapes.isEmpty()
+            addedShapes.isEmpty() && removedShapeIds.isEmpty() && updatedShapes.isEmpty() &&
+            addedStamps.isEmpty() && removedStampIds.isEmpty() && updatedStamps.isEmpty()
 
     companion object {
-        fun between(
-            pageId: String,
-            previous: PageContent,
-            current: PageContent,
-            nextZIndex: Long,
-        ): PageDiff {
-            val prevById = previous.strokes.associateBy { it.id }
-            val currById = current.strokes.associateBy { it.id }
-
-            val added = ArrayList<InkStroke>()
-            val updated = ArrayList<InkStroke>()
+        private fun <T : CanvasObject> diffLists(
+            previous: List<T>,
+            current: List<T>,
+        ): Triple<List<T>, List<ObjectId>, List<T>> {
+            val prevById = previous.associateBy { it.id }
+            val currById = current.associateBy { it.id }
+            val added = ArrayList<T>()
+            val updated = ArrayList<T>()
             val removed = ArrayList<ObjectId>()
-
             for ((id, curr) in currById) {
                 val prev = prevById[id]
                 if (prev == null) {
@@ -101,37 +123,33 @@ data class PageDiff(
                 }
             }
             for (id in prevById.keys) {
-                if (id !in currById) {
-                    removed.add(id)
-                }
+                if (id !in currById) removed.add(id)
             }
+            return Triple(added, removed, updated)
+        }
 
-            val prevShapes = previous.shapes.associateBy { it.id }
-            val currShapes = current.shapes.associateBy { it.id }
-            val addedShapes = ArrayList<VectorShape>()
-            val updatedShapes = ArrayList<VectorShape>()
-            val removedShapes = ArrayList<ObjectId>()
-            for ((id, curr) in currShapes) {
-                val prev = prevShapes[id]
-                if (prev == null) {
-                    addedShapes.add(curr)
-                } else if (prev !== curr && prev != curr) {
-                    updatedShapes.add(curr)
-                }
-            }
-            for (id in prevShapes.keys) {
-                if (id !in currShapes) removedShapes.add(id)
-            }
+        fun between(
+            pageId: String,
+            previous: PageContent,
+            current: PageContent,
+            nextZIndex: Long,
+        ): PageDiff {
+            val (addedStrokes, removedStrokes, updatedStrokes) = diffLists(previous.strokes, current.strokes)
+            val (addedShapes, removedShapes, updatedShapes) = diffLists(previous.shapes, current.shapes)
+            val (addedStamps, removedStamps, updatedStamps) = diffLists(previous.stamps, current.stamps)
 
             return PageDiff(
                 pageId = pageId,
-                addedStrokes = added,
-                removedStrokeIds = removed,
-                updatedStrokes = updated,
+                addedStrokes = addedStrokes,
+                removedStrokeIds = removedStrokes,
+                updatedStrokes = updatedStrokes,
                 nextZIndex = nextZIndex,
                 addedShapes = addedShapes,
                 removedShapeIds = removedShapes,
                 updatedShapes = updatedShapes,
+                addedStamps = addedStamps,
+                removedStampIds = removedStamps,
+                updatedStamps = updatedStamps,
             )
         }
     }

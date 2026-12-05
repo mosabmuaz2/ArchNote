@@ -10,6 +10,7 @@ import com.archnote.core.database.entity.NotebookEntity
 import com.archnote.core.database.entity.PageEntity
 import com.archnote.core.database.entity.PenSlotEntity
 import com.archnote.core.database.entity.ShapeEntity
+import com.archnote.core.database.entity.StampEntity
 import com.archnote.core.database.entity.StrokeEntity
 import com.archnote.core.database.entity.SubjectEntity
 import kotlinx.coroutines.flow.Flow
@@ -115,6 +116,15 @@ interface PageContentDao {
     @Query("DELETE FROM shapes WHERE id IN (:ids)")
     suspend fun deleteShapes(ids: List<String>)
 
+    @Query("SELECT * FROM stamps WHERE page_id = :pageId ORDER BY z_index ASC")
+    suspend fun loadStamps(pageId: String): List<StampEntity>
+
+    @Upsert
+    suspend fun upsertStamps(stamps: List<StampEntity>)
+
+    @Query("DELETE FROM stamps WHERE id IN (:ids)")
+    suspend fun deleteStamps(ids: List<String>)
+
     @Transaction
     suspend fun applyContentDiff(
         pageId: String,
@@ -122,13 +132,17 @@ interface PageContentDao {
         strokeIdsToDelete: List<String>,
         shapesToUpsert: List<ShapeEntity>,
         shapeIdsToDelete: List<String>,
+        stampsToUpsert: List<StampEntity> = emptyList(),
+        stampIdsToDelete: List<String> = emptyList(),
         nextZIndex: Long,
         now: Long,
     ) {
         strokeIdsToDelete.chunked(500).forEach { deleteStrokes(it) }
         shapeIdsToDelete.chunked(500).forEach { deleteShapes(it) }
+        stampIdsToDelete.chunked(500).forEach { deleteStamps(it) }
         if (strokesToUpsert.isNotEmpty()) upsertStrokes(strokesToUpsert)
         if (shapesToUpsert.isNotEmpty()) upsertShapes(shapesToUpsert)
+        if (stampsToUpsert.isNotEmpty()) upsertStamps(stampsToUpsert)
         bumpPageVersion(pageId, nextZIndex, now)
     }
 

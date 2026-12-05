@@ -3,12 +3,25 @@ package com.archnote.core.ink
 import androidx.ink.brush.Brush
 import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.brush.InputToolType
+import androidx.ink.geometry.ImmutableBox
+import androidx.ink.geometry.ImmutableVec
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
+import com.archnote.core.model.BrushKind
+import com.archnote.core.model.LineStyle
 import com.archnote.core.model.WorldUnits
 import com.archnote.core.sketch.Point2D
 import com.archnote.core.sketch.SketchGeometry
+import com.archnote.core.sketch.StampPolyline
+import kotlin.math.hypot
+
+data class ProjectedStrokeSample(
+    val x: Float,
+    val y: Float,
+    val pressure: Float,
+    val elapsedTimeMs: Long,
+)
 
 /**
  * Synthesizes immutable Ink [Stroke]s from parametric geometry or translated input batches
@@ -67,6 +80,110 @@ object GeometryStrokeFactory {
         }
         if (idx == 0L && vertices.isNotEmpty()) add(vertices.first())
         return Stroke(brush = brush, inputs = batch.toImmutable())
+    }
+
+    /**
+     * Builds a crisp [Stroke] from projected ruler samples, deduplicating sub-0.5-unit jitter,
+     * subdividing long straight spans every 5 world units (0.5 mm) with interpolated pressure/time,
+     * and ensuring strictly increasing timestamps for `androidx.ink`.
+     */
+    fun createProjectedStroke(
+        samples: List<ProjectedStrokeSample>,
+        brush: Brush,
+    ): Stroke {
+        val deduped = ArrayList<ProjectedStrokeSample>(samples.size)
+        for (i in samples.indices) {
+            val s = samples[i]
+            val prev = deduped.lastOrNull()
+            if (prev == null ||
+                i == samples.lastIndex ||
+                hypot((s.x - prev.x).toDouble(), (s.y - prev.y).toDouble()) >= 0.5
+            ) {
+                deduped.add(s)
+            }
+        }
+        val batch = MutableStrokeInputBatch()
+        var lastTimeMs = -1L
+        fun addSample(x: Float, y: Float, pressure: Float, desiredTimeMs: Long) {
+            val t = maxOf(desiredTimeMs, lastTimeMs + 1L)
+            lastTimeMs = t
+            batch.add(
+                type = InputToolType.STYLUS,
+                x = x,
+                y = y,
+                elapsedTimeMillis = t,
+                strokeUnitLengthCm = WorldUnits.STROKE_UNIT_LENGTH_CM,
+                pressure = pressure.coerceIn(0.05f, 1f),
+            )
+        }
+        if (deduped.size == 1) {
+            val s = deduped.first()
+            addSample(s.x, s.y, s.pressure, s.elapsedTimeMs)
+        } else if (deduped.size >= 2) {
+            val first = deduped.first()
+            addSample(first.x, first.y, first.pressure, first.elapsedTimeMs)
+            for (i in 1 until deduped.size) {
+                val a = deduped[i - 1]
+                val b = deduped[i]
+                val dist = hypot((b.x - a.x).toDouble(), (b.y - a.y).toDouble()).toFloat()
+                val steps = (dist / 5f).toInt().coerceAtLeast(1)
+                for (k in 1..steps) {
+                    val frac = k.toFloat() / steps.toFloat()
+                    val x = a.x + (b.x - a.x) * frac
+                    val y = a.y + (b.y - a.y) * frac
+                    val p = a.pressure + (b.pressure - a.pressure) * frac
+                    val dt = (b.elapsedTimeMs - a.elapsedTimeMs).coerceAtLeast(steps.toLong())
+                    val t = a.elapsedTimeMs + (dt * k) / steps
+                    addSample(x, y, p, t)
+                }
+            }
+        }
+        return Stroke(brush = brush, inputs = batch.toImmutable())
+    }
+
+    /**
+     * Synthesizes one TRUE-color [Stroke] per [StampPolyline] (ADR-09).
+     * Hatching sub-strokes (`widthMultiplier < 0.9f`) always use [LineStyle.SOLID] so ground hatches stay crisp.
+     */
+    fun createStampStrokes(
+        polylines: List<StampPolyline>,
+        brushKind: BrushKind,
+        lineStyle: LineStyle,
+        trueColorArgb: Int,
+        baseSizeUnits: Float,
+        brushRegistry: BrushRegistry,
+    ): List<Stroke> = polylines.mapNotNull { poly ->
+        if (poly.points.size < 2) return@mapNotNull null
+        val effectiveStyle = if (poly.widthMultiplier < 0.9f) LineStyle.SOLID else lineStyle
+        val size = (baseSizeUnits * poly.widthMultiplier).coerceAtLeast(1.8f)
+        val brush = brushRegistry.createBrush(
+            kind = brushKind,
+            lineStyle = effectiveStyle,
+            colorArgb = trueColorArgb,
+            sizeUnits = size,
+        ).second
+        createPolylineStroke(poly.points, brush)
+    }
+
+    fun unionBounds(strokes: List<Stroke>, fallback: ImmutableBox): ImmutableBox {
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        var any = false
+        for (s in strokes) {
+            val box = s.shape.computeBoundingBox() ?: continue
+            if (box.xMin < minX) minX = box.xMin
+            if (box.yMin < minY) minY = box.yMin
+            if (box.xMax > maxX) maxX = box.xMax
+            if (box.yMax > maxY) maxY = box.yMax
+            any = true
+        }
+        return if (any) {
+            ImmutableBox.fromTwoPoints(ImmutableVec(minX, minY), ImmutableVec(maxX, maxY))
+        } else {
+            fallback
+        }
     }
 
     /** Returns all stroke input positions in world coordinates (no down-sampling). */

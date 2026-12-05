@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.platform.LocalView
 import com.archnote.core.sketch.RecognizedShape
+import com.archnote.core.sketch.RulerState
 import com.archnote.core.sketch.ShapeGeometry
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -35,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -106,6 +109,10 @@ fun DrawingSurface(
     lassoDragOffsetWorld: Point2D,
     activeLassoPolygonWorld: ImmutableList<Point2D>,
     shapeHandlesWorld: ImmutableList<Point2D>,
+    rotationHandleWorld: Point2D? = null,
+    transformBadgeText: String? = null,
+    rulerState: State<RulerState>,
+    activeStrokeColor: Color = Color(0xFF1C1C1E),
     paperType: PaperType,
     templateType: TemplateType,
     pageWidthUnits: Float,
@@ -120,6 +127,9 @@ fun DrawingSurface(
     eraserRadiusUnits: Float,
     onStrokesFinished: (List<Stroke>) -> Boolean,
     onShapeSnapped: (RecognizedShape) -> Stroke?,
+    onRulerManipulateStart: () -> Unit,
+    onRulerUpdate: (RulerState) -> Unit,
+    onRulerStrokeFinished: (List<ProjectedStrokeSample>) -> Stroke?,
     onStylusDown: () -> Unit,
     onEraseStart: (Point2D) -> Unit,
     onEraseMove: (Point2D) -> Unit,
@@ -177,6 +187,7 @@ fun DrawingSurface(
 
     // Live hold-to-snap ghost (read in draw scope only)
     val snapPreviewState = remember { mutableStateOf<SnapPreview?>(null) }
+    val rulerLiveStrokeState = remember { mutableStateOf<RulerLiveStroke?>(null) }
     val snapPath = remember { Path() }
     val badgePaint = remember(density) {
         AndroidPaint().apply {
@@ -186,6 +197,9 @@ fun DrawingSurface(
         }
     }
     val latestOnShapeSnapped by rememberUpdatedState(onShapeSnapped)
+    val latestOnRulerManipulateStart by rememberUpdatedState(onRulerManipulateStart)
+    val latestOnRulerUpdate by rememberUpdatedState(onRulerUpdate)
+    val latestOnRulerStrokeFinished by rememberUpdatedState(onRulerStrokeFinished)
     val settleScope = rememberCoroutineScope()
     var settleJob by remember { mutableStateOf<Job?>(null) }
 
@@ -464,6 +478,43 @@ fun DrawingSurface(
                         style = ComposeStrokeStyle(width = 1.5f * density.density),
                     )
                 }
+
+                // Stamp / selection rotation handle (24 dp above top-center, DESIGN_SYSTEM §9.6)
+                if (rotationHandleWorld != null) {
+                    val topCenter = Offset((tl.x + br.x) * 0.5f, tl.y)
+                    val rotScreen = cameraState.worldToScreen(
+                        rotationHandleWorld.x + lassoDragOffsetWorld.x,
+                        rotationHandleWorld.y + lassoDragOffsetWorld.y,
+                    )
+                    drawLine(
+                        color = archColors.selectionStroke,
+                        start = topCenter,
+                        end = rotScreen,
+                        strokeWidth = 1.5f * density.density,
+                    )
+                    drawCircle(color = archColors.surface, radius = handleRadius * 1.1f, center = rotScreen)
+                    drawCircle(
+                        color = archColors.primary,
+                        radius = handleRadius * 1.1f,
+                        center = rotScreen,
+                        style = ComposeStrokeStyle(width = 1.75f * density.density),
+                    )
+                    val badge = transformBadgeText
+                    if (badge != null) {
+                        val textW = badgePaint.measureText(badge)
+                        val padH = 8f * density.density
+                        val pillH = 24f * density.density
+                        val left = (rotScreen.x - textW * 0.5f - padH).coerceIn(4f, (size.width - textW - 2 * padH - 4f).coerceAtLeast(4f))
+                        val top = (rotScreen.y - pillH - 12f * density.density).coerceAtLeast(4f)
+                        drawRoundRect(
+                            color = archColors.snapGuide.copy(alpha = 0.90f),
+                            topLeft = Offset(left, top),
+                            size = Size(textW + 2 * padH, pillH),
+                            cornerRadius = CornerRadius(pillH * 0.5f),
+                        )
+                        nativeCanvas.drawText(badge, left + padH, top + pillH * 0.5f + badgePaint.textSize * 0.35f, badgePaint)
+                    }
+                }
             }
 
             // Layer 5b: hold-to-snap ghost + live angle/length badge (stroke-anchored preview, Z-5 exception)
@@ -518,6 +569,14 @@ fun DrawingSurface(
                 )
             }
         }
+
+        // Layer 5c: Interactive On-Screen Magnetic Ruler (draw-phase state reads, zero recomposition)
+        RulerOverlay(
+            rulerState = rulerState,
+            liveStrokeState = rulerLiveStrokeState,
+            activeStrokeColor = activeStrokeColor,
+            cameraState = cameraState,
+        )
 
         // Layer 6: Front-buffered Wet Ink (`InProgressStrokes` 1.0.0 stable)
         // Kept mounted so front-buffered surface stays warm; only stylus pen/highlighter events
@@ -677,6 +736,24 @@ fun DrawingSurface(
                         onSnapCommitHaptic = {
                             if (Build.VERSION.SDK_INT >= 30) {
                                 view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                            }
+                        },
+                        isRulerVisible = { rulerState.value.visible },
+                        getRulerState = { rulerState.value },
+                        rulerEdgeCaptureWorld = {
+                            20f * density.density / cameraState.worldToScreenScale.coerceAtLeast(1e-4f)
+                        },
+                        rulerTouchMarginWorld = {
+                            16f * density.density / cameraState.worldToScreenScale.coerceAtLeast(1e-4f)
+                        },
+                        onRulerManipulateStart = { latestOnRulerManipulateStart() },
+                        onRulerUpdate = { next -> latestOnRulerUpdate(next) },
+                        onRulerLiveStroke = { live -> rulerLiveStrokeState.value = live },
+                        onRulerStrokeCommit = { samples ->
+                            val rev = latestRevision
+                            val displayStroke = latestOnRulerStrokeFinished(samples)
+                            if (displayStroke != null) {
+                                pendingStrokes = pendingStrokes + PendingWetStroke(displayStroke, InkLayer.INK, rev)
                             }
                         },
                     )

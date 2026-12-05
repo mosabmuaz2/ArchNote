@@ -268,11 +268,12 @@ class PageRepositoryImpl @Inject constructor(
 ) : PageRepository {
 
     override suspend fun loadPageContent(pageId: String): PageContent {
-        val entities = withContext(ioDispatcher) {
-            pageContentDao.loadStrokes(pageId)
-        }
-        val shapeEntities = withContext(ioDispatcher) {
-            pageContentDao.loadShapes(pageId)
+        val (entities, shapeEntities, stampEntities) = withContext(ioDispatcher) {
+            Triple(
+                pageContentDao.loadStrokes(pageId),
+                pageContentDao.loadShapes(pageId),
+                pageContentDao.loadStamps(pageId),
+            )
         }
         return withContext(defaultDispatcher) {
             val decoded = entities.mapNotNull { entity ->
@@ -315,6 +316,7 @@ class PageRepositoryImpl @Inject constructor(
             PageContent(
                 strokes = decoded.toPersistentList(),
                 shapes = shapeEntities.mapNotNull { ShapeMapping.toDomain(it, brushRegistry) }.toPersistentList(),
+                stamps = stampEntities.mapNotNull { StampMapping.toDomain(it, brushRegistry) }.toPersistentList(),
             )
         }
     }

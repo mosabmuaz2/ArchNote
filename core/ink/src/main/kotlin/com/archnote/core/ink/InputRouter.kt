@@ -12,8 +12,12 @@ import com.archnote.core.designsystem.ArchNoteMotion
 import com.archnote.core.sketch.HoldDwellTracker
 import com.archnote.core.sketch.Point2D
 import com.archnote.core.sketch.RecognizedShape
+import com.archnote.core.sketch.RulerEdge
+import com.archnote.core.sketch.RulerMath
+import com.archnote.core.sketch.RulerState
 import com.archnote.core.sketch.ShapeGeometry
 import com.archnote.core.sketch.ShapeRecognizer
+import kotlin.math.atan2
 import kotlin.math.hypot
 
 /** Live hold-to-snap ghost: the snapped [shape] and an optional angle/length [badge] (lines/arrows). */
@@ -32,9 +36,11 @@ data class SnapPreview(val shape: RecognizedShape, val badge: String?)
  */
 enum class PointerRoute {
     STYLUS_INK_FALLTHROUGH,
+    STYLUS_RULER_DRAW,
     STYLUS_ERASER,
     STYLUS_LASSO,
     TOUCH_NAVIGATION,
+    TOUCH_RULER_MANIPULATE,
     IGNORED_PALM_OR_GRACE,
 }
 
@@ -148,6 +154,16 @@ class InputRouterState(
     private var lastSingleTapUpTimeMs: Long = Long.MIN_VALUE
     private var lastSingleTapPos: Offset = Offset.Zero
 
+    // Magnetic ruler manipulation & edge drawing tracking
+    private val activeRulerTouchPositions = LinkedHashMap<PointerId, Offset>()
+    private var rulerRawAngleDeg: Float = 0f
+    private var rulerWasSnapped: Boolean = true
+    private var activeRulerEdge: RulerEdge? = null
+    private var activeRulerStateAtDrawStart: RulerState? = null
+    private val rulerDrawSamples = ArrayList<ProjectedStrokeSample>()
+    private var rulerDrawStartUptimeMs: Long = 0L
+    private var rulerDrawStartWorld: Point2D? = null
+
     // Double-defense flag checked by InProgressStrokes.nextBrush
     @Volatile
     var allowNextStylusBrush: Boolean = false
@@ -255,6 +271,15 @@ class InputRouterState(
         val onSnapPreview: (SnapPreview?) -> Unit = {},
         val onSnapHaptic: () -> Unit = {},
         val onSnapCommitHaptic: () -> Unit = {},
+        val isRulerVisible: () -> Boolean = { false },
+        val getRulerState: () -> RulerState = { RulerState() },
+        val rulerEdgeCaptureWorld: () -> Float = { 60f },
+        val rulerTouchMarginWorld: () -> Float = { 48f },
+        val onRulerManipulateStart: () -> Unit = {},
+        val onRulerUpdate: (RulerState) -> Unit = {},
+        val onRulerManipulateEnd: () -> Unit = {},
+        val onRulerLiveStroke: (RulerLiveStroke?) -> Unit = {},
+        val onRulerStrokeCommit: (List<ProjectedStrokeSample>) -> Unit = {},
     )
 
     fun processInitialPass(
@@ -268,6 +293,9 @@ class InputRouterState(
         val prevNavSpread = computeSpread(activeNavTouchPositions.values, prevNavCentroid)
 
         val anyNavActiveBefore = prevNavCount > 0
+        val prevRulerCount = activeRulerTouchPositions.size
+        val prevRulerCentroid = computeCentroid(activeRulerTouchPositions.values)
+        val prevRulerPositions = if (prevRulerCount >= 2) HashMap(activeRulerTouchPositions) else emptyMap()
         var stylusDownThisEvent = false
 
         for (change in event.changes) {
@@ -275,7 +303,7 @@ class InputRouterState(
             val isUp = change.previousPressed && !change.pressed
 
             val route = if (isNewDown) {
-                val r = classifyNewPointer(
+                var r = classifyNewPointer(
                     change = change,
                     motionEvent = motionEvent,
                     nowMs = nowMs,
@@ -283,6 +311,28 @@ class InputRouterState(
                     isLassoTool = callbacks.isLassoTool(),
                     isEraserTool = callbacks.isEraserTool(),
                 )
+                if (callbacks.isRulerVisible()) {
+                    val ruler = callbacks.getRulerState()
+                    val worldPt = callbacks.screenToWorld(change.position)
+                    if (r == PointerRoute.STYLUS_INK_FALLTHROUGH && !callbacks.isHighlighterTool()) {
+                        val edge = RulerMath.detectEdgeCapture(ruler, worldPt, callbacks.rulerEdgeCaptureWorld())
+                        if (edge != null) {
+                            allowNextStylusBrush = false
+                            activeRulerEdge = edge
+                            activeRulerStateAtDrawStart = ruler
+                            r = PointerRoute.STYLUS_RULER_DRAW
+                        }
+                    } else if (r == PointerRoute.TOUCH_NAVIGATION && activeNavTouchPositions.isEmpty()) {
+                        val margin = if (activeRulerTouchPositions.isEmpty()) {
+                            callbacks.rulerTouchMarginWorld()
+                        } else {
+                            callbacks.rulerTouchMarginWorld() * 3.5f
+                        }
+                        if (RulerMath.isPointInsideBody(ruler, worldPt, margin)) {
+                            r = PointerRoute.TOUCH_RULER_MANIPULATE
+                        }
+                    }
+                }
                 pointerRoutes[change.id] = r
                 if (change.type == PointerType.Stylus || change.type == PointerType.Eraser) {
                     stylusDownThisEvent = true
@@ -343,6 +393,104 @@ class InputRouterState(
                         activeStylusPointers.remove(change.id)
                         lastStylusUpTimeMs = nowMs
                         pointerRoutes.remove(change.id)
+                    }
+                }
+
+                PointerRoute.STYLUS_RULER_DRAW -> {
+                    change.consume()
+                    val ruler = activeRulerStateAtDrawStart ?: callbacks.getRulerState()
+                    val edge = activeRulerEdge
+                    if (isNewDown) {
+                        callbacks.onStylusDown()
+                        callbacks.onSnapHaptic()
+                        rulerDrawSamples.clear()
+                        rulerDrawStartUptimeMs = change.uptimeMillis
+                        if (edge != null) {
+                            val proj = RulerMath.projectOntoEdge(ruler, edge, callbacks.screenToWorld(change.position))
+                            rulerDrawStartWorld = proj
+                            rulerDrawSamples.add(
+                                ProjectedStrokeSample(
+                                    x = proj.x,
+                                    y = proj.y,
+                                    pressure = change.pressure,
+                                    elapsedTimeMs = 0L,
+                                ),
+                            )
+                            callbacks.onRulerLiveStroke(
+                                RulerLiveStroke(
+                                    edge = edge,
+                                    startWorld = proj,
+                                    endWorld = proj,
+                                    lengthLabel = RulerMath.formatLengthLabel(0f),
+                                ),
+                            )
+                        }
+                    } else if (change.pressed && edge != null) {
+                        for (h in change.historical) {
+                            val hp = RulerMath.projectOntoEdge(ruler, edge, callbacks.screenToWorld(h.position))
+                            rulerDrawSamples.add(
+                                ProjectedStrokeSample(
+                                    x = hp.x,
+                                    y = hp.y,
+                                    pressure = change.pressure,
+                                    elapsedTimeMs = (h.uptimeMillis - rulerDrawStartUptimeMs).coerceAtLeast(0L),
+                                ),
+                            )
+                        }
+                        val proj = RulerMath.projectOntoEdge(ruler, edge, callbacks.screenToWorld(change.position))
+                        rulerDrawSamples.add(
+                            ProjectedStrokeSample(
+                                x = proj.x,
+                                y = proj.y,
+                                pressure = change.pressure,
+                                elapsedTimeMs = (change.uptimeMillis - rulerDrawStartUptimeMs).coerceAtLeast(0L),
+                            ),
+                        )
+                        val start = rulerDrawStartWorld ?: proj
+                        val len = hypot((proj.x - start.x).toDouble(), (proj.y - start.y).toDouble()).toFloat()
+                        callbacks.onRulerLiveStroke(
+                            RulerLiveStroke(
+                                edge = edge,
+                                startWorld = start,
+                                endWorld = proj,
+                                lengthLabel = RulerMath.formatLengthLabel(len),
+                            ),
+                        )
+                    }
+                    if (isUp) {
+                        callbacks.onRulerLiveStroke(null)
+                        if (rulerDrawSamples.isNotEmpty()) {
+                            callbacks.onRulerStrokeCommit(rulerDrawSamples.toList())
+                        }
+                        rulerDrawSamples.clear()
+                        rulerDrawStartWorld = null
+                        activeRulerEdge = null
+                        activeRulerStateAtDrawStart = null
+                        activeStylusPointers.remove(change.id)
+                        lastStylusUpTimeMs = nowMs
+                        pointerRoutes.remove(change.id)
+                    }
+                }
+
+                PointerRoute.TOUCH_RULER_MANIPULATE -> {
+                    change.consume()
+                    if (isNewDown) {
+                        if (activeRulerTouchPositions.isEmpty()) {
+                            val r = callbacks.getRulerState()
+                            rulerRawAngleDeg = r.angleDeg
+                            rulerWasSnapped = r.isSnapped
+                            callbacks.onRulerManipulateStart()
+                        }
+                        activeRulerTouchPositions[change.id] = change.position
+                    } else if (change.pressed) {
+                        activeRulerTouchPositions[change.id] = change.position
+                    }
+                    if (isUp) {
+                        activeRulerTouchPositions.remove(change.id)
+                        pointerRoutes.remove(change.id)
+                        if (activeRulerTouchPositions.isEmpty()) {
+                            callbacks.onRulerManipulateEnd()
+                        }
                     }
                 }
 
@@ -484,6 +632,64 @@ class InputRouterState(
             }
             if (newCentroid != prevNavCentroid || zoomFactor != 1f) {
                 callbacks.onPanZoom(prevNavCentroid, newCentroid, zoomFactor)
+            }
+        }
+
+        // Magnetic ruler 1-finger drag / 2-finger drag + rotate (only when touch pointer count is stable)
+        val currentRulerCount = activeRulerTouchPositions.size
+        if (prevRulerCount > 0 && currentRulerCount > 0 && currentRulerCount == prevRulerCount) {
+            val currCentroid = computeCentroid(activeRulerTouchPositions.values)
+            val prevWorld = callbacks.screenToWorld(prevRulerCentroid)
+            val currWorld = callbacks.screenToWorld(currCentroid)
+            val ruler = callbacks.getRulerState()
+            if (currentRulerCount == 1) {
+                val dx = currWorld.x - prevWorld.x
+                val dy = currWorld.y - prevWorld.y
+                if (dx != 0f || dy != 0f) {
+                    callbacks.onRulerUpdate(
+                        ruler.copy(
+                            centerX = ruler.centerX + dx,
+                            centerY = ruler.centerY + dy,
+                        ),
+                    )
+                }
+            } else {
+                val ids = activeRulerTouchPositions.keys.toList()
+                val id0 = ids[0]
+                val id1 = ids[1]
+                val p0 = prevRulerPositions[id0]
+                val p1 = prevRulerPositions[id1]
+                val c0 = activeRulerTouchPositions[id0]
+                val c1 = activeRulerTouchPositions[id1]
+                var angleDelta = 0f
+                if (p0 != null && p1 != null && c0 != null && c1 != null) {
+                    val prevDx = p1.x - p0.x
+                    val prevDy = p1.y - p0.y
+                    val currDx = c1.x - c0.x
+                    val currDy = c1.y - c0.y
+                    if (hypot(prevDx.toDouble(), prevDy.toDouble()) > 10.0 &&
+                        hypot(currDx.toDouble(), currDy.toDouble()) > 10.0
+                    ) {
+                        val prevAng = Math.toDegrees(atan2(prevDy.toDouble(), prevDx.toDouble())).toFloat()
+                        val currAng = Math.toDegrees(atan2(currDy.toDouble(), currDx.toDouble())).toFloat()
+                        angleDelta = RulerMath.normalizeDeltaDeg(currAng - prevAng)
+                    }
+                }
+                val (updated, nextRaw) = RulerMath.transformByTwoFingers(
+                    ruler = ruler,
+                    rawAngleDeg = rulerRawAngleDeg,
+                    prevCentroidWorld = prevWorld,
+                    currCentroidWorld = currWorld,
+                    angleDeltaDeg = angleDelta,
+                )
+                rulerRawAngleDeg = nextRaw
+                if ((!rulerWasSnapped && updated.isSnapped) ||
+                    (rulerWasSnapped && updated.isSnapped && updated.angleDeg != ruler.angleDeg)
+                ) {
+                    callbacks.onSnapHaptic()
+                }
+                rulerWasSnapped = updated.isSnapped
+                callbacks.onRulerUpdate(updated)
             }
         }
     }

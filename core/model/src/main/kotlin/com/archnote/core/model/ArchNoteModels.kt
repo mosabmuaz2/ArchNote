@@ -57,6 +57,38 @@ enum class ShapeKind {
 }
 
 @Serializable
+enum class StampCategory {
+    SUPPORTS,
+    LOADS_DRAFTING,
+}
+
+@Serializable
+enum class StampKind(
+    val germanName: String,
+    val englishName: String,
+    val category: StampCategory,
+) {
+    FESTLAGER("Festlager", "Fixed Support", StampCategory.SUPPORTS),
+    LOSLAGER("Loslager", "Roller Support", StampCategory.SUPPORTS),
+    EINSPANNUNG("Einspannung", "Fixed-End", StampCategory.SUPPORTS),
+    GELENK("Gelenk", "Hinge", StampCategory.SUPPORTS),
+    STUETZE("Stütze", "Column/Strut", StampCategory.SUPPORTS),
+    STRECKENLAST("Streckenlast", "Dist. Load", StampCategory.LOADS_DRAFTING),
+    MOMENT("Moment", "Moment Arrow", StampCategory.LOADS_DRAFTING),
+    MASSLINIE("Maßlinie", "Dimension Line", StampCategory.LOADS_DRAFTING),
+    AXES("X-Y Achsen", "X-Y Axes", StampCategory.LOADS_DRAFTING),
+    SCHNITT("Schnitt", "Section Cut", StampCategory.LOADS_DRAFTING),
+}
+
+@Serializable
+data class StampParams(
+    val brushKind: BrushKind = BrushKind.FINELINER,
+    val sizeUnits: Float = DinFinelinerWidths.DEFAULT_UNITS,
+    val lineStyle: LineStyle = LineStyle.SOLID,
+    val label: String? = null,
+)
+
+@Serializable
 enum class InkLayer {
     HIGHLIGHT,
     INK,
