@@ -15,6 +15,7 @@ import com.archnote.core.database.entity.ShapeEntity
 import com.archnote.core.database.entity.StampEntity
 import com.archnote.core.database.entity.StrokeEntity
 import com.archnote.core.database.entity.SubjectEntity
+import com.archnote.core.database.entity.TextBoxEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -136,6 +137,15 @@ interface PageContentDao {
     @Query("DELETE FROM images WHERE id IN (:ids)")
     suspend fun deleteImages(ids: List<String>)
 
+    @Query("SELECT * FROM text_boxes WHERE page_id = :pageId ORDER BY z_index ASC")
+    suspend fun loadTextBoxes(pageId: String): List<TextBoxEntity>
+
+    @Upsert
+    suspend fun upsertTextBoxes(textBoxes: List<TextBoxEntity>)
+
+    @Query("DELETE FROM text_boxes WHERE id IN (:ids)")
+    suspend fun deleteTextBoxes(ids: List<String>)
+
     @Transaction
     suspend fun applyContentDiff(
         pageId: String,
@@ -147,6 +157,8 @@ interface PageContentDao {
         stampIdsToDelete: List<String> = emptyList(),
         imagesToUpsert: List<ImageEntity> = emptyList(),
         imageIdsToDelete: List<String> = emptyList(),
+        textBoxesToUpsert: List<TextBoxEntity> = emptyList(),
+        textBoxIdsToDelete: List<String> = emptyList(),
         nextZIndex: Long,
         now: Long,
     ) {
@@ -154,10 +166,12 @@ interface PageContentDao {
         shapeIdsToDelete.chunked(500).forEach { deleteShapes(it) }
         stampIdsToDelete.chunked(500).forEach { deleteStamps(it) }
         imageIdsToDelete.chunked(500).forEach { deleteImages(it) }
+        textBoxIdsToDelete.chunked(500).forEach { deleteTextBoxes(it) }
         if (strokesToUpsert.isNotEmpty()) upsertStrokes(strokesToUpsert)
         if (shapesToUpsert.isNotEmpty()) upsertShapes(shapesToUpsert)
         if (stampsToUpsert.isNotEmpty()) upsertStamps(stampsToUpsert)
         if (imagesToUpsert.isNotEmpty()) upsertImages(imagesToUpsert)
+        if (textBoxesToUpsert.isNotEmpty()) upsertTextBoxes(textBoxesToUpsert)
         bumpPageVersion(pageId, nextZIndex, now)
     }
 

@@ -13,6 +13,7 @@ import com.archnote.core.model.Subject
 import com.archnote.core.model.TemplateType
 import com.archnote.core.model.WorkspaceMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 
 interface NotebookRepository {
     fun observeSubjects(): Flow<List<Subject>>
@@ -81,4 +82,18 @@ interface MediaRepository {
     suspend fun importFromUri(uriString: String): ImportedImageMedia?
     suspend fun createTempCameraOutput(): CameraCaptureTarget
     suspend fun deleteTempFile(tempFilePath: String)
+}
+
+data class InternalClipboardEntry(
+    val sourcePageId: String,
+    val payloadJson: String,
+    val itemCount: Int,
+    val copiedAtMs: Long,
+)
+
+interface AppClipboardStore {
+    val entry: StateFlow<InternalClipboardEntry?>
+    fun set(entry: InternalClipboardEntry)
+    fun clear()
+    fun current(): InternalClipboardEntry?
 }

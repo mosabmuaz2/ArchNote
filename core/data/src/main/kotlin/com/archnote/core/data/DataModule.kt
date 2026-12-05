@@ -6,6 +6,7 @@ import com.archnote.core.common.DefaultDispatcher
 import com.archnote.core.common.IoDispatcher
 import com.archnote.core.common.MainDispatcher
 import com.archnote.core.common.SystemClock
+import com.archnote.core.domain.AppClipboardStore
 import com.archnote.core.domain.MediaRepository
 import com.archnote.core.domain.NotebookRepository
 import com.archnote.core.domain.PageRepository
@@ -47,6 +48,10 @@ abstract class DataBindingsModule {
     @Binds
     @Singleton
     abstract fun bindMediaRepository(impl: MediaRepositoryImpl): MediaRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindClipboardStore(impl: AppClipboardStoreImpl): AppClipboardStore
 }
 
 @Module

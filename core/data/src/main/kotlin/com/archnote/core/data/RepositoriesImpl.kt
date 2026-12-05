@@ -272,21 +272,22 @@ class PageRepositoryImpl @Inject constructor(
 ) : PageRepository {
 
     override suspend fun loadPageContent(pageId: String): PageContent {
-        val (entities, shapeEntities, stampEntities, imageEntities, mediaByHash) = withContext(ioDispatcher) {
+        val loaded = withContext(ioDispatcher) {
             val strokes = pageContentDao.loadStrokes(pageId)
             val shapes = pageContentDao.loadShapes(pageId)
             val stamps = pageContentDao.loadStamps(pageId)
             val images = pageContentDao.loadImages(pageId)
+            val textBoxes = pageContentDao.loadTextBoxes(pageId)
             val hashes = images.map { it.mediaSha256 }.distinct()
             val mediaMap = if (hashes.isEmpty()) {
                 emptyMap()
             } else {
                 mediaDao.getByHashes(hashes).associateBy { it.sha256 }
             }
-            Quintuple(strokes, shapes, stamps, images, mediaMap)
+            LoadedPageRows(strokes, shapes, stamps, images, textBoxes, mediaMap)
         }
         return withContext(defaultDispatcher) {
-            val decoded = entities.mapNotNull { entity ->
+            val decoded = loaded.strokes.mapNotNull { entity ->
                 val stroke = StrokeCodec.decodeStroke(
                     bytes = entity.inputs,
                     brushRegistry = brushRegistry,
@@ -323,22 +324,30 @@ class PageRepositoryImpl @Inject constructor(
                     createdAt = entity.createdAt,
                 )
             }
-            val images = imageEntities.mapNotNull { img ->
-                val rel = mediaByHash[img.mediaSha256]?.relativePath
+            val images = loaded.images.mapNotNull { img ->
+                val rel = loaded.mediaByHash[img.mediaSha256]?.relativePath
                     ?: "media/images/${img.mediaSha256}.webp"
                 val file = File(context.filesDir, rel)
                 ImageMapping.toDomain(img, file.absolutePath)
             }
             PageContent(
                 strokes = decoded.toPersistentList(),
-                shapes = shapeEntities.mapNotNull { ShapeMapping.toDomain(it, brushRegistry) }.toPersistentList(),
-                stamps = stampEntities.mapNotNull { StampMapping.toDomain(it, brushRegistry) }.toPersistentList(),
+                shapes = loaded.shapes.mapNotNull { ShapeMapping.toDomain(it, brushRegistry) }.toPersistentList(),
+                stamps = loaded.stamps.mapNotNull { StampMapping.toDomain(it, brushRegistry) }.toPersistentList(),
                 images = images.toPersistentList(),
+                textBoxes = loaded.textBoxes.map { TextBoxMapping.toDomain(it) }.toPersistentList(),
             )
         }
     }
 
-    private data class Quintuple<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
+    private data class LoadedPageRows(
+        val strokes: List<com.archnote.core.database.entity.StrokeEntity>,
+        val shapes: List<com.archnote.core.database.entity.ShapeEntity>,
+        val stamps: List<com.archnote.core.database.entity.StampEntity>,
+        val images: List<com.archnote.core.database.entity.ImageEntity>,
+        val textBoxes: List<com.archnote.core.database.entity.TextBoxEntity>,
+        val mediaByHash: Map<String, com.archnote.core.database.entity.MediaEntity>,
+    )
 
     override fun enqueueDiff(diff: PageDiff) {
         writeQueue.enqueue(diff)

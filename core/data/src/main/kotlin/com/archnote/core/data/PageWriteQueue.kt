@@ -9,6 +9,7 @@ import com.archnote.core.domain.EngineeringStamp
 import com.archnote.core.domain.InkStroke
 import com.archnote.core.domain.PageDiff
 import com.archnote.core.domain.PlacedImage
+import com.archnote.core.domain.TextBox
 import com.archnote.core.domain.VectorShape
 import com.archnote.core.ink.StrokeCodec
 import kotlinx.coroutines.CompletableDeferred
@@ -139,6 +140,14 @@ class PageWriteQueue @Inject constructor(
             batch.imageDeletes.remove(img.id)
             batch.imageUpserts[img.id] = img
         }
+        for (removedId in diff.removedTextBoxIds) {
+            batch.textBoxUpserts.remove(removedId)
+            batch.textBoxDeletes.add(removedId)
+        }
+        for (tb in diff.addedTextBoxes + diff.updatedTextBoxes) {
+            batch.textBoxDeletes.remove(tb.id)
+            batch.textBoxUpserts[tb.id] = tb
+        }
     }
 
     private suspend fun persistBatch(batch: MutablePageBatch) {
@@ -149,8 +158,11 @@ class PageWriteQueue @Inject constructor(
                 batch.stampUpserts.values.map { StampMapping.toEntity(batch.pageId, it) },
             )
         }
-        val imageEntities = withContext(defaultDispatcher) {
-            batch.imageUpserts.values.map { ImageMapping.toEntity(batch.pageId, it) }
+        val (imageEntities, textBoxEntities) = withContext(defaultDispatcher) {
+            Pair(
+                batch.imageUpserts.values.map { ImageMapping.toEntity(batch.pageId, it) },
+                batch.textBoxUpserts.values.map { TextBoxMapping.toEntity(batch.pageId, it) },
+            )
         }
         withContext(ioDispatcher) {
             pageContentDao.applyContentDiff(
@@ -163,6 +175,8 @@ class PageWriteQueue @Inject constructor(
                 stampIdsToDelete = batch.stampDeletes.toList(),
                 imagesToUpsert = imageEntities,
                 imageIdsToDelete = batch.imageDeletes.toList(),
+                textBoxesToUpsert = textBoxEntities,
+                textBoxIdsToDelete = batch.textBoxDeletes.toList(),
                 nextZIndex = batch.nextZIndex,
                 now = clock.nowMillis(),
             )
@@ -199,6 +213,8 @@ class PageWriteQueue @Inject constructor(
         val stampDeletes: LinkedHashSet<String> = LinkedHashSet(),
         val imageUpserts: LinkedHashMap<String, PlacedImage> = LinkedHashMap(),
         val imageDeletes: LinkedHashSet<String> = LinkedHashSet(),
+        val textBoxUpserts: LinkedHashMap<String, TextBox> = LinkedHashMap(),
+        val textBoxDeletes: LinkedHashSet<String> = LinkedHashSet(),
     )
 
     companion object {

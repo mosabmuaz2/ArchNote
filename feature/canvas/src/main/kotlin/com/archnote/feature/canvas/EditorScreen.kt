@@ -1,5 +1,6 @@
 package com.archnote.feature.canvas
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
@@ -80,7 +82,10 @@ import com.archnote.core.ink.LocalTextureStore
 import com.archnote.core.model.ActiveTool
 import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.InkLayer
+import com.archnote.core.model.TextBoxDefaults
+import com.archnote.core.model.TextBoxFontStyle
 import com.archnote.core.sketch.Point2D
+import com.archnote.core.sketch.Rect2D
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -190,7 +195,85 @@ fun EditorScreen(
         }
     }
 
+    val copySelectionAsPng: () -> Unit = {
+        chromeScope.launch {
+            val uriString = viewModel.exportSelectionAsPngUri()
+            if (uriString != null) {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(
+                    ClipData.newUri(context.contentResolver, "ArchNote Selection", Uri.parse(uriString)),
+                )
+                viewModel.markSystemClipWrittenByApp()
+                viewModel.showTransientMessage("Copied transparent PNG")
+            } else {
+                viewModel.showTransientMessage("Could not render PNG")
+            }
+        }
+    }
+
+    val copyTextToSystemClipboard: (String) -> Unit = { text ->
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("ArchNote Text", text))
+        viewModel.markSystemClipWrittenByApp()
+        viewModel.showTransientMessage("Copied text")
+    }
+
+    val universalPaste: () -> Unit = {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = clipboard?.primaryClip
+        var externalImageUri: Uri? = null
+        var externalText: String? = null
+        if (clip != null && clip.itemCount > 0) {
+            val desc = clip.description
+            val clipTs = desc.timestamp
+            val isFromOurOwnAction = (viewModel.lastSystemClipWriteMs > 0L) &&
+                (clipTs == 0L || clipTs <= viewModel.lastSystemClipWriteMs + 800L)
+            val hasImageMime = (0 until desc.mimeTypeCount).any { desc.getMimeType(it).startsWith("image/") }
+            val item = clip.getItemAt(0)
+            val candidateUri = item.uri
+            if (candidateUri != null && (hasImageMime || (context.contentResolver.getType(candidateUri)?.startsWith("image/") == true))) {
+                val isOurFileProvider = candidateUri.authority == "${context.packageName}.fileprovider"
+                if (!isOurFileProvider || !isFromOurOwnAction) {
+                    externalImageUri = candidateUri
+                }
+            }
+            val txt = item.coerceToText(context)?.toString()?.takeIf { it.isNotBlank() }
+            if (txt != null && !isFromOurOwnAction) {
+                externalText = txt
+            }
+        }
+        val centerWorld = getViewportCenterWorld()
+        when {
+            externalImageUri != null -> {
+                viewModel.importImageFromUri(
+                    uriString = externalImageUri.toString(),
+                    viewportCenterWorld = centerWorld,
+                    visiblePageWidthWorld = getVisiblePageWidthWorld(),
+                )
+            }
+            externalText != null -> {
+                viewModel.insertPastedTextBox(externalText, centerWorld)
+            }
+            viewModel.pasteFromInternalClipboard(centerWorld) -> Unit
+            else -> {
+                val fallbackTxt = clip?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)
+                    ?.coerceToText(context)
+                    ?.toString()
+                    ?.takeIf { it.isNotBlank() }
+                if (fallbackTxt != null) {
+                    viewModel.insertPastedTextBox(fallbackTxt, centerWorld)
+                } else {
+                    viewModel.showTransientMessage("Clipboard is empty")
+                }
+            }
+        }
+    }
+
     val chromeStateForOverlay by viewModel.chromeState.collectAsStateWithLifecycle()
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.commitEditingTextBox() }
+    }
     LaunchedEffect(chromeStateForOverlay.transientMessage) {
         if (chromeStateForOverlay.transientMessage != null) {
             delay(2000L)
@@ -215,18 +298,42 @@ fun EditorScreen(
                 chromeBoundsRegistry = chromeBoundsRegistry,
             )
 
-            // Sibling 1b: Floating Action Pill anchored near a selected engineering stamp or image
+            // Sibling 1a: Active inline bilingual RTL/LTR text editor (positioned in world space)
+            val editingBox = chromeStateForOverlay.editingTextBox
+            if (editingBox != null) {
+                ActiveTextBoxEditorOverlay(
+                    box = editingBox,
+                    paperType = chromeStateForOverlay.effectivePaper,
+                    displayInkMapper = viewModel.displayInkMapper,
+                    cameraState = cameraState,
+                    onTextChange = viewModel::updateEditingText,
+                    onMeasuredHeightUnits = viewModel::updateEditingTextHeight,
+                    modifier = Modifier.registerChromeBounds(chromeBoundsRegistry, "active_text_editor"),
+                )
+            }
+
+            // Sibling 1b: Floating Action Pill anchored near a selected stamp, image, or text box
             SelectedStampActionOverlay(
                 viewModel = viewModel,
                 cameraState = cameraState,
                 chromeBoundsRegistry = chromeBoundsRegistry,
                 viewportSizeHolder = viewportSizeHolder,
+                onCopyPng = copySelectionAsPng,
             )
             SelectedImageActionOverlay(
                 viewModel = viewModel,
                 cameraState = cameraState,
                 chromeBoundsRegistry = chromeBoundsRegistry,
                 viewportSizeHolder = viewportSizeHolder,
+                onCopyPng = copySelectionAsPng,
+            )
+            SelectedTextBoxActionOverlay(
+                viewModel = viewModel,
+                cameraState = cameraState,
+                chromeBoundsRegistry = chromeBoundsRegistry,
+                viewportSizeHolder = viewportSizeHolder,
+                onCopyText = copyTextToSystemClipboard,
+                onCopyPng = copySelectionAsPng,
             )
 
             // Sibling 2: Paper-First Chrome Overlay (reads ONLY chromeState & ChromeStateHolder)
@@ -249,9 +356,65 @@ fun EditorScreen(
                     chromeHolder.dismissSurface()
                     pasteFromClipboard()
                 },
-                onNavigateBack = onNavigateBack,
-                onOpenSettings = onOpenSettings,
+                onUniversalPaste = {
+                    chromeHolder.dismissSurface()
+                    universalPaste()
+                },
+                onCopyPng = copySelectionAsPng,
+                onCopyText = copyTextToSystemClipboard,
+                onNavigateBack = {
+                    viewModel.commitEditingTextBox()
+                    onNavigateBack()
+                },
+                onOpenSettings = {
+                    viewModel.commitEditingTextBox()
+                    onOpenSettings()
+                },
             )
+
+            // Sibling 2b: Text formatting bar floating cleanly above IME (no canvas resize)
+            if (editingBox != null) {
+                TextFormattingBar(
+                    box = editingBox,
+                    paperType = chromeStateForOverlay.effectivePaper,
+                    displayInkMapper = viewModel.displayInkMapper,
+                    onStepFontSize = { deltaPt ->
+                        val curPt = TextBoxDefaults.unitsToPt(editingBox.fontSizeUnits)
+                        viewModel.updateEditingTextStyle(
+                            fontSizeUnits = TextBoxDefaults.ptToUnits(curPt + deltaPt),
+                        )
+                    },
+                    onCycleFontPreset = {
+                        val curPt = TextBoxDefaults.unitsToPt(editingBox.fontSizeUnits)
+                        val presets = TextBoxDefaults.PRESET_PT
+                        val nextPt = presets.firstOrNull { it > curPt + 0.5f } ?: presets.first()
+                        viewModel.updateEditingTextStyle(fontSizeUnits = TextBoxDefaults.ptToUnits(nextPt))
+                    },
+                    onToggleBold = {
+                        val curStyle = TextBoxFontStyle.decode(editingBox.fontKey)
+                        viewModel.updateEditingTextStyle(bold = !curStyle.bold)
+                    },
+                    onToggleItalic = {
+                        val curStyle = TextBoxFontStyle.decode(editingBox.fontKey)
+                        viewModel.updateEditingTextStyle(italic = !curStyle.italic)
+                    },
+                    onToggleBullets = {
+                        viewModel.updateEditingTextStyle(toggleBullets = true)
+                    },
+                    onSelectAlignment = { align ->
+                        viewModel.updateEditingTextStyle(alignment = align)
+                    },
+                    onSelectColor = { argb ->
+                        viewModel.updateEditingTextStyle(colorArgb = argb)
+                    },
+                    onDone = { viewModel.commitEditingTextBox() },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .registerChromeBounds(chromeBoundsRegistry, "text_format_bar"),
+                )
+            }
 
             // Sibling 3: Transient Zoom Percentage Pill (isolated via derivedStateOf, auto-fades after 1.5s)
             ZoomIndicatorPill(
@@ -391,6 +554,8 @@ private fun EditorCanvasLayer(
         strokesRevision = pageState.strokesRevision,
         strokes = pageState.strokes,
         images = pageState.images,
+        textBoxes = pageState.textBoxes,
+        editingTextBoxId = pageState.editingTextBoxId,
         imageBitmapCache = viewModel.imageBitmapCache,
         selectedStrokeIds = pageState.selectedStrokeIds,
         selectionBoundsWorld = pageState.selectionBoundsWorld,
@@ -401,6 +566,7 @@ private fun EditorCanvasLayer(
         stampLabels = pageState.stampLabels,
         isSingleStampSelected = pageState.isSingleStampSelected,
         isSingleImageSelected = pageState.isSingleImageSelected,
+        isSingleTextBoxSelected = pageState.isSingleTextBoxSelected,
         rotationHandleWorld = pageState.rotationHandleWorld,
         transformBadgeText = pageState.transformBadgeText,
         rulerState = viewModel.rulerState,
@@ -418,9 +584,11 @@ private fun EditorCanvasLayer(
         isHighlighterTool = chromeState.isHighlighterTool,
         isEraserTool = chromeState.isEraserTool,
         isLassoTool = chromeState.isLassoTool,
+        isTextTool = chromeState.isTextTool,
         eraserRadiusUnits = chromeState.eraserSize.radiusUnits,
         onStrokesFinished = viewModel::onStrokesFinished,
         onShapeSnapped = viewModel::onShapeSnapped,
+        onTextToolTap = viewModel::onTextToolTapWorld,
         onRulerManipulateStart = {
             chromeHolder.onChromeInteraction()
             if (chromeHolder.activeSurface != TransientSurface.SelectionBar) {
@@ -430,9 +598,13 @@ private fun EditorCanvasLayer(
         onRulerUpdate = viewModel::updateRuler,
         onRulerStrokeFinished = viewModel::onRulerStrokeFinished,
         onStylusDown = {
+            if (chromeState.editingTextBox != null && !chromeState.isTextTool) {
+                viewModel.commitEditingTextBox()
+            }
             chromeHolder.onStylusDownOnCanvas(
                 mode = chromeState.workspaceMode,
                 hasActiveSelection = chromeState.hasSelection,
+                isImeVisible = chromeState.editingTextBox != null,
             )
         },
         isPointInChromeOverlay = chromeBoundsRegistry::containsCanvasPoint,
@@ -471,11 +643,46 @@ private fun EditorCanvasLayer(
 }
 
 @Composable
+private fun Modifier.anchorNearSelectionBounds(
+    bounds: Rect2D,
+    dragOffsetWorld: Point2D,
+    cameraState: CameraState,
+    viewportSizeHolder: ViewportSizeHolder,
+    pillSize: IntSize,
+): Modifier {
+    val density = LocalDensity.current
+    return this.offset {
+        val vp = viewportSizeHolder.size
+        val moved = bounds.translated(dragOffsetWorld.x, dragOffsetWorld.y)
+        val tl = cameraState.worldToScreen(moved.left, moved.top)
+        val br = cameraState.worldToScreen(moved.right, moved.bottom)
+        val gapPx = with(density) { 18.dp.toPx() }
+        val marginPx = with(density) { 16.dp.toPx() }
+        val topSafePx = with(density) { (ArchNoteSpacing.topBarHeight + 24.dp).toPx() }
+        val bottomSafePx = with(density) { (ArchNoteSpacing.dockThickness + 36.dp).toPx() }
+        val pw = pillSize.width.toFloat().coerceAtLeast(1f)
+        val ph = pillSize.height.toFloat().coerceAtLeast(1f)
+        val maxX = (vp.width.toFloat() - pw - marginPx).coerceAtLeast(marginPx)
+        val maxY = (vp.height.toFloat() - ph - bottomSafePx).coerceAtLeast(topSafePx)
+        val desiredX = ((tl.x + br.x) * 0.5f - pw * 0.5f).coerceIn(marginPx, maxX)
+        val belowY = br.y + gapPx
+        val aboveY = tl.y - ph - gapPx * 3.2f
+        val desiredY = when {
+            belowY <= maxY -> belowY
+            aboveY >= topSafePx -> aboveY
+            else -> maxY
+        }
+        IntOffset(desiredX.roundToInt(), desiredY.roundToInt())
+    }
+}
+
+@Composable
 private fun SelectedStampActionOverlay(
     viewModel: EditorViewModel,
     cameraState: CameraState,
     chromeBoundsRegistry: ChromeBoundsRegistry,
     viewportSizeHolder: ViewportSizeHolder,
+    onCopyPng: () -> Unit,
 ) {
     val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
     val pageState by viewModel.pageRenderState.collectAsStateWithLifecycle()
@@ -483,10 +690,7 @@ private fun SelectedStampActionOverlay(
     val bounds = pageState.selectionBoundsWorld
 
     if (stampInfo != null && bounds != null) {
-        val density = LocalDensity.current
         var pillSize by remember { mutableStateOf(IntSize.Zero) }
-        val vp = viewportSizeHolder.size
-
         Box(modifier = Modifier.fillMaxSize()) {
             StampFloatingActionPill(
                 stampInfo = stampInfo,
@@ -494,36 +698,20 @@ private fun SelectedStampActionOverlay(
                 onFlip = { viewModel.flipSelectedStamp() },
                 onToggleTicks = { viewModel.toggleSelectedAxesTicks() },
                 onEditLabel = { viewModel.openDimensionLabelEditor(stampInfo.stampId) },
+                onCopy = { viewModel.copySelectionToInternalClipboard() },
+                onCopyPng = onCopyPng,
                 onDuplicate = { viewModel.duplicateSelectedStamp() },
                 onDelete = { viewModel.deleteSelection() },
                 onDone = { viewModel.clearSelection() },
                 modifier = Modifier
                     .onSizeChanged { pillSize = it }
-                    .offset {
-                        val moved = bounds.translated(
-                            pageState.lassoDragOffsetWorld.x,
-                            pageState.lassoDragOffsetWorld.y,
-                        )
-                        val tl = cameraState.worldToScreen(moved.left, moved.top)
-                        val br = cameraState.worldToScreen(moved.right, moved.bottom)
-                        val gapPx = with(density) { 18.dp.toPx() }
-                        val marginPx = with(density) { 16.dp.toPx() }
-                        val topSafePx = with(density) { (ArchNoteSpacing.topBarHeight + 24.dp).toPx() }
-                        val bottomSafePx = with(density) { (ArchNoteSpacing.dockThickness + 36.dp).toPx() }
-                        val pw = pillSize.width.toFloat().coerceAtLeast(1f)
-                        val ph = pillSize.height.toFloat().coerceAtLeast(1f)
-                        val maxX = (vp.width.toFloat() - pw - marginPx).coerceAtLeast(marginPx)
-                        val maxY = (vp.height.toFloat() - ph - bottomSafePx).coerceAtLeast(topSafePx)
-                        val desiredX = ((tl.x + br.x) * 0.5f - pw * 0.5f).coerceIn(marginPx, maxX)
-                        val belowY = br.y + gapPx
-                        val aboveY = tl.y - ph - gapPx * 3.2f
-                        val desiredY = when {
-                            belowY <= maxY -> belowY
-                            aboveY >= topSafePx -> aboveY
-                            else -> maxY
-                        }
-                        IntOffset(desiredX.roundToInt(), desiredY.roundToInt())
-                    }
+                    .anchorNearSelectionBounds(
+                        bounds = bounds,
+                        dragOffsetWorld = pageState.lassoDragOffsetWorld,
+                        cameraState = cameraState,
+                        viewportSizeHolder = viewportSizeHolder,
+                        pillSize = pillSize,
+                    )
                     .registerChromeBounds(chromeBoundsRegistry, "stamp_action_pill"),
             )
         }
@@ -544,6 +732,7 @@ private fun SelectedImageActionOverlay(
     cameraState: CameraState,
     chromeBoundsRegistry: ChromeBoundsRegistry,
     viewportSizeHolder: ViewportSizeHolder,
+    onCopyPng: () -> Unit,
 ) {
     val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
     val pageState by viewModel.pageRenderState.collectAsStateWithLifecycle()
@@ -551,15 +740,14 @@ private fun SelectedImageActionOverlay(
     val bounds = pageState.selectionBoundsWorld
 
     if (imageInfo != null && bounds != null && chromeState.croppingImage == null) {
-        val density = LocalDensity.current
         var pillSize by remember { mutableStateOf(IntSize.Zero) }
-        val vp = viewportSizeHolder.size
-
         Box(modifier = Modifier.fillMaxSize()) {
             ImageFloatingActionPill(
                 imageInfo = imageInfo,
                 onCrop = { viewModel.startCropSelectedImage() },
+                onCopy = { viewModel.copySelectionToInternalClipboard() },
                 onDuplicate = { viewModel.duplicateSelectedImage() },
+                onCopyPng = onCopyPng,
                 onToggleLayer = {
                     if (imageInfo.isAtBack) {
                         viewModel.bringSelectedImageToFront()
@@ -571,32 +759,55 @@ private fun SelectedImageActionOverlay(
                 onDone = { viewModel.clearSelection() },
                 modifier = Modifier
                     .onSizeChanged { pillSize = it }
-                    .offset {
-                        val moved = bounds.translated(
-                            pageState.lassoDragOffsetWorld.x,
-                            pageState.lassoDragOffsetWorld.y,
-                        )
-                        val tl = cameraState.worldToScreen(moved.left, moved.top)
-                        val br = cameraState.worldToScreen(moved.right, moved.bottom)
-                        val gapPx = with(density) { 18.dp.toPx() }
-                        val marginPx = with(density) { 16.dp.toPx() }
-                        val topSafePx = with(density) { (ArchNoteSpacing.topBarHeight + 24.dp).toPx() }
-                        val bottomSafePx = with(density) { (ArchNoteSpacing.dockThickness + 36.dp).toPx() }
-                        val pw = pillSize.width.toFloat().coerceAtLeast(1f)
-                        val ph = pillSize.height.toFloat().coerceAtLeast(1f)
-                        val maxX = (vp.width.toFloat() - pw - marginPx).coerceAtLeast(marginPx)
-                        val maxY = (vp.height.toFloat() - ph - bottomSafePx).coerceAtLeast(topSafePx)
-                        val desiredX = ((tl.x + br.x) * 0.5f - pw * 0.5f).coerceIn(marginPx, maxX)
-                        val belowY = br.y + gapPx
-                        val aboveY = tl.y - ph - gapPx * 3.2f
-                        val desiredY = when {
-                            belowY <= maxY -> belowY
-                            aboveY >= topSafePx -> aboveY
-                            else -> maxY
-                        }
-                        IntOffset(desiredX.roundToInt(), desiredY.roundToInt())
-                    }
+                    .anchorNearSelectionBounds(
+                        bounds = bounds,
+                        dragOffsetWorld = pageState.lassoDragOffsetWorld,
+                        cameraState = cameraState,
+                        viewportSizeHolder = viewportSizeHolder,
+                        pillSize = pillSize,
+                    )
                     .registerChromeBounds(chromeBoundsRegistry, "image_action_pill"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectedTextBoxActionOverlay(
+    viewModel: EditorViewModel,
+    cameraState: CameraState,
+    chromeBoundsRegistry: ChromeBoundsRegistry,
+    viewportSizeHolder: ViewportSizeHolder,
+    onCopyText: (String) -> Unit,
+    onCopyPng: () -> Unit,
+) {
+    val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
+    val pageState by viewModel.pageRenderState.collectAsStateWithLifecycle()
+    val tbInfo = chromeState.selectedTextBoxInfo
+    val bounds = pageState.selectionBoundsWorld
+
+    if (tbInfo != null && bounds != null && chromeState.editingTextBox == null) {
+        var pillSize by remember { mutableStateOf(IntSize.Zero) }
+        Box(modifier = Modifier.fillMaxSize()) {
+            TextBoxFloatingActionPill(
+                onEdit = { viewModel.startEditingTextBox(tbInfo.textBoxId) },
+                onCopy = { viewModel.copySelectionToInternalClipboard() },
+                onCopyText = { onCopyText(tbInfo.text) },
+                onCut = { viewModel.cutSelection() },
+                onDuplicate = { viewModel.duplicateSelection() },
+                onCopyPng = onCopyPng,
+                onDelete = { viewModel.deleteSelection() },
+                onDone = { viewModel.clearSelection() },
+                modifier = Modifier
+                    .onSizeChanged { pillSize = it }
+                    .anchorNearSelectionBounds(
+                        bounds = bounds,
+                        dragOffsetWorld = pageState.lassoDragOffsetWorld,
+                        cameraState = cameraState,
+                        viewportSizeHolder = viewportSizeHolder,
+                        pillSize = pillSize,
+                    )
+                    .registerChromeBounds(chromeBoundsRegistry, "textbox_action_pill"),
             )
         }
     }
@@ -611,6 +822,9 @@ private fun EditorChromeOverlay(
     onPickGallery: () -> Unit,
     onLaunchCamera: () -> Unit,
     onPasteImage: () -> Unit,
+    onUniversalPaste: () -> Unit,
+    onCopyPng: () -> Unit,
+    onCopyText: (String) -> Unit,
     onNavigateBack: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -664,6 +878,10 @@ private fun EditorChromeOverlay(
             onRedo = {
                 chromeHolder.onChromeInteraction()
                 viewModel.redo()
+            },
+            onPaste = {
+                chromeHolder.onChromeInteraction()
+                onUniversalPaste()
             },
             onPaperClick = { chromeHolder.toggleSurface(TransientSurface.PaperAndTemplate) },
             onPrevPage = {
@@ -733,7 +951,9 @@ private fun EditorChromeOverlay(
 
             val showTransientSurface = surface != null &&
                 !isRetreated &&
-                !(surface == TransientSurface.SelectionBar && (state.selectedStampInfo != null || state.selectedImageInfo != null))
+                state.editingTextBox == null &&
+                !(surface == TransientSurface.SelectionBar &&
+                    (state.selectedStampInfo != null || state.selectedImageInfo != null || state.selectedTextBoxInfo != null))
 
             AnimatedVisibility(
                 visible = showTransientSurface,
@@ -867,7 +1087,15 @@ private fun EditorChromeOverlay(
                         )
                     }
                     TransientSurface.SelectionBar -> {
+                        val summary = state.selectionSummary
                         SelectionContextBar(
+                            hasColorableObjects = summary?.hasColorableObjects ?: true,
+                            singleTextBoxText = summary?.singleTextBoxText,
+                            onCopy = { viewModel.copySelectionToInternalClipboard() },
+                            onCut = { viewModel.cutSelection() },
+                            onDuplicate = { viewModel.duplicateSelection() },
+                            onCopyPng = onCopyPng,
+                            onCopyText = { summary?.singleTextBoxText?.let(onCopyText) },
                             onRecolor = { argb -> viewModel.recolorSelection(argb) },
                             onDelete = { viewModel.deleteSelection() },
                             onDone = { viewModel.clearSelection() },
@@ -954,7 +1182,13 @@ private fun EditorChromeOverlay(
                 chromeHolder.toggleSurface(TransientSurface.StampPicker)
             },
             onImageClick = {
+                viewModel.commitEditingTextBox()
                 chromeHolder.toggleSurface(TransientSurface.ImageInsert)
+            },
+            onTextClick = {
+                chromeHolder.onChromeInteraction()
+                chromeHolder.dismissSurface()
+                viewModel.selectTool(ActiveTool.TEXT)
             },
             onQuickColorClick = { argb ->
                 chromeHolder.onChromeInteraction()

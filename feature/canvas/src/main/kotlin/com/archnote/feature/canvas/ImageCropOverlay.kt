@@ -8,7 +8,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -178,7 +180,9 @@ private fun ImageSourceRow(
 fun ImageFloatingActionPill(
     imageInfo: SelectedImageUiInfo,
     onCrop: () -> Unit,
+    onCopy: () -> Unit = {},
     onDuplicate: () -> Unit,
+    onCopyPng: () -> Unit = {},
     onToggleLayer: () -> Unit,
     onDelete: () -> Unit,
     onDone: () -> Unit,
@@ -192,7 +196,9 @@ fun ImageFloatingActionPill(
         elevation = 10.dp,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp),
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -204,10 +210,20 @@ fun ImageFloatingActionPill(
             ImagePillChip(
                 label = "Copy",
                 selected = false,
+                onClick = onCopy,
+            )
+            ImagePillChip(
+                label = "Dup",
+                selected = false,
                 onClick = onDuplicate,
             )
             ImagePillChip(
-                label = if (imageInfo.isAtBack) "Bring Front" else "Send Back",
+                label = "PNG",
+                selected = false,
+                onClick = onCopyPng,
+            )
+            ImagePillChip(
+                label = if (imageInfo.isAtBack) "Front" else "Back",
                 selected = false,
                 onClick = onToggleLayer,
             )

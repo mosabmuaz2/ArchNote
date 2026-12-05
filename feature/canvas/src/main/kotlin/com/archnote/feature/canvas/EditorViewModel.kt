@@ -1,5 +1,6 @@
 package com.archnote.feature.canvas
 
+import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
@@ -16,8 +17,10 @@ import com.archnote.core.common.Clock
 import com.archnote.core.common.DefaultDispatcher
 import com.archnote.core.common.UuidV7
 import com.archnote.core.designsystem.ArchNoteInkPalette
+import com.archnote.core.domain.AppClipboardStore
 import com.archnote.core.domain.EngineeringStamp
 import com.archnote.core.domain.InkStroke
+import com.archnote.core.domain.InternalClipboardEntry
 import com.archnote.core.domain.MediaRepository
 import com.archnote.core.domain.NotebookRepository
 import com.archnote.core.domain.PageContent
@@ -25,6 +28,7 @@ import com.archnote.core.domain.PageDiff
 import com.archnote.core.domain.PageHistory
 import com.archnote.core.domain.PageRepository
 import com.archnote.core.domain.PlacedImage
+import com.archnote.core.domain.TextBox
 import com.archnote.core.domain.VectorShape
 import com.archnote.core.domain.PenSlotRepository
 import com.archnote.core.domain.SettingsRepository
@@ -40,11 +44,21 @@ import com.archnote.core.ink.RenderHandleItem
 import com.archnote.core.ink.RenderImageItem
 import com.archnote.core.ink.RenderStampLabel
 import com.archnote.core.ink.RenderStrokeItem
+import com.archnote.core.ink.RenderTextBoxItem
+import com.archnote.core.ink.StrokeCodec
 import com.archnote.core.ink.SpatialIndex
 import com.archnote.core.ink.StrokeEraserEngine
+import com.archnote.core.ink.TextBoxCanvasRenderer
 import com.archnote.core.model.ActiveTool
 import com.archnote.core.model.AppSettings
 import com.archnote.core.model.BrushKind
+import com.archnote.core.model.ClipImage
+import com.archnote.core.model.ClipPoint
+import com.archnote.core.model.ClipShape
+import com.archnote.core.model.ClipStamp
+import com.archnote.core.model.ClipStroke
+import com.archnote.core.model.ClipTextBox
+import com.archnote.core.model.ClipboardPayload
 import com.archnote.core.model.DinFinelinerWidths
 import com.archnote.core.model.EraserSize
 import com.archnote.core.model.GraphiteHardness
@@ -57,8 +71,14 @@ import com.archnote.core.model.PenSlot
 import com.archnote.core.model.StampKind
 import com.archnote.core.model.StampParams
 import com.archnote.core.model.TemplateType
+import com.archnote.core.model.TextBoxAlignment
+import com.archnote.core.model.TextBoxDefaults
+import com.archnote.core.model.TextBoxDirectionMode
+import com.archnote.core.model.TextBoxFontStyle
 import com.archnote.core.model.WorkspaceMode
 import com.archnote.core.model.WorldUnits
+import com.archnote.core.sketch.BidiTextHelper
+import com.archnote.core.sketch.ClipboardEngine
 import com.archnote.core.sketch.ImageCrop
 import com.archnote.core.sketch.ImageFrame
 import com.archnote.core.sketch.ImageGeometry
@@ -75,7 +95,11 @@ import com.archnote.core.sketch.SketchGeometry
 import com.archnote.core.sketch.StampHandleKind
 import com.archnote.core.sketch.StampLibrary
 import com.archnote.core.sketch.StampTransformState
+import com.archnote.core.sketch.TextBoxFrame
+import com.archnote.core.sketch.TextBoxGeometry
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.Base64
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
@@ -113,6 +137,20 @@ data class SelectedImageUiInfo(
     val hasCrop: Boolean,
 )
 
+@Immutable
+data class SelectedTextBoxUiInfo(
+    val textBoxId: String,
+    val text: String,
+    val rotationDeg: Float,
+)
+
+@Immutable
+data class SelectionSummaryUiInfo(
+    val totalCount: Int,
+    val hasColorableObjects: Boolean,
+    val singleTextBoxText: String?,
+)
+
 /**
  * Partitioned high-frequency canvas render state (PROJECT_SPEC §3.3, Law P-1).
  * Changing tools, popovers, or undo/redo flags NEVER emits to this flow.
@@ -123,6 +161,8 @@ data class PageRenderState(
     val strokesRevision: Long = 0L,
     val strokes: ImmutableList<RenderStrokeItem> = persistentListOf(),
     val images: ImmutableList<RenderImageItem> = persistentListOf(),
+    val textBoxes: ImmutableList<RenderTextBoxItem> = persistentListOf(),
+    val editingTextBoxId: String? = null,
     val stampLabels: ImmutableList<RenderStampLabel> = persistentListOf(),
     val effectivePaper: PaperType = PaperType.WARM_IVORY,
     val template: TemplateType = TemplateType.GRID_5MM,
@@ -136,6 +176,7 @@ data class PageRenderState(
     val handleItemsWorld: ImmutableList<RenderHandleItem> = persistentListOf(),
     val isSingleStampSelected: Boolean = false,
     val isSingleImageSelected: Boolean = false,
+    val isSingleTextBoxSelected: Boolean = false,
     val rotationHandleWorld: Point2D? = null,
     val transformBadgeText: String? = null,
 )
@@ -164,6 +205,10 @@ data class EditorChromeUiState(
     val hasSelection: Boolean = false,
     val selectedStampInfo: SelectedStampUiInfo? = null,
     val selectedImageInfo: SelectedImageUiInfo? = null,
+    val selectedTextBoxInfo: SelectedTextBoxUiInfo? = null,
+    val selectionSummary: SelectionSummaryUiInfo? = null,
+    val editingTextBox: TextBox? = null,
+    val hasInternalClipboard: Boolean = false,
     val croppingImage: PlacedImage? = null,
     val transientMessage: String? = null,
     val isEditingDimensionLabel: Boolean = false,
@@ -186,16 +231,19 @@ data class EditorChromeUiState(
     val isHighlighterTool: Boolean get() = activeTool == ActiveTool.HIGHLIGHTER
     val isEraserTool: Boolean get() = activeTool == ActiveTool.ERASER
     val isLassoTool: Boolean get() = activeTool == ActiveTool.LASSO
+    val isTextTool: Boolean get() = activeTool == ActiveTool.TEXT
 }
 
 @HiltViewModel
 class EditorViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
+    @ApplicationContext private val appContext: Context,
     private val notebookRepository: NotebookRepository,
     private val pageRepository: PageRepository,
     private val penSlotRepository: PenSlotRepository,
     private val settingsRepository: SettingsRepository,
     private val mediaRepository: MediaRepository,
+    private val appClipboardStore: AppClipboardStore,
     val imageBitmapCache: ImageBitmapCache,
     val textureStore: AppTextureBitmapStore,
     val brushRegistry: BrushRegistry,
@@ -269,7 +317,18 @@ class EditorViewModel @Inject constructor(
 
     init {
         observeSettings()
+        observeInternalClipboard()
         loadNotebook()
+    }
+
+    private fun observeInternalClipboard() {
+        viewModelScope.launch {
+            appClipboardStore.entry.collectLatest { clip ->
+                _chromeState.update {
+                    it.copy(hasInternalClipboard = clip != null && clip.itemCount > 0)
+                }
+            }
+        }
     }
 
     private fun observeSettings() {
@@ -367,8 +426,13 @@ class EditorViewModel @Inject constructor(
             content.shapes.maxOfOrNull { it.zIndex } ?: 0L,
             content.stamps.maxOfOrNull { it.zIndex } ?: 0L,
             content.images.maxOfOrNull { it.zIndex } ?: 0L,
+            content.textBoxes.maxOfOrNull { it.zIndex } ?: 0L,
         )
         if (maxStrokeZ >= nextZIndex) nextZIndex = maxStrokeZ + 1L
+        textEditBefore = null
+        editingTextBoxIsNew = false
+        _chromeState.update { it.copy(editingTextBox = null) }
+        _pageRenderState.update { it.copy(editingTextBoxId = null) }
         history.seed(content)
         if (_rulerState.value.visible) {
             _rulerState.value = _rulerState.value.copy(visible = false)
@@ -398,7 +462,7 @@ class EditorViewModel @Inject constructor(
         resetLassoDragOffset: Boolean = false,
     ) {
         val page = activePage
-        val (items, renderImages, labels) = withContext(defaultDispatcher) {
+        val published = withContext(defaultDispatcher) {
             val boxes = ArrayList<Pair<String, ImmutableBox>>(content.strokes.size)
             val renderItems = content.strokes.map { item ->
                 boxes.add(item.id to item.bounds)
@@ -489,6 +553,13 @@ class EditorViewModel @Inject constructor(
                     img.toRenderItem()
                 }
                 .toImmutableList()
+            val textBoxItems = content.textBoxes
+                .sortedBy { it.zIndex }
+                .map { tb ->
+                    boxes.add(tb.id to tb.bounds)
+                    tb.toRenderItem(paper)
+                }
+                .toImmutableList()
             val stampLabelsList = content.stamps.flatMap { stamp ->
                 val displayColorArgb = displayInkMapper.mapColor(stamp.trueColorArgb, paper, InkLayer.INK)
                 StampLibrary.worldLabels(
@@ -522,23 +593,27 @@ class EditorViewModel @Inject constructor(
                 content.stamps.forEach { zById[it.id] = it.zIndex }
                 (renderItems + shapeItems + stampItems).sortedBy { zById[it.id] ?: 0L }.toImmutableList()
             }
-            Triple(ordered, imageItems, stampLabelsList)
+            PublishedLists(ordered, imageItems, textBoxItems, stampLabelsList)
         }
 
         val currentSel = _pageRenderState.value.selectedStrokeIds
         val selStampInfo = selectedStampInfoFor(content, currentSel)
         val selImageInfo = selectedImageInfoFor(content, currentSel)
+        val selTextBoxInfo = selectedTextBoxInfoFor(content, currentSel)
+        val selSummary = selectionSummaryFor(content, currentSel)
         _pageRenderState.update { current ->
             current.copy(
                 pageId = page?.id.orEmpty(),
                 strokesRevision = current.strokesRevision + 1L,
-                strokes = items,
-                images = renderImages,
-                stampLabels = labels,
+                strokes = published.strokes,
+                images = published.images,
+                textBoxes = published.textBoxes,
+                stampLabels = published.stampLabels,
                 shapeHandlesWorld = handlesFor(content, current.selectedStrokeIds),
                 handleItemsWorld = handleItemsFor(content, current.selectedStrokeIds),
                 isSingleStampSelected = selStampInfo != null,
                 isSingleImageSelected = selImageInfo != null,
+                isSingleTextBoxSelected = selTextBoxInfo != null,
                 rotationHandleWorld = rotationHandleFor(content, current.selectedStrokeIds),
                 effectivePaper = paper,
                 template = page?.template ?: current.template,
@@ -552,6 +627,8 @@ class EditorViewModel @Inject constructor(
             it.copy(
                 selectedStampInfo = selStampInfo,
                 selectedImageInfo = selImageInfo,
+                selectedTextBoxInfo = selTextBoxInfo,
+                selectionSummary = selSummary,
             )
         }
     }
@@ -582,6 +659,7 @@ class EditorViewModel @Inject constructor(
     }
 
     fun selectTool(tool: ActiveTool) {
+        commitEditingTextBox()
         val mode = _chromeState.value.workspaceMode
         lastToolByMode[mode] = tool
         if (tool != ActiveTool.LASSO) clearSelection()
@@ -735,6 +813,7 @@ class EditorViewModel @Inject constructor(
     }
 
     fun addNewPage() {
+        commitEditingTextBox()
         val nb = activeNotebook ?: return
         val now = clock.nowMillis()
         val currentPage = activePage
@@ -776,6 +855,8 @@ class EditorViewModel @Inject constructor(
                 strokesRevision = current.strokesRevision + 1L,
                 strokes = persistentListOf(),
                 images = persistentListOf(),
+                textBoxes = persistentListOf(),
+                editingTextBoxId = null,
                 stampLabels = persistentListOf(),
                 effectivePaper = effectivePaper,
                 template = newPage.template,
@@ -789,6 +870,7 @@ class EditorViewModel @Inject constructor(
                 handleItemsWorld = persistentListOf(),
                 isSingleStampSelected = false,
                 isSingleImageSelected = false,
+                isSingleTextBoxSelected = false,
                 rotationHandleWorld = null,
                 transformBadgeText = null,
             )
@@ -804,6 +886,9 @@ class EditorViewModel @Inject constructor(
                 hasSelection = false,
                 selectedStampInfo = null,
                 selectedImageInfo = null,
+                selectedTextBoxInfo = null,
+                selectionSummary = null,
+                editingTextBox = null,
                 croppingImage = null,
                 isEditingDimensionLabel = false,
                 isRulerVisible = false,
@@ -821,6 +906,7 @@ class EditorViewModel @Inject constructor(
 
     fun goToPage(index: Int) {
         if (index !in pages.indices || index == _chromeState.value.pageIndex) return
+        commitEditingTextBox()
         viewModelScope.launch {
             pendingPageInsertJob?.join()
             pageRepository.flush()
@@ -829,6 +915,7 @@ class EditorViewModel @Inject constructor(
     }
 
     fun deleteCurrentPage() {
+        commitEditingTextBox()
         val page = activePage ?: return
         if (pages.size <= 1) return
         val idx = _chromeState.value.pageIndex
@@ -1121,17 +1208,292 @@ class EditorViewModel @Inject constructor(
         commitMutation(page.id, before, after)
     }
 
+    // Active text box editing session
+    private var textEditBefore: PageContent? = null
+    private var editingTextBoxIsNew: Boolean = false
+
+    @Volatile
+    var lastSystemClipWriteMs: Long = 0L
+        private set
+
+    fun markSystemClipWrittenByApp() {
+        lastSystemClipWriteMs = System.currentTimeMillis()
+    }
+
     /**
-     * Tapping directly on an image on the canvas selects it immediately (works in both Study & Engineering modes).
-     * Returns true when an image was selected; false otherwise.
+     * Tapping on canvas with finger or Text tool:
+     * - Commits any open text editor if tapped outside.
+     * - Opens or creates a bilingual RTL/LTR text box when [ActiveTool.TEXT] is active.
+     * - Selects (or opens) tapped images or text boxes cleanly in both Study & Engineering modes.
      */
     fun onSingleFingerTapOnCanvasWorld(
         worldPoint: Point2D,
         hasActiveSurface: Boolean,
     ): Boolean {
         if (hasActiveSurface) return false
-        if (_chromeState.value.hasSelection) return false
-        return selectImageAt(worldPoint)
+        val editing = _chromeState.value.editingTextBox
+        if (editing != null) {
+            if (!TextBoxGeometry.hitTestWorld(editing.toTextBoxFrame(), worldPoint, marginUnits = 16f)) {
+                commitEditingTextBox()
+            }
+            return true
+        }
+        if (_chromeState.value.activeTool == ActiveTool.TEXT) {
+            onTextToolTapWorld(worldPoint)
+            return true
+        }
+        if (_chromeState.value.hasSelection) {
+            val selTb = singleSelectedTextBox()
+            if (selTb != null && TextBoxGeometry.hitTestWorld(selTb.toTextBoxFrame(), worldPoint, marginUnits = 12f)) {
+                startEditingTextBox(selTb.id)
+                return true
+            }
+            return false
+        }
+        return selectImageAt(worldPoint) || selectTextBoxAt(worldPoint)
+    }
+
+    fun onTextToolTapWorld(worldPoint: Point2D) {
+        val page = activePage ?: return
+        val wasEditing = _chromeState.value.editingTextBox
+        if (wasEditing != null) {
+            if (TextBoxGeometry.hitTestWorld(wasEditing.toTextBoxFrame(), worldPoint, marginUnits = 16f)) {
+                return
+            }
+            commitEditingTextBox()
+            val hitOther = findTextBoxAt(worldPoint)
+            if (hitOther != null) {
+                startEditingTextBox(hitOther.id)
+            }
+            return
+        }
+
+        val hitExisting = findTextBoxAt(worldPoint)
+        if (hitExisting != null) {
+            startEditingTextBox(hitExisting.id)
+            return
+        }
+
+        clearSelection()
+        val state = _chromeState.value
+        val rawColor = state.activePenSlot?.colorArgb
+            ?: state.penSlots.firstOrNull()?.colorArgb
+            ?: ArchNoteInkPalette.INK_BLACK
+        val trueColor = if (rawColor == ArchNoteInkPalette.HIGHLIGHT_LEMON) ArchNoteInkPalette.INK_BLACK else rawColor
+        val boxW = TextBoxDefaults.DEFAULT_WIDTH_UNITS.coerceAtMost((page.widthUnits - 80f).coerceAtLeast(220f))
+        val fontSize = TextBoxDefaults.DEFAULT_FONT_SIZE_UNITS
+        val boxH = TextBoxDefaults.DEFAULT_HEIGHT_UNITS
+        val bx = (worldPoint.x - 40f).coerceIn(40f, (page.widthUnits - boxW - 40f).coerceAtLeast(40f))
+        val by = (worldPoint.y - fontSize * 0.7f).coerceIn(40f, (page.heightUnits - boxH - 40f).coerceAtLeast(40f))
+        val now = clock.nowMillis()
+        val z = nextZIndex++
+        val newBox = rebuildTextBox(
+            box = TextBox(
+                id = UuidV7.next(now + z),
+                zIndex = z,
+                bounds = ImmutableBox.fromTwoPoints(ImmutableVec(bx, by), ImmutableVec(bx + boxW, by + boxH)),
+                x = bx,
+                y = by,
+                width = boxW,
+                height = boxH,
+                rotationDeg = 0f,
+                text = "",
+                fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
+                fontSizeUnits = fontSize,
+                trueColorArgb = trueColor,
+                alignment = TextBoxAlignment.AUTO,
+                directionMode = TextBoxDirectionMode.AUTO,
+                updatedAt = now,
+            ),
+            frame = TextBoxFrame(bx, by, boxW, boxH, 0f),
+            now = now,
+        )
+        textEditBefore = history.current
+        editingTextBoxIsNew = true
+        _pageRenderState.update { it.copy(editingTextBoxId = newBox.id) }
+        _chromeState.update { it.copy(editingTextBox = newBox) }
+    }
+
+    fun startEditingTextBox(textBoxId: String) {
+        val existing = history.current.textBoxes.firstOrNull { it.id == textBoxId } ?: return
+        if (_chromeState.value.editingTextBox?.id == textBoxId) return
+        if (_chromeState.value.editingTextBox != null) {
+            commitEditingTextBox()
+        }
+        clearSelection()
+        textEditBefore = history.current
+        editingTextBoxIsNew = false
+        _pageRenderState.update { it.copy(editingTextBoxId = existing.id) }
+        _chromeState.update { it.copy(editingTextBox = existing) }
+    }
+
+    fun updateEditingText(newText: String) {
+        val current = _chromeState.value.editingTextBox ?: return
+        val measuredH = TextBoxCanvasRenderer.measureHeightUnits(
+            text = newText,
+            boxWidthUnits = current.width,
+            fontKey = current.fontKey,
+            fontSizeUnits = current.fontSizeUnits,
+            alignment = current.alignment,
+            directionMode = current.directionMode,
+        ).coerceAtLeast(TextBoxDefaults.DEFAULT_HEIGHT_UNITS)
+        val updated = rebuildTextBox(
+            box = current.copy(text = newText),
+            frame = current.toTextBoxFrame().copy(height = measuredH),
+            now = clock.nowMillis(),
+        )
+        _chromeState.update { it.copy(editingTextBox = updated) }
+    }
+
+    fun updateEditingTextHeight(heightUnits: Float) {
+        val current = _chromeState.value.editingTextBox ?: return
+        val clamped = heightUnits.coerceIn(TextBoxDefaults.DEFAULT_HEIGHT_UNITS, 2800f)
+        if (kotlin.math.abs(clamped - current.height) < 4f) return
+        val updated = rebuildTextBox(
+            box = current,
+            frame = current.toTextBoxFrame().copy(height = clamped),
+            now = current.updatedAt,
+        )
+        _chromeState.update { it.copy(editingTextBox = updated) }
+    }
+
+    fun updateEditingTextStyle(
+        fontSizeUnits: Float? = null,
+        colorArgb: Int? = null,
+        bold: Boolean? = null,
+        italic: Boolean? = null,
+        alignment: TextBoxAlignment? = null,
+        directionMode: TextBoxDirectionMode? = null,
+        toggleBullets: Boolean = false,
+    ) {
+        val current = _chromeState.value.editingTextBox ?: return
+        val parsedStyle = TextBoxFontStyle.decode(current.fontKey)
+        val nextFontKey = TextBoxFontStyle.encode(
+            family = parsedStyle.family,
+            bold = bold ?: parsedStyle.bold,
+            italic = italic ?: parsedStyle.italic,
+        )
+        val nextFontSize = fontSizeUnits?.coerceIn(
+            TextBoxDefaults.ptToUnits(TextBoxDefaults.MIN_FONT_SIZE_PT),
+            TextBoxDefaults.ptToUnits(TextBoxDefaults.MAX_FONT_SIZE_PT),
+        ) ?: current.fontSizeUnits
+        val nextColor = colorArgb ?: current.trueColorArgb
+        val nextAlign = alignment ?: current.alignment
+        val nextDir = directionMode ?: current.directionMode
+        val nextText = if (toggleBullets) BidiTextHelper.toggleBulletList(current.text) else current.text
+        val nextH = TextBoxCanvasRenderer.measureHeightUnits(
+            text = nextText,
+            boxWidthUnits = current.width,
+            fontKey = nextFontKey,
+            fontSizeUnits = nextFontSize,
+            alignment = nextAlign,
+            directionMode = nextDir,
+        ).coerceAtLeast(TextBoxDefaults.DEFAULT_HEIGHT_UNITS)
+
+        val updated = rebuildTextBox(
+            box = current.copy(
+                text = nextText,
+                fontKey = nextFontKey,
+                fontSizeUnits = nextFontSize,
+                trueColorArgb = nextColor,
+                alignment = nextAlign,
+                directionMode = nextDir,
+            ),
+            frame = current.toTextBoxFrame().copy(height = nextH),
+            now = clock.nowMillis(),
+        )
+        _chromeState.update { it.copy(editingTextBox = updated) }
+    }
+
+    fun commitEditingTextBox() {
+        val draft = _chromeState.value.editingTextBox ?: return
+        val before = textEditBefore ?: history.current
+        val isNew = editingTextBoxIsNew
+        textEditBefore = null
+        editingTextBoxIsNew = false
+        _chromeState.update { it.copy(editingTextBox = null) }
+        _pageRenderState.update { it.copy(editingTextBoxId = null) }
+
+        val page = activePage ?: return
+        val measuredH = TextBoxCanvasRenderer.measureHeightUnits(
+            text = draft.text,
+            boxWidthUnits = draft.width,
+            fontKey = draft.fontKey,
+            fontSizeUnits = draft.fontSizeUnits,
+            alignment = draft.alignment,
+            directionMode = draft.directionMode,
+        ).coerceAtLeast(TextBoxDefaults.DEFAULT_HEIGHT_UNITS)
+        val finalized = rebuildTextBox(
+            box = draft,
+            frame = draft.toTextBoxFrame().copy(height = measuredH),
+            now = clock.nowMillis(),
+        )
+
+        if (finalized.text.isBlank()) {
+            if (isNew) {
+                return
+            } else {
+                val after = before.copy(
+                    textBoxes = before.textBoxes.filterNot { it.id == finalized.id }.toPersistentList(),
+                )
+                commitMutation(page.id, before, after)
+                return
+            }
+        }
+
+        val existingIdx = before.textBoxes.indexOfFirst { it.id == finalized.id }
+        val afterList = if (existingIdx >= 0) {
+            before.textBoxes.set(existingIdx, finalized)
+        } else {
+            before.textBoxes.add(finalized)
+        }
+        val after = before.copy(textBoxes = afterList)
+        if (after != before) {
+            commitMutation(page.id, before, after)
+        }
+    }
+
+    private fun findTextBoxAt(worldPoint: Point2D): TextBox? =
+        history.current.textBoxes
+            .sortedByDescending { it.zIndex }
+            .firstOrNull { tb ->
+                TextBoxGeometry.hitTestWorld(tb.toTextBoxFrame(), worldPoint, marginUnits = 16f)
+            }
+
+    private fun selectTextBoxAt(worldPoint: Point2D): Boolean {
+        val hit = findTextBoxAt(worldPoint) ?: return false
+        selectSingleTextBoxState(hit, history.current)
+        return true
+    }
+
+    private fun selectSingleTextBoxState(box: TextBox, content: PageContent) {
+        val ids = persistentSetOf(box.id)
+        val info = textBoxUiInfo(box)
+        val summary = selectionSummaryFor(content, ids)
+        _pageRenderState.update {
+            it.copy(
+                selectedStrokeIds = ids,
+                selectionBoundsWorld = Rect2D(box.bounds.xMin, box.bounds.yMin, box.bounds.xMax, box.bounds.yMax),
+                shapeHandlesWorld = textBoxWidthHandles(box),
+                handleItemsWorld = textBoxHandleItems(box),
+                isSingleStampSelected = false,
+                isSingleImageSelected = false,
+                isSingleTextBoxSelected = true,
+                rotationHandleWorld = textBoxRotationHandle(box),
+                lassoDragOffsetWorld = Point2D(0f, 0f),
+                transformBadgeText = null,
+            )
+        }
+        _chromeState.update {
+            it.copy(
+                hasSelection = true,
+                selectedStampInfo = null,
+                selectedImageInfo = null,
+                selectedTextBoxInfo = info,
+                selectionSummary = summary,
+                isEditingDimensionLabel = false,
+            )
+        }
     }
 
     private fun selectImageAt(worldPoint: Point2D): Boolean {
@@ -1153,6 +1515,7 @@ class EditorViewModel @Inject constructor(
     private fun selectSingleImageState(image: PlacedImage, content: PageContent) {
         val ids = persistentSetOf(image.id)
         val info = imageUiInfo(image, content)
+        val summary = selectionSummaryFor(content, ids)
         _pageRenderState.update {
             it.copy(
                 selectedStrokeIds = ids,
@@ -1161,6 +1524,7 @@ class EditorViewModel @Inject constructor(
                 handleItemsWorld = imageHandleItems(image),
                 isSingleStampSelected = false,
                 isSingleImageSelected = true,
+                isSingleTextBoxSelected = false,
                 rotationHandleWorld = imageRotationHandle(image),
                 lassoDragOffsetWorld = Point2D(0f, 0f),
                 transformBadgeText = null,
@@ -1171,6 +1535,8 @@ class EditorViewModel @Inject constructor(
                 hasSelection = true,
                 selectedStampInfo = null,
                 selectedImageInfo = info,
+                selectedTextBoxInfo = null,
+                selectionSummary = summary,
                 isEditingDimensionLabel = false,
             )
         }
@@ -1315,6 +1681,7 @@ class EditorViewModel @Inject constructor(
         val ids = persistentSetOf(stamp.id)
         lastToolByMode[state.workspaceMode] = ActiveTool.LASSO
         val selInfo = stampUiInfo(stamp)
+        val summary = selectionSummaryFor(after, ids)
         _pageRenderState.update {
             it.copy(
                 selectedStrokeIds = ids,
@@ -1322,6 +1689,8 @@ class EditorViewModel @Inject constructor(
                 shapeHandlesWorld = stampScaleHandles(stamp),
                 handleItemsWorld = stampHandleItems(stamp),
                 isSingleStampSelected = true,
+                isSingleImageSelected = false,
+                isSingleTextBoxSelected = false,
                 rotationHandleWorld = stampRotationHandle(stamp),
                 lassoDragOffsetWorld = Point2D(0f, 0f),
                 transformBadgeText = null,
@@ -1332,6 +1701,9 @@ class EditorViewModel @Inject constructor(
                 activeTool = ActiveTool.LASSO,
                 hasSelection = true,
                 selectedStampInfo = selInfo,
+                selectedImageInfo = null,
+                selectedTextBoxInfo = null,
+                selectionSummary = summary,
                 isEditingDimensionLabel = false,
             )
         }
@@ -1464,6 +1836,12 @@ class EditorViewModel @Inject constructor(
         ROTATE,
     }
 
+    private enum class TextBoxTransformMode {
+        NONE,
+        RESIZE_WIDTH,
+        ROTATE,
+    }
+
     private var activeHandleIndex = -1
     private var handleDragBase: VectorShape? = null
     private var liveShape: VectorShape? = null
@@ -1478,6 +1856,11 @@ class EditorViewModel @Inject constructor(
     private var imageDragBase: PlacedImage? = null
     private var liveImage: PlacedImage? = null
     private var imageRotateStartAngleDeg = 0f
+    private var textBoxTransformMode = TextBoxTransformMode.NONE
+    private var textBoxHandleIndex = -1
+    private var textBoxDragBase: TextBox? = null
+    private var liveTextBox: TextBox? = null
+    private var textBoxRotateStartAngleDeg = 0f
     private var lassoHitRadiusWorld = 60f
 
     private fun singleSelectedShape(): VectorShape? {
@@ -1499,6 +1882,77 @@ class EditorViewModel @Inject constructor(
         if (ids.size != 1) return null
         val id = ids.first()
         return history.current.images.firstOrNull { it.id == id }
+    }
+
+    private fun singleSelectedTextBox(): TextBox? {
+        val ids = _pageRenderState.value.selectedStrokeIds
+        if (ids.size != 1) return null
+        val id = ids.first()
+        return history.current.textBoxes.firstOrNull { it.id == id }
+    }
+
+    private fun TextBox.toTextBoxFrame(): TextBoxFrame =
+        TextBoxFrame(x = x, y = y, width = width, height = height, rotationDeg = rotationDeg)
+
+    private fun TextBox.toRenderItem(paper: PaperType): RenderTextBoxItem = RenderTextBoxItem(
+        id = id,
+        zIndex = zIndex,
+        x = x,
+        y = y,
+        width = width,
+        height = height,
+        rotationDeg = rotationDeg,
+        text = text,
+        fontKey = fontKey,
+        fontSizeUnits = fontSizeUnits,
+        displayColorArgb = displayInkMapper.mapColor(trueColorArgb, paper, InkLayer.INK),
+        alignment = alignment,
+        directionMode = directionMode,
+        minX = bounds.xMin,
+        minY = bounds.yMin,
+        maxX = bounds.xMax,
+        maxY = bounds.yMax,
+    )
+
+    private fun textBoxUiInfo(box: TextBox): SelectedTextBoxUiInfo = SelectedTextBoxUiInfo(
+        textBoxId = box.id,
+        text = box.text,
+        rotationDeg = box.rotationDeg,
+    )
+
+    private fun selectedTextBoxInfoFor(content: PageContent, ids: Set<String>): SelectedTextBoxUiInfo? {
+        if (ids.size != 1) return null
+        val id = ids.first()
+        val tb = content.textBoxes.firstOrNull { it.id == id } ?: return null
+        return textBoxUiInfo(tb)
+    }
+
+    private fun selectionSummaryFor(content: PageContent, ids: Set<String>): SelectionSummaryUiInfo? {
+        if (ids.isEmpty()) return null
+        val sCount = content.strokes.count { it.id in ids }
+        val shCount = content.shapes.count { it.id in ids }
+        val stCount = content.stamps.count { it.id in ids }
+        val imCount = content.images.count { it.id in ids }
+        val tbMatched = content.textBoxes.filter { it.id in ids }
+        val total = sCount + shCount + stCount + imCount + tbMatched.size
+        if (total == 0) return null
+        val singleText = if (total == 1 && tbMatched.size == 1) tbMatched.first().text else null
+        return SelectionSummaryUiInfo(
+            totalCount = total,
+            hasColorableObjects = (sCount + shCount + stCount + tbMatched.size) > 0,
+            singleTextBoxText = singleText,
+        )
+    }
+
+    private fun textBoxWidthHandles(box: TextBox): ImmutableList<Point2D> =
+        TextBoxGeometry.widthResizeHandles(box.toTextBoxFrame()).toImmutableList()
+
+    private fun textBoxHandleItems(box: TextBox): ImmutableList<RenderHandleItem> =
+        textBoxWidthHandles(box).map { RenderHandleItem(it, HandleVisualKind.ENDPOINT) }.toImmutableList()
+
+    private fun textBoxRotationHandle(box: TextBox): Point2D {
+        val b = TextBoxGeometry.worldBounds(box.toTextBoxFrame())
+        return Point2D((b.left + b.right) * 0.5f, b.top - 80f)
     }
 
     private fun PlacedImage.toImageFrame(): ImageFrame =
@@ -1525,7 +1979,8 @@ class EditorViewModel @Inject constructor(
         val allZ = content.strokes.map { it.zIndex } +
             content.shapes.map { it.zIndex } +
             content.stamps.map { it.zIndex } +
-            content.images.map { it.zIndex }
+            content.images.map { it.zIndex } +
+            content.textBoxes.map { it.zIndex }
         val minZ = allZ.minOrNull() ?: image.zIndex
         val maxZ = allZ.maxOrNull() ?: image.zIndex
         return SelectedImageUiInfo(
@@ -1626,6 +2081,9 @@ class EditorViewModel @Inject constructor(
         content.images.firstOrNull { it.id == id }?.let { image ->
             return imageHandleItems(image)
         }
+        content.textBoxes.firstOrNull { it.id == id }?.let { tb ->
+            return textBoxHandleItems(tb)
+        }
         return persistentListOf()
     }
 
@@ -1641,6 +2099,9 @@ class EditorViewModel @Inject constructor(
         content.images.firstOrNull { it.id == id }?.let { image ->
             return imageCornerHandles(image)
         }
+        content.textBoxes.firstOrNull { it.id == id }?.let { tb ->
+            return textBoxWidthHandles(tb)
+        }
         return persistentListOf()
     }
 
@@ -1649,6 +2110,7 @@ class EditorViewModel @Inject constructor(
         val id = ids.first()
         content.stamps.firstOrNull { it.id == id }?.let { return stampRotationHandle(it) }
         content.images.firstOrNull { it.id == id }?.let { return imageRotationHandle(it) }
+        content.textBoxes.firstOrNull { it.id == id }?.let { return textBoxRotationHandle(it) }
         return null
     }
 
@@ -1690,12 +2152,27 @@ class EditorViewModel @Inject constructor(
             isDraggingSelection = false
             return
         }
-        val selectedImage = singleSelectedImage() ?: return
-        val center = ImageGeometry.center(selectedImage.toImageFrame())
-        imageTransformMode = ImageTransformMode.ROTATE
-        imageDragBase = selectedImage
-        liveImage = selectedImage
-        imageRotateStartAngleDeg = Math.toDegrees(
+        val selectedImage = singleSelectedImage()
+        if (selectedImage != null) {
+            val center = ImageGeometry.center(selectedImage.toImageFrame())
+            imageTransformMode = ImageTransformMode.ROTATE
+            imageDragBase = selectedImage
+            liveImage = selectedImage
+            imageRotateStartAngleDeg = Math.toDegrees(
+                kotlin.math.atan2(
+                    (worldPoint.y - center.y).toDouble(),
+                    (worldPoint.x - center.x).toDouble(),
+                ),
+            ).toFloat()
+            isDraggingSelection = false
+            return
+        }
+        val selectedTb = singleSelectedTextBox() ?: return
+        val center = TextBoxGeometry.center(selectedTb.toTextBoxFrame())
+        textBoxTransformMode = TextBoxTransformMode.ROTATE
+        textBoxDragBase = selectedTb
+        liveTextBox = selectedTb
+        textBoxRotateStartAngleDeg = Math.toDegrees(
             kotlin.math.atan2(
                 (worldPoint.y - center.y).toDouble(),
                 (worldPoint.x - center.x).toDouble(),
@@ -1784,6 +2261,27 @@ class EditorViewModel @Inject constructor(
                 imageCornerIndex = idx
                 imageDragBase = image
                 liveImage = image
+                isDraggingSelection = false
+                return true
+            }
+        }
+        val tb = singleSelectedTextBox()
+        if (tb != null) {
+            val widthHandles = textBoxWidthHandles(tb)
+            var idx = -1
+            var best = hitRadiusWorld
+            widthHandles.forEachIndexed { i, h ->
+                val d = kotlin.math.hypot((h.x - worldPoint.x).toDouble(), (h.y - worldPoint.y).toDouble()).toFloat()
+                if (d <= best) {
+                    best = d
+                    idx = i
+                }
+            }
+            if (idx >= 0) {
+                textBoxTransformMode = TextBoxTransformMode.RESIZE_WIDTH
+                textBoxHandleIndex = idx
+                textBoxDragBase = tb
+                liveTextBox = tb
                 isDraggingSelection = false
                 return true
             }
@@ -1916,6 +2414,7 @@ class EditorViewModel @Inject constructor(
         )
         val after = before.copy(stamps = before.stamps.add(clone))
         val ids = persistentSetOf(clone.id)
+        val summary = selectionSummaryFor(after, ids)
         _pageRenderState.update {
             it.copy(
                 selectedStrokeIds = ids,
@@ -1923,6 +2422,8 @@ class EditorViewModel @Inject constructor(
                 shapeHandlesWorld = stampScaleHandles(clone),
                 handleItemsWorld = stampHandleItems(clone),
                 isSingleStampSelected = true,
+                isSingleImageSelected = false,
+                isSingleTextBoxSelected = false,
                 rotationHandleWorld = stampRotationHandle(clone),
                 lassoDragOffsetWorld = Point2D(0f, 0f),
                 transformBadgeText = null,
@@ -1932,6 +2433,9 @@ class EditorViewModel @Inject constructor(
             it.copy(
                 hasSelection = true,
                 selectedStampInfo = stampUiInfo(clone),
+                selectedImageInfo = null,
+                selectedTextBoxInfo = null,
+                selectionSummary = summary,
             )
         }
         commitMutation(page.id, before, after)
@@ -1970,6 +2474,19 @@ class EditorViewModel @Inject constructor(
             }
         }
 
+        val selectedTextBox = singleSelectedTextBox()
+        if (selectedTextBox != null) {
+            val rotHandle = textBoxRotationHandle(selectedTextBox)
+            val rotDist = kotlin.math.hypot((rotHandle.x - worldPoint.x).toDouble(), (rotHandle.y - worldPoint.y).toDouble()).toFloat()
+            if (rotDist <= hitRadiusWorld) {
+                onExternalRotateHandleDown(worldPoint)
+                return
+            }
+            if (onParametricHandleDown(worldPoint, hitRadiusWorld)) {
+                return
+            }
+        }
+
         val bounds = _pageRenderState.value.selectionBoundsWorld
         val selected = _pageRenderState.value.selectedStrokeIds
         if (selected.isNotEmpty() && bounds != null &&
@@ -1994,6 +2511,7 @@ class EditorViewModel @Inject constructor(
                     handleItemsWorld = persistentListOf(),
                     isSingleStampSelected = false,
                     isSingleImageSelected = false,
+                    isSingleTextBoxSelected = false,
                     rotationHandleWorld = null,
                     transformBadgeText = null,
                     lassoDragOffsetWorld = Point2D(0f, 0f),
@@ -2005,6 +2523,8 @@ class EditorViewModel @Inject constructor(
                     hasSelection = false,
                     selectedStampInfo = null,
                     selectedImageInfo = null,
+                    selectedTextBoxInfo = null,
+                    selectionSummary = null,
                     isEditingDimensionLabel = false,
                 )
             }
@@ -2012,6 +2532,48 @@ class EditorViewModel @Inject constructor(
     }
 
     fun onLassoMove(worldPoint: Point2D) {
+        if (textBoxTransformMode != TextBoxTransformMode.NONE) {
+            val base = textBoxDragBase ?: return
+            val now = clock.nowMillis()
+            val (updated, badge) = when (textBoxTransformMode) {
+                TextBoxTransformMode.ROTATE -> {
+                    val center = TextBoxGeometry.center(base.toTextBoxFrame())
+                    val curAng = Math.toDegrees(
+                        kotlin.math.atan2(
+                            (worldPoint.y - center.y).toDouble(),
+                            (worldPoint.x - center.x).toDouble(),
+                        ),
+                    ).toFloat()
+                    val delta = RulerMath.normalizeDeltaDeg(curAng - textBoxRotateStartAngleDeg)
+                    val snap = RulerMath.snapAngle(base.rotationDeg + delta, windowDeg = 3.5f)
+                    val rebuilt = rebuildTextBox(base, base.toTextBoxFrame().copy(rotationDeg = snap.angleDeg), now = now)
+                    val displayDeg = ((-snap.angleDeg) % 360f + 360f) % 360f
+                    rebuilt to String.format(java.util.Locale.ROOT, "%.0f°", displayDeg)
+                }
+                TextBoxTransformMode.RESIZE_WIDTH -> {
+                    val resizedWFrame = TextBoxGeometry.resizeWidthByHandle(
+                        frame = base.toTextBoxFrame(),
+                        isRightHandle = (textBoxHandleIndex == 1),
+                        targetWorld = worldPoint,
+                    )
+                    val reflowedH = TextBoxCanvasRenderer.measureHeightUnits(
+                        text = base.text,
+                        boxWidthUnits = resizedWFrame.width,
+                        fontKey = base.fontKey,
+                        fontSizeUnits = base.fontSizeUnits,
+                        alignment = base.alignment,
+                        directionMode = base.directionMode,
+                    ).coerceAtLeast(TextBoxDefaults.DEFAULT_HEIGHT_UNITS)
+                    val rebuilt = rebuildTextBox(base, resizedWFrame.copy(height = reflowedH), now = now)
+                    val widthMm = rebuilt.width / WorldUnits.UNITS_PER_MM
+                    rebuilt to String.format(java.util.Locale.ROOT, "%.0f mm", widthMm)
+                }
+                TextBoxTransformMode.NONE -> return
+            }
+            liveTextBox = updated
+            publishLiveTextBox(updated, badge)
+            return
+        }
         if (imageTransformMode != ImageTransformMode.NONE) {
             val base = imageDragBase ?: return
             val now = clock.nowMillis()
@@ -2141,6 +2703,25 @@ class EditorViewModel @Inject constructor(
     fun onLassoUp() {
         val page = activePage ?: return
 
+        // TextBox width resize / rotate commit: ONE undo step
+        if (textBoxTransformMode != TextBoxTransformMode.NONE) {
+            val base = textBoxDragBase
+            val live = liveTextBox
+            textBoxTransformMode = TextBoxTransformMode.NONE
+            textBoxHandleIndex = -1
+            textBoxDragBase = null
+            liveTextBox = null
+            _pageRenderState.update { it.copy(transformBadgeText = null) }
+            if (base != null && live != null && live !== base) {
+                val before = history.current
+                val after = before.copy(
+                    textBoxes = before.textBoxes.map { if (it.id == live.id) live else it }.toPersistentList(),
+                )
+                commitMutation(page.id, before, after)
+            }
+            return
+        }
+
         // Image resize / rotate commit: ONE undo step
         if (imageTransformMode != ImageTransformMode.NONE) {
             val base = imageDragBase
@@ -2209,7 +2790,7 @@ class EditorViewModel @Inject constructor(
             if (selectedIds.isNotEmpty() && (delta.x != 0f || delta.y != 0f)) {
                 viewModelScope.launch {
                     val before = history.current
-                    val (movedStrokes, movedShapes, movedStamps, movedImages) = withContext(defaultDispatcher) {
+                    val movedCols = withContext(defaultDispatcher) {
                         val strokes = before.strokes.map { item ->
                             if (item.id in selectedIds) {
                                 val moved = GeometryStrokeFactory.translateStroke(item.stroke, delta.x, delta.y)
@@ -2234,13 +2815,17 @@ class EditorViewModel @Inject constructor(
                         val images = before.images.map { img ->
                             if (img.id in selectedIds) translateImage(img, delta.x, delta.y) else img
                         }.toPersistentList()
-                        Quadruple(strokes, shapes, stamps, images)
+                        val textBoxes = before.textBoxes.map { tb ->
+                            if (tb.id in selectedIds) translateTextBox(tb, delta.x, delta.y) else tb
+                        }.toPersistentList()
+                        MovedCollections(strokes, shapes, stamps, images, textBoxes)
                     }
                     val after = before.copy(
-                        strokes = movedStrokes,
-                        shapes = movedShapes,
-                        stamps = movedStamps,
-                        images = movedImages,
+                        strokes = movedCols.strokes,
+                        shapes = movedCols.shapes,
+                        stamps = movedCols.stamps,
+                        images = movedCols.images,
+                        textBoxes = movedCols.textBoxes,
                     )
                     val newBounds = Rect2D.unionOf(
                         after.strokes.filter { it.id in selectedIds }.map {
@@ -2250,6 +2835,8 @@ class EditorViewModel @Inject constructor(
                         } + after.stamps.filter { it.id in selectedIds }.map {
                             Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)
                         } + after.images.filter { it.id in selectedIds }.map {
+                            Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)
+                        } + after.textBoxes.filter { it.id in selectedIds }.map {
                             Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)
                         },
                     )
@@ -2287,9 +2874,9 @@ class EditorViewModel @Inject constructor(
         lassoPolygonPoints.clear()
         _pageRenderState.update { it.copy(activeLassoPolygonWorld = persistentListOf()) }
         if (polygon.size < 3) {
-            // Tap: select the vector shape, engineering stamp, or image under the stylus (reveals handles)
+            // Tap: select the vector shape, engineering stamp, image, or text box under the stylus
             val tap = polygon.firstOrNull()
-            if (tap == null || (!selectShapeAt(tap) && !selectStampAt(tap) && !selectImageAt(tap))) clearSelection()
+            if (tap == null || (!selectShapeAt(tap) && !selectStampAt(tap) && !selectImageAt(tap) && !selectTextBoxAt(tap))) clearSelection()
             return
         }
 
@@ -2326,10 +2913,19 @@ class EditorViewModel @Inject constructor(
                         hitRects.add(Rect2D(img.bounds.xMin, img.bounds.yMin, img.bounds.xMax, img.bounds.yMax))
                     }
                 }
+                for (tb in content.textBoxes) {
+                    val corners = TextBoxGeometry.cornersWorld(tb.toTextBoxFrame())
+                    if (SketchGeometry.isStrokeSelectedByLasso(corners, polygon)) {
+                        hits.add(tb.id)
+                        hitRects.add(Rect2D(tb.bounds.xMin, tb.bounds.yMin, tb.bounds.xMax, tb.bounds.yMax))
+                    }
+                }
                 hits.toImmutableSet() to Rect2D.unionOf(hitRects)
             }
             val selStampInfo = selectedStampInfoFor(content, selectedIds)
             val selImageInfo = selectedImageInfoFor(content, selectedIds)
+            val selTextBoxInfo = selectedTextBoxInfoFor(content, selectedIds)
+            val selSummary = selectionSummaryFor(content, selectedIds)
             _pageRenderState.update {
                 it.copy(
                     selectedStrokeIds = selectedIds,
@@ -2338,6 +2934,7 @@ class EditorViewModel @Inject constructor(
                     handleItemsWorld = handleItemsFor(content, selectedIds),
                     isSingleStampSelected = selStampInfo != null,
                     isSingleImageSelected = selImageInfo != null,
+                    isSingleTextBoxSelected = selTextBoxInfo != null,
                     rotationHandleWorld = rotationHandleFor(content, selectedIds),
                 )
             }
@@ -2346,6 +2943,8 @@ class EditorViewModel @Inject constructor(
                     hasSelection = selectedIds.isNotEmpty(),
                     selectedStampInfo = selStampInfo,
                     selectedImageInfo = selImageInfo,
+                    selectedTextBoxInfo = selTextBoxInfo,
+                    selectionSummary = selSummary,
                     isEditingDimensionLabel = false,
                 )
             }
@@ -2367,6 +2966,7 @@ class EditorViewModel @Inject constructor(
         }
         val shape = best ?: return false
         val ids = persistentSetOf(shape.id)
+        val summary = selectionSummaryFor(content, ids)
         _pageRenderState.update {
             it.copy(
                 selectedStrokeIds = ids,
@@ -2374,6 +2974,8 @@ class EditorViewModel @Inject constructor(
                 shapeHandlesWorld = handlesFor(content, ids),
                 handleItemsWorld = handleItemsFor(content, ids),
                 isSingleStampSelected = false,
+                isSingleImageSelected = false,
+                isSingleTextBoxSelected = false,
                 rotationHandleWorld = null,
                 lassoDragOffsetWorld = Point2D(0f, 0f),
             )
@@ -2382,6 +2984,9 @@ class EditorViewModel @Inject constructor(
             it.copy(
                 hasSelection = true,
                 selectedStampInfo = null,
+                selectedImageInfo = null,
+                selectedTextBoxInfo = null,
+                selectionSummary = summary,
                 isEditingDimensionLabel = false,
             )
         }
@@ -2412,6 +3017,7 @@ class EditorViewModel @Inject constructor(
         val stamp = best ?: return false
         val ids = persistentSetOf(stamp.id)
         val selInfo = stampUiInfo(stamp)
+        val summary = selectionSummaryFor(content, ids)
         _pageRenderState.update {
             it.copy(
                 selectedStrokeIds = ids,
@@ -2419,6 +3025,8 @@ class EditorViewModel @Inject constructor(
                 shapeHandlesWorld = stampScaleHandles(stamp),
                 handleItemsWorld = stampHandleItems(stamp),
                 isSingleStampSelected = true,
+                isSingleImageSelected = false,
+                isSingleTextBoxSelected = false,
                 rotationHandleWorld = stampRotationHandle(stamp),
                 lassoDragOffsetWorld = Point2D(0f, 0f),
                 transformBadgeText = null,
@@ -2428,6 +3036,9 @@ class EditorViewModel @Inject constructor(
             it.copy(
                 hasSelection = true,
                 selectedStampInfo = selInfo,
+                selectedImageInfo = null,
+                selectedTextBoxInfo = null,
+                selectionSummary = summary,
                 isEditingDimensionLabel = false,
             )
         }
@@ -2551,7 +3162,28 @@ class EditorViewModel @Inject constructor(
                 handleItemsWorld = imageHandleItems(updated),
                 isSingleStampSelected = false,
                 isSingleImageSelected = true,
+                isSingleTextBoxSelected = false,
                 rotationHandleWorld = imageRotationHandle(updated),
+                transformBadgeText = badge,
+            )
+        }
+    }
+
+    /** Live (uncommitted) text box width resize / rotate edit: swap render item in place; Undo/Room only on lift. */
+    private fun publishLiveTextBox(updated: TextBox, badge: String?) {
+        _pageRenderState.update { cur ->
+            val item = updated.toRenderItem(cur.effectivePaper)
+            val idx = cur.textBoxes.indexOfFirst { it.id == updated.id }
+            val list = if (idx >= 0) cur.textBoxes.toPersistentList().set(idx, item) else cur.textBoxes
+            cur.copy(
+                textBoxes = list,
+                selectionBoundsWorld = Rect2D(updated.bounds.xMin, updated.bounds.yMin, updated.bounds.xMax, updated.bounds.yMax),
+                shapeHandlesWorld = textBoxWidthHandles(updated),
+                handleItemsWorld = textBoxHandleItems(updated),
+                isSingleStampSelected = false,
+                isSingleImageSelected = false,
+                isSingleTextBoxSelected = true,
+                rotationHandleWorld = textBoxRotationHandle(updated),
                 transformBadgeText = badge,
             )
         }
@@ -2567,6 +3199,7 @@ class EditorViewModel @Inject constructor(
             shapes = before.shapes.filterNot { it.id in selectedIds }.toPersistentList(),
             stamps = before.stamps.filterNot { it.id in selectedIds }.toPersistentList(),
             images = before.images.filterNot { it.id in selectedIds }.toPersistentList(),
+            textBoxes = before.textBoxes.filterNot { it.id in selectedIds }.toPersistentList(),
         )
         clearSelection()
         commitMutation(page.id, before, after)
@@ -2604,6 +3237,13 @@ class EditorViewModel @Inject constructor(
                     stamp
                 }
             }.toPersistentList(),
+            textBoxes = before.textBoxes.map { tb ->
+                if (tb.id in selectedIds) {
+                    tb.copy(trueColorArgb = newColorArgb, updatedAt = now)
+                } else {
+                    tb
+                }
+            }.toPersistentList(),
         )
         commitMutation(page.id, before, after)
     }
@@ -2623,6 +3263,10 @@ class EditorViewModel @Inject constructor(
         imageCornerIndex = -1
         imageDragBase = null
         liveImage = null
+        textBoxTransformMode = TextBoxTransformMode.NONE
+        textBoxHandleIndex = -1
+        textBoxDragBase = null
+        liveTextBox = null
         _pageRenderState.update {
             it.copy(
                 selectedStrokeIds = persistentSetOf(),
@@ -2631,6 +3275,7 @@ class EditorViewModel @Inject constructor(
                 handleItemsWorld = persistentListOf(),
                 isSingleStampSelected = false,
                 isSingleImageSelected = false,
+                isSingleTextBoxSelected = false,
                 rotationHandleWorld = null,
                 transformBadgeText = null,
                 lassoDragOffsetWorld = Point2D(0f, 0f),
@@ -2642,10 +3287,577 @@ class EditorViewModel @Inject constructor(
                 hasSelection = false,
                 selectedStampInfo = null,
                 selectedImageInfo = null,
+                selectedTextBoxInfo = null,
+                selectionSummary = null,
                 croppingImage = null,
                 isEditingDimensionLabel = false,
             )
         }
+    }
+
+    // --- Universal Internal & External Clipboard Engine (Phase 3B) ---
+
+    fun copySelectionToInternalClipboard(showFeedback: Boolean = true) {
+        val page = activePage ?: return
+        val selectedIds = _pageRenderState.value.selectedStrokeIds
+        if (selectedIds.isEmpty()) return
+        val content = history.current
+        viewModelScope.launch {
+            val payload = withContext(defaultDispatcher) {
+                buildClipboardPayloadFromSelection(content, selectedIds)
+            } ?: return@launch
+            val serialized = withContext(defaultDispatcher) {
+                ClipboardEngine.serialize(payload)
+            }
+            appClipboardStore.set(
+                InternalClipboardEntry(
+                    sourcePageId = page.id,
+                    payloadJson = serialized,
+                    itemCount = payload.itemCount,
+                    copiedAtMs = clock.nowMillis(),
+                ),
+            )
+            if (showFeedback) {
+                val noun = if (payload.itemCount == 1) "item" else "items"
+                showTransientMessage("Copied ${payload.itemCount} $noun")
+            }
+        }
+    }
+
+    fun cutSelection() {
+        val page = activePage ?: return
+        val selectedIds = _pageRenderState.value.selectedStrokeIds
+        if (selectedIds.isEmpty()) return
+        val before = history.current
+        viewModelScope.launch {
+            val payload = withContext(defaultDispatcher) {
+                buildClipboardPayloadFromSelection(before, selectedIds)
+            } ?: return@launch
+            val serialized = withContext(defaultDispatcher) {
+                ClipboardEngine.serialize(payload)
+            }
+            appClipboardStore.set(
+                InternalClipboardEntry(
+                    sourcePageId = page.id,
+                    payloadJson = serialized,
+                    itemCount = payload.itemCount,
+                    copiedAtMs = clock.nowMillis(),
+                ),
+            )
+            val after = before.copy(
+                strokes = before.strokes.filterNot { it.id in selectedIds }.toPersistentList(),
+                shapes = before.shapes.filterNot { it.id in selectedIds }.toPersistentList(),
+                stamps = before.stamps.filterNot { it.id in selectedIds }.toPersistentList(),
+                images = before.images.filterNot { it.id in selectedIds }.toPersistentList(),
+                textBoxes = before.textBoxes.filterNot { it.id in selectedIds }.toPersistentList(),
+            )
+            clearSelection()
+            commitMutation(page.id, before, after)
+            val noun = if (payload.itemCount == 1) "item" else "items"
+            showTransientMessage("Cut ${payload.itemCount} $noun")
+        }
+    }
+
+    fun duplicateSelection() {
+        val page = activePage ?: return
+        val selectedIds = _pageRenderState.value.selectedStrokeIds
+        if (selectedIds.isEmpty()) return
+        val before = history.current
+        viewModelScope.launch {
+            val payload = withContext(defaultDispatcher) {
+                buildClipboardPayloadFromSelection(before, selectedIds)
+            } ?: return@launch
+            val delta = ClipboardEngine.computePasteTranslation(
+                payload = payload,
+                samePage = true,
+                targetCenterWorld = Point2D(page.widthUnits * 0.5f, page.heightUnits * 0.5f),
+                pageWidthUnits = page.widthUnits,
+                pageHeightUnits = page.heightUnits,
+                samePageOffsetUnits = 50f,
+            )
+            val now = clock.nowMillis()
+            val (clonedContent, newIds, newBounds) = withContext(defaultDispatcher) {
+                materializeClipboardPayload(
+                    base = before,
+                    payload = payload,
+                    dx = delta.x,
+                    dy = delta.y,
+                    now = now,
+                )
+            }
+            applyPastedContent(page.id, before, clonedContent, newIds, newBounds)
+        }
+    }
+
+    fun pasteFromInternalClipboard(viewportCenterWorld: Point2D): Boolean {
+        val page = activePage ?: return false
+        val entry = appClipboardStore.current() ?: return false
+        val before = history.current
+        viewModelScope.launch {
+            val payload = withContext(defaultDispatcher) {
+                ClipboardEngine.deserialize(entry.payloadJson)
+            }
+            if (payload == null || payload.isEmpty) {
+                showTransientMessage("Clipboard is empty")
+                return@launch
+            }
+            val samePage = entry.sourcePageId == page.id
+            val delta = ClipboardEngine.computePasteTranslation(
+                payload = payload,
+                samePage = samePage,
+                targetCenterWorld = viewportCenterWorld,
+                pageWidthUnits = page.widthUnits,
+                pageHeightUnits = page.heightUnits,
+                samePageOffsetUnits = 50f,
+            )
+            val now = clock.nowMillis()
+            val (pastedContent, newIds, newBounds) = withContext(defaultDispatcher) {
+                materializeClipboardPayload(
+                    base = before,
+                    payload = payload,
+                    dx = delta.x,
+                    dy = delta.y,
+                    now = now,
+                )
+            }
+            applyPastedContent(page.id, before, pastedContent, newIds, newBounds)
+        }
+        return true
+    }
+
+    fun insertPastedTextBox(
+        rawText: String,
+        viewportCenterWorld: Point2D,
+    ) {
+        val cleaned = rawText.trimEnd()
+        if (cleaned.isBlank()) {
+            showTransientMessage("Clipboard text is empty")
+            return
+        }
+        val page = activePage ?: return
+        commitEditingTextBox()
+        val state = _chromeState.value
+        val rawColor = state.activePenSlot?.colorArgb
+            ?: state.penSlots.firstOrNull()?.colorArgb
+            ?: ArchNoteInkPalette.INK_BLACK
+        val trueColor = if (rawColor == ArchNoteInkPalette.HIGHLIGHT_LEMON) ArchNoteInkPalette.INK_BLACK else rawColor
+        val width = TextBoxDefaults.DEFAULT_WIDTH_UNITS.coerceAtMost((page.widthUnits - 80f).coerceAtLeast(240f))
+        val fontSize = TextBoxDefaults.DEFAULT_FONT_SIZE_UNITS
+        val height = TextBoxCanvasRenderer.measureHeightUnits(
+            text = cleaned,
+            boxWidthUnits = width,
+            fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
+            fontSizeUnits = fontSize,
+            alignment = TextBoxAlignment.AUTO,
+            directionMode = TextBoxDirectionMode.AUTO,
+        ).coerceIn(TextBoxDefaults.DEFAULT_HEIGHT_UNITS, page.heightUnits * 0.75f)
+        val x = (viewportCenterWorld.x - width * 0.5f).coerceIn(40f, (page.widthUnits - width - 40f).coerceAtLeast(40f))
+        val y = (viewportCenterWorld.y - height * 0.5f).coerceIn(40f, (page.heightUnits - height - 40f).coerceAtLeast(40f))
+        val now = clock.nowMillis()
+        val z = nextZIndex++
+        val placed = rebuildTextBox(
+            box = TextBox(
+                id = UuidV7.next(now + z),
+                zIndex = z,
+                bounds = ImmutableBox.fromTwoPoints(ImmutableVec(x, y), ImmutableVec(x + width, y + height)),
+                x = x,
+                y = y,
+                width = width,
+                height = height,
+                rotationDeg = 0f,
+                text = cleaned,
+                fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
+                fontSizeUnits = fontSize,
+                trueColorArgb = trueColor,
+                alignment = TextBoxAlignment.AUTO,
+                directionMode = TextBoxDirectionMode.AUTO,
+                updatedAt = now,
+            ),
+            frame = TextBoxFrame(x, y, width, height, 0f),
+            now = now,
+        )
+        val before = history.current
+        val after = before.copy(textBoxes = before.textBoxes.add(placed))
+        selectSingleTextBoxState(placed, after)
+        commitMutation(page.id, before, after)
+    }
+
+    suspend fun exportSelectionAsPngUri(): String? {
+        val selectedIds = _pageRenderState.value.selectedStrokeIds
+        if (selectedIds.isEmpty()) return null
+        val bounds = _pageRenderState.value.selectionBoundsWorld ?: return null
+        val content = history.current
+        val selStrokes = content.strokes.filter { it.id in selectedIds }
+        val selShapes = content.shapes.filter { it.id in selectedIds }
+        val selStamps = content.stamps.filter { it.id in selectedIds }
+        val selImages = content.images.filter { it.id in selectedIds }
+        val selTextBoxes = content.textBoxes.filter { it.id in selectedIds }
+        return withContext(defaultDispatcher) {
+            SelectionPngRenderer.renderToCachePngUri(
+                context = appContext,
+                boundsWorld = bounds,
+                strokes = selStrokes,
+                shapes = selShapes,
+                stamps = selStamps,
+                images = selImages,
+                textBoxes = selTextBoxes,
+                textureStore = textureStore,
+                imageBitmapCache = imageBitmapCache,
+                nowMillis = clock.nowMillis(),
+            )
+        }
+    }
+
+    private fun buildClipboardPayloadFromSelection(
+        content: PageContent,
+        selectedIds: Set<String>,
+    ): ClipboardPayload? {
+        val strokes = content.strokes.filter { it.id in selectedIds }
+        val shapes = content.shapes.filter { it.id in selectedIds }
+        val stamps = content.stamps.filter { it.id in selectedIds }
+        val images = content.images.filter { it.id in selectedIds }
+        val textBoxes = content.textBoxes.filter { it.id in selectedIds }
+        val allRects = buildList {
+            strokes.forEach { add(Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)) }
+            shapes.forEach { add(Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)) }
+            stamps.forEach { add(Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)) }
+            images.forEach { add(Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)) }
+            textBoxes.forEach { add(Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)) }
+        }
+        val union = Rect2D.unionOf(allRects) ?: return null
+        val b64 = Base64.getEncoder()
+        return ClipboardPayload(
+            version = 1,
+            boundsLeft = union.left,
+            boundsTop = union.top,
+            boundsRight = union.right,
+            boundsBottom = union.bottom,
+            strokes = strokes.map { s ->
+                ClipStroke(
+                    brushKind = s.brushKind,
+                    brushFamilyId = s.brushFamilyId,
+                    trueColorArgb = s.trueColorArgb,
+                    sizeUnits = s.sizeUnits,
+                    epsilon = s.epsilon,
+                    lineStyle = s.lineStyle,
+                    layer = s.layer,
+                    zOrder = s.zIndex,
+                    inputsBase64 = b64.encodeToString(StrokeCodec.encodeInputs(s.stroke.inputs)),
+                )
+            },
+            shapes = shapes.map { sh ->
+                ClipShape(
+                    kind = sh.kind,
+                    controlPoints = sh.controlPoints.map { ClipPoint(it.x, it.y) },
+                    rotationDeg = sh.rotationDeg,
+                    brushKind = sh.brushKind,
+                    trueColorArgb = sh.trueColorArgb,
+                    sizeUnits = sh.sizeUnits,
+                    lineStyle = sh.lineStyle,
+                    fillArgb = sh.fillArgb,
+                    arrowHeadUnits = sh.arrowHeadUnits,
+                    zOrder = sh.zIndex,
+                )
+            },
+            stamps = stamps.map { st ->
+                ClipStamp(
+                    kind = st.kind,
+                    anchorX = st.anchor.x,
+                    anchorY = st.anchor.y,
+                    rotationDeg = st.rotationDeg,
+                    scale = st.scale,
+                    mirrored = st.mirrored,
+                    params = st.params,
+                    trueColorArgb = st.trueColorArgb,
+                    zOrder = st.zIndex,
+                )
+            },
+            images = images.map { img ->
+                ClipImage(
+                    mediaSha256 = img.mediaSha256,
+                    filePath = img.filePath,
+                    x = img.x,
+                    y = img.y,
+                    width = img.width,
+                    height = img.height,
+                    rotationDeg = img.rotationDeg,
+                    cropLeft = img.crop.left,
+                    cropTop = img.crop.top,
+                    cropRight = img.crop.right,
+                    cropBottom = img.crop.bottom,
+                    cropPolygon = img.crop.freehandPolygon?.map { ClipPoint(it.x, it.y) },
+                    zOrder = img.zIndex,
+                )
+            },
+            textBoxes = textBoxes.map { tb ->
+                ClipTextBox(
+                    x = tb.x,
+                    y = tb.y,
+                    width = tb.width,
+                    height = tb.height,
+                    rotationDeg = tb.rotationDeg,
+                    text = tb.text,
+                    fontKey = tb.fontKey,
+                    fontSizeUnits = tb.fontSizeUnits,
+                    colorArgb = tb.trueColorArgb,
+                    alignment = tb.alignment,
+                    directionMode = tb.directionMode,
+                    zOrder = tb.zIndex,
+                )
+            },
+        )
+    }
+
+    private fun materializeClipboardPayload(
+        base: PageContent,
+        payload: ClipboardPayload,
+        dx: Float,
+        dy: Float,
+        now: Long,
+    ): MaterializedPaste {
+        val shifted = ClipboardEngine.translatePayload(payload, dx, dy)
+        val (zMap, nextZ) = ClipboardEngine.reallocateZIndices(shifted, nextZIndex)
+        nextZIndex = nextZ
+        val b64Dec = Base64.getDecoder()
+        val createdIds = HashSet<String>(shifted.itemCount)
+        val createdRects = ArrayList<Rect2D>(shifted.itemCount)
+        var uuidSeq = 0L
+
+        fun allocId(): String = UuidV7.next(now + (++uuidSeq))
+
+        val addedStrokes = shifted.strokes.mapNotNull { cs ->
+            val rawBytes = runCatching { b64Dec.decode(cs.inputsBase64) }.getOrNull() ?: return@mapNotNull null
+            val rawStroke = StrokeCodec.decodeStroke(
+                bytes = rawBytes,
+                brushRegistry = brushRegistry,
+                familyId = cs.brushFamilyId,
+                colorArgb = cs.trueColorArgb,
+                sizeUnits = cs.sizeUnits,
+                epsilon = cs.epsilon,
+            ) ?: return@mapNotNull null
+            val translated = if (dx != 0f || dy != 0f) {
+                GeometryStrokeFactory.translateStroke(rawStroke, dx, dy)
+            } else {
+                rawStroke
+            }
+            val box = strokeBox(translated, ImmutableBox.fromCenterAndDimensions(ImmutableVec(0f, 0f), 1f, 1f))
+            val id = allocId()
+            val z = zMap[cs.zOrder] ?: (nextZIndex++)
+            createdIds.add(id)
+            createdRects.add(Rect2D(box.xMin, box.yMin, box.xMax, box.yMax))
+            InkStroke(
+                id = id,
+                zIndex = z,
+                bounds = box,
+                stroke = translated,
+                brushKind = cs.brushKind,
+                brushFamilyId = cs.brushFamilyId,
+                trueColorArgb = cs.trueColorArgb,
+                sizeUnits = cs.sizeUnits,
+                epsilon = cs.epsilon,
+                lineStyle = cs.lineStyle,
+                layer = cs.layer,
+                createdAt = now,
+            )
+        }
+
+        val addedShapes = shifted.shapes.map { csh ->
+            val pts = csh.controlPoints.map { Point2D(it.x, it.y) }
+            val brush = brushRegistry.createBrush(csh.brushKind, csh.lineStyle, csh.trueColorArgb, csh.sizeUnits).second
+            val render = GeometryStrokeFactory.createPolylineStroke(
+                ShapeGeometry.polyline(csh.kind, pts, csh.arrowHeadUnits),
+                brush,
+            )
+            val box = strokeBox(render, ImmutableBox.fromCenterAndDimensions(ImmutableVec(0f, 0f), 1f, 1f))
+            val id = allocId()
+            val z = zMap[csh.zOrder] ?: (nextZIndex++)
+            createdIds.add(id)
+            createdRects.add(Rect2D(box.xMin, box.yMin, box.xMax, box.yMax))
+            VectorShape(
+                id = id,
+                zIndex = z,
+                bounds = box,
+                kind = csh.kind,
+                controlPoints = pts,
+                rotationDeg = csh.rotationDeg,
+                brushKind = csh.brushKind,
+                trueColorArgb = csh.trueColorArgb,
+                sizeUnits = csh.sizeUnits,
+                lineStyle = csh.lineStyle,
+                fillArgb = csh.fillArgb,
+                arrowHeadUnits = csh.arrowHeadUnits,
+                render = render,
+                updatedAt = now,
+            )
+        }
+
+        val addedStamps = shifted.stamps.map { cst ->
+            val anchor = Point2D(cst.anchorX, cst.anchorY)
+            val polylines = StampLibrary.worldPolylines(
+                kind = cst.kind,
+                anchor = anchor,
+                rotationDeg = cst.rotationDeg,
+                scale = cst.scale,
+                mirrored = cst.mirrored,
+                params = cst.params,
+            )
+            val render = GeometryStrokeFactory.createStampStrokes(
+                polylines = polylines,
+                brushKind = cst.params.brushKind,
+                lineStyle = cst.params.lineStyle,
+                trueColorArgb = cst.trueColorArgb,
+                baseSizeUnits = cst.params.sizeUnits,
+                brushRegistry = brushRegistry,
+            )
+            val box = GeometryStrokeFactory.unionBounds(
+                render,
+                ImmutableBox.fromCenterAndDimensions(ImmutableVec(anchor.x, anchor.y), 120f, 120f),
+            )
+            val id = allocId()
+            val z = zMap[cst.zOrder] ?: (nextZIndex++)
+            createdIds.add(id)
+            createdRects.add(Rect2D(box.xMin, box.yMin, box.xMax, box.yMax))
+            EngineeringStamp(
+                id = id,
+                zIndex = z,
+                bounds = box,
+                kind = cst.kind,
+                anchor = anchor,
+                rotationDeg = cst.rotationDeg,
+                scale = cst.scale,
+                mirrored = cst.mirrored,
+                params = cst.params,
+                trueColorArgb = cst.trueColorArgb,
+                render = render,
+                updatedAt = now,
+            )
+        }
+
+        val addedImages = shifted.images.map { cimg ->
+            val frame = ImageFrame(cimg.x, cimg.y, cimg.width, cimg.height, cimg.rotationDeg)
+            val b = ImageGeometry.worldBounds(frame)
+            val box = ImmutableBox.fromTwoPoints(ImmutableVec(b.left, b.top), ImmutableVec(b.right, b.bottom))
+            val id = allocId()
+            val z = zMap[cimg.zOrder] ?: (nextZIndex++)
+            createdIds.add(id)
+            createdRects.add(b)
+            PlacedImage(
+                id = id,
+                zIndex = z,
+                bounds = box,
+                mediaSha256 = cimg.mediaSha256,
+                filePath = cimg.filePath,
+                x = cimg.x,
+                y = cimg.y,
+                width = cimg.width,
+                height = cimg.height,
+                rotationDeg = cimg.rotationDeg,
+                crop = ImageCrop(
+                    left = cimg.cropLeft,
+                    top = cimg.cropTop,
+                    right = cimg.cropRight,
+                    bottom = cimg.cropBottom,
+                    freehandPolygon = cimg.cropPolygon?.map { Point2D(it.x, it.y) },
+                ),
+                updatedAt = now,
+            )
+        }
+
+        val addedTextBoxes = shifted.textBoxes.map { ctb ->
+            val frame = TextBoxFrame(ctb.x, ctb.y, ctb.width, ctb.height, ctb.rotationDeg)
+            val b = TextBoxGeometry.worldBounds(frame)
+            val box = ImmutableBox.fromTwoPoints(ImmutableVec(b.left, b.top), ImmutableVec(b.right, b.bottom))
+            val id = allocId()
+            val z = zMap[ctb.zOrder] ?: (nextZIndex++)
+            createdIds.add(id)
+            createdRects.add(b)
+            TextBox(
+                id = id,
+                zIndex = z,
+                bounds = box,
+                x = ctb.x,
+                y = ctb.y,
+                width = ctb.width,
+                height = ctb.height,
+                rotationDeg = ctb.rotationDeg,
+                text = ctb.text,
+                fontKey = ctb.fontKey,
+                fontSizeUnits = ctb.fontSizeUnits,
+                trueColorArgb = ctb.colorArgb,
+                alignment = ctb.alignment,
+                directionMode = ctb.directionMode,
+                updatedAt = now,
+            )
+        }
+
+        val merged = base.copy(
+            strokes = base.strokes.addAll(addedStrokes),
+            shapes = base.shapes.addAll(addedShapes),
+            stamps = base.stamps.addAll(addedStamps),
+            images = base.images.addAll(addedImages),
+            textBoxes = base.textBoxes.addAll(addedTextBoxes),
+        )
+        return MaterializedPaste(
+            content = merged,
+            createdIds = createdIds.toImmutableSet(),
+            unionBounds = Rect2D.unionOf(createdRects),
+        )
+    }
+
+    private suspend fun applyPastedContent(
+        pageId: String,
+        before: PageContent,
+        after: PageContent,
+        newIds: ImmutableSet<String>,
+        unionBounds: Rect2D?,
+    ) {
+        if (newIds.isEmpty()) return
+        history.push(after)
+        lastToolByMode[_chromeState.value.workspaceMode] = ActiveTool.LASSO
+        val selStampInfo = selectedStampInfoFor(after, newIds)
+        val selImageInfo = selectedImageInfoFor(after, newIds)
+        val selTextBoxInfo = selectedTextBoxInfoFor(after, newIds)
+        val selSummary = selectionSummaryFor(after, newIds)
+        _pageRenderState.update {
+            it.copy(
+                selectedStrokeIds = newIds,
+                selectionBoundsWorld = unionBounds,
+                shapeHandlesWorld = handlesFor(after, newIds),
+                handleItemsWorld = handleItemsFor(after, newIds),
+                isSingleStampSelected = selStampInfo != null,
+                isSingleImageSelected = selImageInfo != null,
+                isSingleTextBoxSelected = selTextBoxInfo != null,
+                rotationHandleWorld = rotationHandleFor(after, newIds),
+                lassoDragOffsetWorld = Point2D(0f, 0f),
+                transformBadgeText = null,
+            )
+        }
+        _chromeState.update {
+            it.copy(
+                activeTool = ActiveTool.LASSO,
+                hasSelection = true,
+                selectedStampInfo = selStampInfo,
+                selectedImageInfo = selImageInfo,
+                selectedTextBoxInfo = selTextBoxInfo,
+                selectionSummary = selSummary,
+                isEditingDimensionLabel = false,
+                canUndo = history.canUndo,
+                canRedo = history.canRedo,
+            )
+        }
+        val diff = PageDiff.between(
+            pageId = pageId,
+            previous = before,
+            current = after,
+            nextZIndex = nextZIndex,
+        )
+        pageRepository.enqueueDiff(diff)
+        publishRenderState(
+            content = after,
+            updatedSelectionBounds = unionBounds,
+            updateSelectionBounds = true,
+            resetLassoDragOffset = true,
+        )
     }
 
     // --- Vector shape helpers ---
@@ -2753,6 +3965,7 @@ class EditorViewModel @Inject constructor(
     // --- Linear Undo / Redo ---
 
     fun undo() {
+        commitEditingTextBox()
         val page = activePage ?: return
         val before = history.current
         val after = history.undo() ?: return
@@ -2761,6 +3974,7 @@ class EditorViewModel @Inject constructor(
     }
 
     fun redo() {
+        commitEditingTextBox()
         val page = activePage ?: return
         val before = history.current
         val after = history.redo() ?: return
@@ -2831,6 +4045,46 @@ class EditorViewModel @Inject constructor(
             frame = ImageFrame(image.x + dx, image.y + dy, image.width, image.height, image.rotationDeg),
         )
 
+    private fun rebuildTextBox(
+        box: TextBox,
+        frame: TextBoxFrame,
+        now: Long = clock.nowMillis(),
+    ): TextBox {
+        val b = TextBoxGeometry.worldBounds(frame)
+        return box.copy(
+            x = frame.x,
+            y = frame.y,
+            width = frame.width,
+            height = frame.height,
+            rotationDeg = frame.rotationDeg,
+            bounds = ImmutableBox.fromTwoPoints(ImmutableVec(b.left, b.top), ImmutableVec(b.right, b.bottom)),
+            updatedAt = now,
+        )
+    }
+
+    private fun translateTextBox(box: TextBox, dx: Float, dy: Float): TextBox =
+        rebuildTextBox(
+            box = box,
+            frame = TextBoxFrame(box.x + dx, box.y + dy, box.width, box.height, box.rotationDeg),
+        )
+
     private data class Tuple5<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
-    private data class Quadruple<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+    private data class PublishedLists(
+        val strokes: ImmutableList<RenderStrokeItem>,
+        val images: ImmutableList<RenderImageItem>,
+        val textBoxes: ImmutableList<RenderTextBoxItem>,
+        val stampLabels: ImmutableList<RenderStampLabel>,
+    )
+    private data class MovedCollections(
+        val strokes: kotlinx.collections.immutable.PersistentList<InkStroke>,
+        val shapes: kotlinx.collections.immutable.PersistentList<VectorShape>,
+        val stamps: kotlinx.collections.immutable.PersistentList<EngineeringStamp>,
+        val images: kotlinx.collections.immutable.PersistentList<PlacedImage>,
+        val textBoxes: kotlinx.collections.immutable.PersistentList<TextBox>,
+    )
+    private data class MaterializedPaste(
+        val content: PageContent,
+        val createdIds: ImmutableSet<String>,
+        val unionBounds: Rect2D?,
+    )
 }

@@ -39,6 +39,7 @@ enum class PointerRoute {
     STYLUS_RULER_DRAW,
     STYLUS_ERASER,
     STYLUS_LASSO,
+    STYLUS_TEXT_TAP,
     TOUCH_NAVIGATION,
     TOUCH_RULER_MANIPULATE,
     CHROME_BLOCKED,
@@ -157,6 +158,7 @@ class InputRouterState(
     private val pointerRoutes = HashMap<PointerId, PointerRoute>()
     private val activeStylusPointers = HashSet<PointerId>()
     private var lastStylusUpTimeMs: Long = Long.MIN_VALUE
+    private val textTapDownPositions = HashMap<PointerId, Offset>()
 
     // Multi-touch tap & pinch-lift stability tracking
     private val activeNavTouchPositions = LinkedHashMap<PointerId, Offset>()
@@ -226,6 +228,7 @@ class InputRouterState(
         isStylusInkingTool: Boolean,
         isLassoTool: Boolean,
         isEraserTool: Boolean,
+        isTextTool: Boolean = false,
     ): PointerRoute {
         val isStylus = change.type == PointerType.Stylus
         val isEraserTip = change.type == PointerType.Eraser
@@ -238,6 +241,7 @@ class InputRouterState(
             val route = when {
                 isEraserTip || barrelButtonHeld || isEraserTool -> PointerRoute.STYLUS_ERASER
                 isLassoTool -> PointerRoute.STYLUS_LASSO
+                isTextTool -> PointerRoute.STYLUS_TEXT_TAP
                 isStylusInkingTool -> PointerRoute.STYLUS_INK_FALLTHROUGH
                 else -> PointerRoute.STYLUS_ERASER
             }
@@ -267,8 +271,10 @@ class InputRouterState(
         val isHighlighterTool: () -> Boolean,
         val isLassoTool: () -> Boolean,
         val isEraserTool: () -> Boolean,
+        val isTextTool: () -> Boolean = { false },
         val screenToWorld: (Offset) -> Point2D,
         val onStylusDown: () -> Unit,
+        val onTextToolTap: (Offset) -> Unit = {},
         val onEraseStart: (Offset) -> Unit,
         val onEraseMove: (Offset) -> Unit,
         val onEraseEnd: () -> Unit,
@@ -336,6 +342,7 @@ class InputRouterState(
                         isStylusInkingTool = callbacks.isStylusInkingTool(),
                         isLassoTool = callbacks.isLassoTool(),
                         isEraserTool = callbacks.isEraserTool(),
+                        isTextTool = callbacks.isTextTool(),
                     )
                 }
                 if (r != PointerRoute.CHROME_BLOCKED &&
@@ -568,6 +575,26 @@ class InputRouterState(
                     }
                     if (isUp) {
                         callbacks.onLassoUp()
+                        activeStylusPointers.remove(change.id)
+                        lastStylusUpTimeMs = nowMs
+                        pointerRoutes.remove(change.id)
+                    }
+                }
+
+                PointerRoute.STYLUS_TEXT_TAP -> {
+                    change.consume()
+                    if (isNewDown) {
+                        textTapDownPositions[change.id] = change.position
+                    }
+                    if (isUp) {
+                        val downPos = textTapDownPositions.remove(change.id) ?: change.position
+                        val dist = hypot(
+                            (change.position.x - downPos.x).toDouble(),
+                            (change.position.y - downPos.y).toDouble(),
+                        )
+                        if (dist <= touchSlopPx * 2.5f) {
+                            callbacks.onTextToolTap(change.position)
+                        }
                         activeStylusPointers.remove(change.id)
                         lastStylusUpTimeMs = nowMs
                         pointerRoutes.remove(change.id)

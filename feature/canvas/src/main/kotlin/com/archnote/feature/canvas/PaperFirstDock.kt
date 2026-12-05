@@ -83,6 +83,7 @@ fun FloatingPenDock(
     onLineStyleClick: () -> Unit,
     onStampsClick: () -> Unit,
     onImageClick: () -> Unit = {},
+    onTextClick: () -> Unit = {},
     onQuickColorClick: (Int) -> Unit,
     onTogglePin: () -> Unit,
     modifier: Modifier = Modifier,
@@ -244,10 +245,17 @@ fun FloatingPenDock(
                 onClick = onLassoClick,
             )
 
-            // Image insertion tool (available in BOTH Study & Engineering modes per Phase 3A)
+            // Text Box & Image insertion tools (available in BOTH Study & Engineering modes per Phase 3A/3B)
             if (!isEngineering) {
                 DockSeparator(
                     isVertical = isVertical,
+                    modifier = dockItemPad,
+                )
+                DockIconButton(
+                    icon = ArchNoteIcons.TextBox,
+                    contentDesc = "Insert bilingual text box",
+                    selected = state.activeTool == ActiveTool.TEXT,
+                    onClick = onTextClick,
                     modifier = dockItemPad,
                 )
                 DockIconButton(
@@ -259,7 +267,7 @@ fun FloatingPenDock(
                 )
             }
 
-            // Engineering cluster: Ruler, Line Style (when supported), Stamps & Image — Engineering Mode only
+            // Engineering cluster: Ruler, Line Style (when supported), Stamps, Text Box & Image — Engineering Mode
             if (isEngineering) {
                 DockSeparator(
                     isVertical = isVertical,
@@ -286,6 +294,13 @@ fun FloatingPenDock(
                     contentDesc = "Engineering stamps",
                     selected = isStampPickerOpen,
                     onClick = onStampsClick,
+                    modifier = dockItemPad,
+                )
+                DockIconButton(
+                    icon = ArchNoteIcons.TextBox,
+                    contentDesc = "Insert bilingual text box",
+                    selected = state.activeTool == ActiveTool.TEXT,
+                    onClick = onTextClick,
                     modifier = dockItemPad,
                 )
                 DockIconButton(
@@ -850,6 +865,7 @@ fun EditorTopBar(
     onBack: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
+    onPaste: () -> Unit = {},
     onPaperClick: () -> Unit,
     onPrevPage: () -> Unit,
     onNextPage: () -> Unit,
@@ -921,6 +937,13 @@ fun EditorTopBar(
                 enabled = state.canRedo,
                 onClick = onRedo,
             )
+            TopBarIconButton(
+                icon = ArchNoteIcons.Paste,
+                contentDesc = "Paste from clipboard",
+                enabled = true,
+                tintOverride = if (state.hasInternalClipboard) colors.primary else null,
+                onClick = onPaste,
+            )
 
             TopBarDivider()
 
@@ -957,6 +980,7 @@ private fun TopBarIconButton(
     icon: ImageVector,
     contentDesc: String,
     enabled: Boolean,
+    tintOverride: Color? = null,
     onClick: () -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
@@ -976,7 +1000,7 @@ private fun TopBarIconButton(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (enabled) colors.onSurface else colors.onSurfaceDisabled,
+            tint = tintOverride ?: if (enabled) colors.onSurface else colors.onSurfaceDisabled,
             modifier = Modifier.size(20.dp),
         )
     }

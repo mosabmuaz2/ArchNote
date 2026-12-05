@@ -172,6 +172,8 @@ fun DrawingSurface(
     strokesRevision: Long,
     strokes: ImmutableList<RenderStrokeItem>,
     images: ImmutableList<RenderImageItem> = kotlinx.collections.immutable.persistentListOf(),
+    textBoxes: ImmutableList<RenderTextBoxItem> = kotlinx.collections.immutable.persistentListOf(),
+    editingTextBoxId: String? = null,
     imageBitmapCache: ImageBitmapCache? = null,
     selectedStrokeIds: ImmutableSet<String>,
     selectionBoundsWorld: Rect2D?,
@@ -182,6 +184,7 @@ fun DrawingSurface(
     stampLabels: ImmutableList<RenderStampLabel> = kotlinx.collections.immutable.persistentListOf(),
     isSingleStampSelected: Boolean = false,
     isSingleImageSelected: Boolean = false,
+    isSingleTextBoxSelected: Boolean = false,
     rotationHandleWorld: Point2D? = null,
     transformBadgeText: String? = null,
     rulerState: State<RulerState>,
@@ -199,9 +202,11 @@ fun DrawingSurface(
     isHighlighterTool: Boolean,
     isEraserTool: Boolean,
     isLassoTool: Boolean,
+    isTextTool: Boolean = false,
     eraserRadiusUnits: Float,
     onStrokesFinished: (List<Stroke>) -> Boolean,
     onShapeSnapped: (RecognizedShape) -> Stroke?,
+    onTextToolTap: (Point2D) -> Unit = {},
     onRulerManipulateStart: () -> Unit,
     onRulerUpdate: (RulerState) -> Unit,
     onRulerStrokeFinished: (List<ProjectedStrokeSample>) -> Stroke?,
@@ -329,6 +334,8 @@ fun DrawingSurface(
     val latestIsHighlighter by rememberUpdatedState(isHighlighterTool)
     val latestIsEraser by rememberUpdatedState(isEraserTool)
     val latestIsLasso by rememberUpdatedState(isLassoTool)
+    val latestIsTextTool by rememberUpdatedState(isTextTool)
+    val latestOnTextToolTap by rememberUpdatedState(onTextToolTap)
     val latestWetBrush by rememberUpdatedState(currentWetBrush)
     val latestOnFinished by rememberUpdatedState(onStrokesFinished)
     val latestOnStylusDown by rememberUpdatedState(onStylusDown)
@@ -352,6 +359,7 @@ fun DrawingSurface(
     val latestSelectedIds by rememberUpdatedState(selectedStrokeIds)
     val latestIsSingleStampSelected by rememberUpdatedState(isSingleStampSelected)
     val latestIsSingleImageSelected by rememberUpdatedState(isSingleImageSelected)
+    val latestIsSingleTextBoxSelected by rememberUpdatedState(isSingleTextBoxSelected)
     val latestShapeHandles by rememberUpdatedState(shapeHandlesWorld)
     val latestHandleItems by rememberUpdatedState(handleItemsWorld)
     val latestStampLabels by rememberUpdatedState(stampLabels)
@@ -717,6 +725,22 @@ fun DrawingSurface(
                             }
                         }
                     }
+
+                    // Layer 4c: Idle Bilingual RTL/LTR Text Boxes (borderless when idle)
+                    if (textBoxes.isNotEmpty()) {
+                        textBoxes.fastForEach { tb ->
+                            if (tb.id != editingTextBoxId) {
+                                val isSel = tb.id in selectedStrokeIds
+                                if (isSel || (tb.maxX >= cullMinX && tb.minX <= cullMaxX && tb.maxY >= cullMinY && tb.minY <= cullMaxY)) {
+                                    TextBoxCanvasRenderer.drawTextBoxNative(
+                                        nativeCanvas = this,
+                                        item = tb,
+                                        mat = if (isSel && hasDragOffset) selectedMoveMatrix else worldToScreenMatrix,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -801,8 +825,8 @@ fun DrawingSurface(
                     }
                 }
 
-                // External Side Move Handle + External Rotation Handle for selected engineering stamps or images
-                val showExternalControls = isSingleStampSelected || isSingleImageSelected
+                // External Side Move Handle + External Rotation Handle for selected stamps, images, or text boxes
+                val showExternalControls = isSingleStampSelected || isSingleImageSelected || isSingleTextBoxSelected
                 if (showExternalControls) {
                     val sideOffsetPx = 42f * density.density
                     val placeOnLeft = (br.x + sideOffsetPx + 24f * density.density) > size.width
@@ -1051,7 +1075,7 @@ fun DrawingSurface(
                         val worldPt = cameraState.screenToWorld(screenPos.x, screenPos.y)
                         val hitWorld = hitPx / cameraState.worldToScreenScale.coerceAtLeast(1e-4f)
 
-                        if (latestIsSingleStampSelected || latestIsSingleImageSelected) {
+                        if (latestIsSingleStampSelected || latestIsSingleImageSelected || latestIsSingleTextBoxSelected) {
                             val tl = cameraState.worldToScreen(bounds.left, bounds.top)
                             val br = cameraState.worldToScreen(bounds.right, bounds.bottom)
                             val sideOffsetPx = 42f * density.density
@@ -1103,6 +1127,7 @@ fun DrawingSurface(
                         isHighlighterTool = { latestIsHighlighter },
                         isLassoTool = { latestIsLasso },
                         isEraserTool = { latestIsEraser },
+                        isTextTool = { latestIsTextTool },
                         screenToWorld = { offset -> cameraState.screenToWorld(offset.x, offset.y) },
                         isPointInChromeOverlay = { pos -> latestIsPointInChromeOverlay(pos) },
                         hitTestSelectionHandle = { pos -> hitExternalHandle(pos) != ActiveExternalHandle.NONE },
@@ -1146,6 +1171,7 @@ fun DrawingSurface(
                             activeHandleDragMode.value = ActiveExternalHandle.NONE
                         },
                         onStylusDown = { latestOnStylusDown() },
+                        onTextToolTap = { pos -> latestOnTextToolTap(cameraState.screenToWorld(pos.x, pos.y)) },
                         onEraseStart = { pos ->
                             eraserCursorScreen.value = pos
                             latestOnEraseStart(cameraState.screenToWorld(pos.x, pos.y))
@@ -1336,7 +1362,7 @@ private enum class ActiveExternalHandle {
     LABEL_TAP,
 }
 
-private fun drawPlacedImageNative(
+fun drawPlacedImageNative(
     nativeCanvas: android.graphics.Canvas,
     bitmap: android.graphics.Bitmap,
     img: RenderImageItem,
@@ -1377,7 +1403,7 @@ private fun drawPlacedImageNative(
     }
 }
 
-private fun drawDashedPolylineNative(
+fun drawDashedPolylineNative(
     nativeCanvas: android.graphics.Canvas,
     pts: List<Point2D>,
     lineStyle: LineStyle,

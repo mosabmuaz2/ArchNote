@@ -8,6 +8,8 @@ import com.archnote.core.model.LineStyle
 import com.archnote.core.model.ShapeKind
 import com.archnote.core.model.StampKind
 import com.archnote.core.model.StampParams
+import com.archnote.core.model.TextBoxAlignment
+import com.archnote.core.model.TextBoxDirectionMode
 import com.archnote.core.sketch.ImageCrop
 import com.archnote.core.sketch.Point2D
 import kotlinx.collections.immutable.PersistentList
@@ -98,13 +100,36 @@ data class PlacedImage(
     val updatedAt: Long,
 ) : CanvasObject
 
+/**
+ * Editable bilingual RTL/LTR text box persisted in Room `text_boxes` (Phase 3B, ADR-09).
+ */
+data class TextBox(
+    override val id: ObjectId,
+    override val zIndex: Long,
+    override val bounds: ImmutableBox,
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val rotationDeg: Float,
+    val text: String,
+    val fontKey: String,
+    val fontSizeUnits: Float,
+    val trueColorArgb: Int,
+    val alignment: TextBoxAlignment,
+    val directionMode: TextBoxDirectionMode,
+    val updatedAt: Long,
+) : CanvasObject
+
 data class PageContent(
     val strokes: PersistentList<InkStroke> = persistentListOf(),
     val shapes: PersistentList<VectorShape> = persistentListOf(),
     val stamps: PersistentList<EngineeringStamp> = persistentListOf(),
     val images: PersistentList<PlacedImage> = persistentListOf(),
+    val textBoxes: PersistentList<TextBox> = persistentListOf(),
 ) {
-    val isEmpty: Boolean get() = strokes.isEmpty() && shapes.isEmpty() && stamps.isEmpty() && images.isEmpty()
+    val isEmpty: Boolean
+        get() = strokes.isEmpty() && shapes.isEmpty() && stamps.isEmpty() && images.isEmpty() && textBoxes.isEmpty()
 }
 
 data class PageDiff(
@@ -122,12 +147,16 @@ data class PageDiff(
     val addedImages: List<PlacedImage> = emptyList(),
     val removedImageIds: List<ObjectId> = emptyList(),
     val updatedImages: List<PlacedImage> = emptyList(),
+    val addedTextBoxes: List<TextBox> = emptyList(),
+    val removedTextBoxIds: List<ObjectId> = emptyList(),
+    val updatedTextBoxes: List<TextBox> = emptyList(),
 ) {
     val isEmpty: Boolean
         get() = addedStrokes.isEmpty() && removedStrokeIds.isEmpty() && updatedStrokes.isEmpty() &&
             addedShapes.isEmpty() && removedShapeIds.isEmpty() && updatedShapes.isEmpty() &&
             addedStamps.isEmpty() && removedStampIds.isEmpty() && updatedStamps.isEmpty() &&
-            addedImages.isEmpty() && removedImageIds.isEmpty() && updatedImages.isEmpty()
+            addedImages.isEmpty() && removedImageIds.isEmpty() && updatedImages.isEmpty() &&
+            addedTextBoxes.isEmpty() && removedTextBoxIds.isEmpty() && updatedTextBoxes.isEmpty()
 
     companion object {
         private fun <T : CanvasObject> diffLists(
@@ -163,6 +192,7 @@ data class PageDiff(
             val (addedShapes, removedShapes, updatedShapes) = diffLists(previous.shapes, current.shapes)
             val (addedStamps, removedStamps, updatedStamps) = diffLists(previous.stamps, current.stamps)
             val (addedImages, removedImages, updatedImages) = diffLists(previous.images, current.images)
+            val (addedTextBoxes, removedTextBoxes, updatedTextBoxes) = diffLists(previous.textBoxes, current.textBoxes)
 
             return PageDiff(
                 pageId = pageId,
@@ -179,6 +209,9 @@ data class PageDiff(
                 addedImages = addedImages,
                 removedImageIds = removedImages,
                 updatedImages = updatedImages,
+                addedTextBoxes = addedTextBoxes,
+                removedTextBoxIds = removedTextBoxes,
+                updatedTextBoxes = updatedTextBoxes,
             )
         }
     }

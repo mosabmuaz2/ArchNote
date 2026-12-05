@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -528,10 +529,18 @@ fun PaperAndTemplatePopover(
 }
 
 /**
- * Selection Context Bar (DESIGN_SYSTEM §4.8): 44 dp glass pill, quick recolor & delete.
+ * Universal Selection Context Bar (DESIGN_SYSTEM §4.8):
+ * Copy, Cut, Duplicate, Copy as PNG (+ Copy Text if single text box), quick recolor, Delete, Done.
  */
 @Composable
 fun SelectionContextBar(
+    hasColorableObjects: Boolean = true,
+    singleTextBoxText: String? = null,
+    onCopy: () -> Unit = {},
+    onCut: () -> Unit = {},
+    onDuplicate: () -> Unit = {},
+    onCopyPng: () -> Unit = {},
+    onCopyText: () -> Unit = {},
     onRecolor: (Int) -> Unit,
     onDelete: () -> Unit,
     onDone: () -> Unit,
@@ -551,19 +560,39 @@ fun SelectionContextBar(
         surfaceColor = colors.surfacePopover,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp),
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            quickColors.forEach { argb ->
+            PillActionChip(label = "Copy", selected = false, onClick = onCopy)
+            PillActionChip(label = "Cut", selected = false, onClick = onCut)
+            PillActionChip(label = "Dup", selected = false, onClick = onDuplicate)
+            PillActionChip(label = "PNG", selected = false, onClick = onCopyPng)
+            if (singleTextBoxText != null) {
+                PillActionChip(label = "Text", selected = false, onClick = onCopyText)
+            }
+            if (hasColorableObjects) {
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(Color(argb))
-                        .border(1.dp, colors.outlineHairline, CircleShape)
-                        .clickable { onRecolor(argb) },
+                        .size(width = 1.dp, height = 20.dp)
+                        .background(colors.outlineHairline),
                 )
+                quickColors.forEach { argb ->
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color(argb))
+                            .border(1.dp, colors.outlineHairline, CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onRecolor(argb) },
+                            ),
+                    )
+                }
             }
             Box(
                 modifier = Modifier
@@ -916,6 +945,8 @@ fun StampFloatingActionPill(
     onFlip: () -> Unit,
     onToggleTicks: () -> Unit,
     onEditLabel: () -> Unit,
+    onCopy: () -> Unit = {},
+    onCopyPng: () -> Unit = {},
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onDone: () -> Unit,
@@ -929,7 +960,9 @@ fun StampFloatingActionPill(
         elevation = 10.dp,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp),
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -964,7 +997,17 @@ fun StampFloatingActionPill(
             PillActionChip(
                 label = "Copy",
                 selected = false,
+                onClick = onCopy,
+            )
+            PillActionChip(
+                label = "Dup",
+                selected = false,
                 onClick = onDuplicate,
+            )
+            PillActionChip(
+                label = "PNG",
+                selected = false,
+                onClick = onCopyPng,
             )
             Box(
                 modifier = Modifier

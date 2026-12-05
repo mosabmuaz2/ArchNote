@@ -553,4 +553,124 @@ object ArchNoteIcons {
             }
         }
     }
+
+    val TextBox: ImageVector by lazy {
+        icon("TextBox") {
+            strokePath {
+                moveTo(5f, 6f)
+                horizontalLineTo(19f)
+                moveTo(5f, 6f)
+                verticalLineTo(8.5f)
+                moveTo(19f, 6f)
+                verticalLineTo(8.5f)
+                moveTo(12f, 6f)
+                verticalLineTo(18.5f)
+                moveTo(9f, 18.5f)
+                horizontalLineTo(15f)
+            }
+        }
+    }
+
+    val Copy: ImageVector by lazy {
+        icon("Copy") {
+            strokePath {
+                moveTo(9f, 8.5f)
+                horizontalLineTo(19f)
+                verticalLineTo(20f)
+                horizontalLineTo(9f)
+                close()
+                moveTo(15f, 8.5f)
+                verticalLineTo(5f)
+                horizontalLineTo(5f)
+                verticalLineTo(16.5f)
+                horizontalLineTo(9f)
+            }
+        }
+    }
+
+    val Cut: ImageVector by lazy {
+        icon("Cut") {
+            strokePath {
+                moveTo(8.5f, 7.5f)
+                arcTo(2.5f, 2.5f, 0f, true, true, 3.5f, 7.5f)
+                arcTo(2.5f, 2.5f, 0f, true, true, 8.5f, 7.5f)
+                moveTo(8.5f, 16.5f)
+                arcTo(2.5f, 2.5f, 0f, true, true, 3.5f, 16.5f)
+                arcTo(2.5f, 2.5f, 0f, true, true, 8.5f, 16.5f)
+                moveTo(8f, 9f)
+                lineTo(20f, 17f)
+                moveTo(8f, 15f)
+                lineTo(20f, 7f)
+            }
+        }
+    }
+
+    val Duplicate: ImageVector by lazy {
+        icon("Duplicate") {
+            strokePath {
+                moveTo(8f, 8f)
+                horizontalLineTo(19.5f)
+                verticalLineTo(19.5f)
+                horizontalLineTo(8f)
+                close()
+                moveTo(13.75f, 11.25f)
+                verticalLineTo(16.25f)
+                moveTo(11.25f, 13.75f)
+                horizontalLineTo(16.25f)
+                moveTo(15.5f, 8f)
+                verticalLineTo(4.5f)
+                horizontalLineTo(4.5f)
+                verticalLineTo(15.5f)
+                horizontalLineTo(8f)
+            }
+        }
+    }
+
+    val BulletList: ImageVector by lazy {
+        icon("BulletList") {
+            strokePath(strokeWidth = 2f) {
+                moveTo(5f, 7f); lineTo(5.05f, 7f)
+                moveTo(5f, 12f); lineTo(5.05f, 12f)
+                moveTo(5f, 17f); lineTo(5.05f, 17f)
+            }
+            strokePath {
+                moveTo(9.5f, 7f); horizontalLineTo(19.5f)
+                moveTo(9.5f, 12f); horizontalLineTo(19.5f)
+                moveTo(9.5f, 17f); horizontalLineTo(19.5f)
+            }
+        }
+    }
+
+    val AlignLeft: ImageVector by lazy {
+        icon("AlignLeft") {
+            strokePath {
+                moveTo(4f, 6.5f); horizontalLineTo(20f)
+                moveTo(4f, 10.5f); horizontalLineTo(14f)
+                moveTo(4f, 14.5f); horizontalLineTo(20f)
+                moveTo(4f, 18.5f); horizontalLineTo(15f)
+            }
+        }
+    }
+
+    val AlignCenter: ImageVector by lazy {
+        icon("AlignCenter") {
+            strokePath {
+                moveTo(4f, 6.5f); horizontalLineTo(20f)
+                moveTo(7f, 10.5f); horizontalLineTo(17f)
+                moveTo(4f, 14.5f); horizontalLineTo(20f)
+                moveTo(6.5f, 18.5f); horizontalLineTo(17.5f)
+            }
+        }
+    }
+
+    val AlignRight: ImageVector by lazy {
+        icon("AlignRight") {
+            strokePath {
+                moveTo(4f, 6.5f); horizontalLineTo(20f)
+                moveTo(10f, 10.5f); horizontalLineTo(20f)
+                moveTo(4f, 14.5f); horizontalLineTo(20f)
+                moveTo(9f, 18.5f); horizontalLineTo(20f)
+            }
+        }
+    }
 }

@@ -162,6 +162,74 @@ enum class ActiveTool {
     HIGHLIGHTER,
     ERASER,
     LASSO,
+    TEXT,
+}
+
+@Serializable
+enum class TextBoxAlignment {
+    AUTO,
+    LEFT,
+    CENTER,
+    RIGHT,
+}
+
+@Serializable
+enum class TextBoxDirectionMode {
+    AUTO,
+    RTL,
+    LTR,
+}
+
+/**
+ * Encodes bold/italic flags inside the existing Room `font_key` TEXT column without schema changes.
+ */
+object TextBoxFontStyle {
+    data class Style(
+        val family: String = DEFAULT_FAMILY,
+        val bold: Boolean = false,
+        val italic: Boolean = false,
+    )
+
+    const val DEFAULT_FAMILY = "default"
+
+    fun encode(
+        family: String = DEFAULT_FAMILY,
+        bold: Boolean = false,
+        italic: Boolean = false,
+    ): String {
+        val base = family.substringBefore('|').ifBlank { DEFAULT_FAMILY }
+        val flags = buildString {
+            if (bold) append('b')
+            if (italic) append('i')
+        }
+        return if (flags.isEmpty()) base else "$base|$flags"
+    }
+
+    fun decode(fontKey: String): Style {
+        val parts = fontKey.split('|', limit = 2)
+        val family = parts.firstOrNull()?.takeIf { it.isNotBlank() } ?: DEFAULT_FAMILY
+        val flags = parts.getOrNull(1).orEmpty()
+        return Style(
+            family = family,
+            bold = 'b' in flags,
+            italic = 'i' in flags,
+        )
+    }
+}
+
+object TextBoxDefaults {
+    /** 1 pt = 25.4/72 mm = 3.527778 world units (where 1 unit = 0.1 mm). */
+    const val UNITS_PER_PT: Float = 3.527778f
+    val PRESET_PT: List<Float> = listOf(12f, 14f, 16f, 20f, 24f, 32f)
+    const val DEFAULT_FONT_SIZE_PT: Float = 16f
+    const val DEFAULT_FONT_SIZE_UNITS: Float = DEFAULT_FONT_SIZE_PT * UNITS_PER_PT
+    const val MIN_FONT_SIZE_PT: Float = 8f
+    const val MAX_FONT_SIZE_PT: Float = 72f
+    const val DEFAULT_WIDTH_UNITS: Float = 760f
+    const val DEFAULT_HEIGHT_UNITS: Float = 110f
+
+    fun ptToUnits(pt: Float): Float = pt.coerceIn(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT) * UNITS_PER_PT
+    fun unitsToPt(units: Float): Float = (units / UNITS_PER_PT).coerceIn(MIN_FONT_SIZE_PT, MAX_FONT_SIZE_PT)
 }
 
 data class PenSlot(
