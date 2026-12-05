@@ -2,6 +2,7 @@ package com.archnote.feature.canvas
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -93,13 +94,12 @@ fun FloatingPenDock(
 
             DockSeparator(isVertical = isVertical)
 
-            // 3 Favorite Pen Slots
-            state.penSlots.take(3).forEachIndexed { idx, slot ->
-                val tool = when (idx) {
-                    0 -> ActiveTool.PEN_SLOT_0
-                    1 -> ActiveTool.PEN_SLOT_1
-                    else -> ActiveTool.PEN_SLOT_2
-                }
+            // 3 Favorite Pen Slots (always 3 slots [0, 1, 2], never dropped or deduplicated)
+            val normalizedSlots = remember(state.workspaceMode, state.penSlots) {
+                PenSlotStateReducer.normalize(state.workspaceMode, state.penSlots)
+            }
+            normalizedSlots.forEachIndexed { idx, slot ->
+                val tool = PenSlotStateReducer.activeToolForSlot(idx)
                 val selected = state.activeTool == tool
                 val displayColor = Color(
                     displayInkMapper.mapColor(slot.colorArgb, state.effectivePaper, InkLayer.INK),
@@ -140,7 +140,7 @@ fun FloatingPenDock(
             )
 
             // Engineering cluster: Line Style when Ballpoint or Fineliner is active
-            if (showLineStyle && activeSlot != null) {
+            if (showLineStyle) {
                 DockSeparator(isVertical = isVertical)
                 DockIconButton(
                     icon = lineStyleIcon(activeSlot.effectiveLineStyle()),
@@ -386,7 +386,8 @@ private fun PinDockButton(
 
 /**
  * Retreated Edge Handle (DESIGN_SYSTEM §4.5, Laws R-2, R-3, IR-1).
- * Visual: 40 x 4 dp pill at 28% onSurface; Hit area: 72 x 32 dp.
+ * High-contrast translucent dark capsule with crisp hairline border and inner grabber pill so it
+ * stays clearly visible and tappable on both light and dark paper without triggering system Home gestures.
  * Recalls dock on tap OR inward swipe >= 24 dp.
  */
 @Composable
@@ -395,17 +396,20 @@ fun RetreatedEdgeHandle(
     onRecall: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = LocalArchNoteColors.current
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 24.dp.toPx() }
     val isSide = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
     var dragAccumulator by remember { mutableFloatStateOf(0f) }
 
+    val capsuleBg = Color(0xC41E1F23)      // Translucent dark charcoal (77%) readable on all paper palettes
+    val capsuleBorder = Color(0x4DFFFFFF)  // Crisp thin border (30% white)
+    val grabberColor = Color(0xEBF4F3F0)   // Crisp inner pill (92% off-white)
+
     val baseModifier = modifier
         .then(if (isSide) Modifier.systemGestureExclusion() else Modifier)
         .size(
-            width = if (isSide) ArchNoteSpacing.edgeHandleHitThickness else ArchNoteSpacing.edgeHandleHitLength,
-            height = if (isSide) ArchNoteSpacing.edgeHandleHitLength else ArchNoteSpacing.edgeHandleHitThickness,
+            width = if (isSide) 44.dp else 88.dp,
+            height = if (isSide) 88.dp else 44.dp,
         )
         .semantics { contentDescription = "Recall writing tools" }
         .clickable(
@@ -438,12 +442,24 @@ fun RetreatedEdgeHandle(
         Box(
             modifier = Modifier
                 .size(
-                    width = if (isSide) ArchNoteSpacing.edgeHandleThickness else ArchNoteSpacing.edgeHandleLength,
-                    height = if (isSide) ArchNoteSpacing.edgeHandleLength else ArchNoteSpacing.edgeHandleThickness,
+                    width = if (isSide) 20.dp else 64.dp,
+                    height = if (isSide) 64.dp else 20.dp,
                 )
                 .clip(CircleShape)
-                .background(colors.onSurface.copy(alpha = 0.28f)),
-        )
+                .background(capsuleBg)
+                .border(width = 1.dp, color = capsuleBorder, shape = CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(
+                        width = if (isSide) 3.5.dp else 32.dp,
+                        height = if (isSide) 32.dp else 3.5.dp,
+                    )
+                    .clip(CircleShape)
+                    .background(grabberColor),
+            )
+        }
     }
 }
 

@@ -99,6 +99,55 @@ data class PageViewportTransform(
 
     companion object {
         const val MIN_SCALE: Float = 1e-4f
+        const val DEFAULT_ZOOMED_EDGE_PADDING_PX: Float = 32f
+        const val DEFAULT_TOP_MARGIN_PX: Float = 112f
+        const val DEFAULT_BOTTOM_MARGIN_PX: Float = 168f
+
+        /**
+         * GoodNotes / Honor Notes style viewport pan clamping:
+         * - When scaled page width <= viewportWidth: auto-centers horizontally (no side voids).
+         * - When zoomed in (page width > viewportWidth): clamps panX so the page cannot be pushed
+         *   outside the viewport beyond a subtle [horizontalEdgePaddingPx] writing margin.
+         * - Vertically: clamps panY within comfortable top/bottom chrome margins so the page cannot
+         *   be dragged off-screen into empty dark voids.
+         */
+        fun clampPan(
+            panX: Float,
+            panY: Float,
+            scale: Float,
+            viewportWidth: Float,
+            viewportHeight: Float,
+            pageWidthUnits: Float,
+            pageHeightUnits: Float,
+            horizontalEdgePaddingPx: Float = DEFAULT_ZOOMED_EDGE_PADDING_PX,
+            topMarginPx: Float = DEFAULT_TOP_MARGIN_PX,
+            bottomMarginPx: Float = DEFAULT_BOTTOM_MARGIN_PX,
+        ): Offset {
+            if (viewportWidth <= 0f || viewportHeight <= 0f) return Offset(panX, panY)
+            val safeScale = scale.coerceAtLeast(MIN_SCALE)
+            val pageScreenW = pageWidthUnits * safeScale
+            val pageScreenH = pageHeightUnits * safeScale
+
+            val clampedX = if (pageScreenW <= viewportWidth) {
+                (viewportWidth - pageScreenW) * 0.5f
+            } else {
+                val padX = horizontalEdgePaddingPx.coerceIn(0f, viewportWidth * 0.08f)
+                panX.coerceIn(viewportWidth - pageScreenW - padX, padX)
+            }
+
+            val effTop = topMarginPx.coerceAtMost(viewportHeight * 0.14f)
+            val effBottom = bottomMarginPx.coerceAtMost(viewportHeight * 0.18f)
+            val clampedY = if (pageScreenH + effTop + effBottom <= viewportHeight) {
+                val centeredY = ((viewportHeight - pageScreenH) * 0.5f).coerceAtLeast(effTop)
+                panY.coerceIn(effTop, centeredY)
+            } else {
+                val minY = viewportHeight - pageScreenH - effBottom
+                val maxY = effTop
+                panY.coerceIn(minY, maxY)
+            }
+
+            return Offset(clampedX, clampedY)
+        }
 
         fun populateWorldToScreen(
             out: AndroidMatrix,
@@ -183,7 +232,14 @@ class CameraState(
     var settledVersion by mutableLongStateOf(0L)
         private set
 
+    private data class SavedPose(
+        val zoom: Float,
+        val panX: Float,
+        val panY: Float,
+    )
+
     private var lastInitializedPageKey: String? = null
+    private val posesByPageId = HashMap<String, SavedPose>()
     private var savedZoomBeforeFitWidth: Float? = null
     private var savedPanBeforeFitWidth: Offset? = null
 
@@ -225,8 +281,9 @@ class CameraState(
         PageViewportTransform.buildPointerEventToWorldComposeMatrix(worldToScreenScale, panX, panY)
 
     /**
-     * Synchronously initializes centered page viewport bounds before the first draw of a page,
-     * preventing dark/uncentered first-frame flicker on initial open or new page creation.
+     * Synchronously initializes or restores centered page viewport bounds before the first draw
+     * of a page, preserving exact zoom/pan when returning from Settings or switching back to a
+     * previously visited page.
      */
     fun ensureInitializedForPage(
         pageId: String,
@@ -237,22 +294,50 @@ class CameraState(
     ) {
         if (viewportWidth <= 0f || viewportHeight <= 0f || pageWidthUnits <= 0f) return
         val key = if (pageId.isNotEmpty()) pageId else "__initial__"
-        if (lastInitializedPageKey == key) return
-        // If transitioning from placeholder "__initial__" to the first real pageId with the same
-        // viewport already fitted, adopt the key without jarring reset unless page actually changed.
-        if (lastInitializedPageKey == "__initial__" && pageId.isNotEmpty()) {
-            lastInitializedPageKey = key
+        val prevKey = lastInitializedPageKey
+        if (prevKey == key) {
+            // Returning from Settings or same-page recomposition: preserve exact camera pose!
             return
+        }
+        // Adopting the first real pageId right after initial placeholder fit
+        if (prevKey == "__initial__" && pageId.isNotEmpty()) {
+            lastInitializedPageKey = key
+            posesByPageId[key] = SavedPose(zoom, panX, panY)
+            return
+        }
+        if (prevKey != null && prevKey != "__initial__") {
+            posesByPageId[prevKey] = SavedPose(zoom, panX, panY)
         }
         lastInitializedPageKey = key
         savedZoomBeforeFitWidth = null
         savedPanBeforeFitWidth = null
-        fitPageToWidth(
-            viewportWidth = viewportWidth,
-            viewportHeight = viewportHeight,
-            pageWidthUnits = pageWidthUnits,
-            pageHeightUnits = pageHeightUnits,
-        )
+
+        val saved = posesByPageId[key]
+        if (saved != null) {
+            zoom = saved.zoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+            val clamped = PageViewportTransform.clampPan(
+                panX = saved.panX,
+                panY = saved.panY,
+                scale = worldToScreenScale,
+                viewportWidth = viewportWidth,
+                viewportHeight = viewportHeight,
+                pageWidthUnits = pageWidthUnits,
+                pageHeightUnits = pageHeightUnits,
+            )
+            panX = clamped.x
+            panY = clamped.y
+            settledVersion++
+        } else {
+            fitPageToWidth(
+                viewportWidth = viewportWidth,
+                viewportHeight = viewportHeight,
+                pageWidthUnits = pageWidthUnits,
+                pageHeightUnits = pageHeightUnits,
+            )
+            if (pageId.isNotEmpty()) {
+                posesByPageId[key] = SavedPose(zoom, panX, panY)
+            }
+        }
     }
 
     fun beginGesture() {
@@ -276,23 +361,21 @@ class CameraState(
         val nextPanY = centroid.y - (centroid.y - panY) * effectiveFactor + panDelta.y
 
         zoom = nextZoom
-        val scale = nextZoom * pxPerUnit
-        val pageScreenW = pageWidthUnits * scale
-        val pageScreenH = pageHeightUnits * scale
+        val clamped = PageViewportTransform.clampPan(
+            panX = nextPanX,
+            panY = nextPanY,
+            scale = nextZoom * pxPerUnit,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            pageWidthUnits = pageWidthUnits,
+            pageHeightUnits = pageHeightUnits,
+        )
+        panX = clamped.x
+        panY = clamped.y
 
-        val marginX = (viewportWidth * 0.45f).coerceAtLeast(120f)
-        val marginY = (viewportHeight * 0.45f).coerceAtLeast(120f)
-
-        panX = if (pageScreenW <= viewportWidth) {
-            nextPanX.coerceIn(-marginX, viewportWidth - pageScreenW + marginX)
-        } else {
-            nextPanX.coerceIn(viewportWidth - pageScreenW - marginX, marginX)
-        }
-
-        panY = if (pageScreenH <= viewportHeight) {
-            nextPanY.coerceIn(-marginY, viewportHeight - pageScreenH + marginY)
-        } else {
-            nextPanY.coerceIn(viewportHeight - pageScreenH - marginY, marginY)
+        val key = lastInitializedPageKey
+        if (key != null && key != "__initial__") {
+            posesByPageId[key] = SavedPose(zoom, panX, panY)
         }
     }
 

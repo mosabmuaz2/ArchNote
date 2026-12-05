@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.mandatorySystemGestures
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
@@ -63,7 +65,7 @@ fun EditorScreen(
 
     val context = LocalContext.current
     val xdpi = remember(context) { context.resources.displayMetrics.xdpi.takeIf { it > 0f } ?: 264f }
-    val cameraState = remember(xdpi) { CameraState(pxPerUnit = xdpi / 254f) }
+    val cameraState = remember(viewModel, xdpi) { viewModel.obtainCameraState(pxPerUnit = xdpi / 254f) }
 
     val chromeScope = rememberCoroutineScope()
     val chromeHolder = remember(chromeScope) { ChromeStateHolder(chromeScope) }
@@ -465,14 +467,23 @@ private fun EditorChromeOverlay(
                 },
         )
 
-        // Retreated Edge Handle (DESIGN_SYSTEM §4.5: sits 8 dp above mandatorySystemGestures.bottom)
+        // Retreated Edge Handle: sits >= 20 dp above navigationBars / gesture bar so it never
+        // triggers system Home swipe and remains clearly visible on light & dark paper.
         if (isRetreated || handleAlpha > 0.01f) {
             val handlePadding = when (effectiveAnchor) {
                 DockAnchor.BOTTOM -> Modifier
-                    .windowInsetsPadding(WindowInsets.mandatorySystemGestures.only(WindowInsetsSides.Bottom))
-                    .padding(bottom = ArchNoteSpacing.edgeHandleBottomClearance)
-                DockAnchor.LEFT -> Modifier.absolutePadding(left = ArchNoteSpacing.space1)
-                DockAnchor.RIGHT -> Modifier.absolutePadding(right = ArchNoteSpacing.space1)
+                    .windowInsetsPadding(
+                        WindowInsets.navigationBars
+                            .union(WindowInsets.mandatorySystemGestures)
+                            .only(WindowInsetsSides.Bottom),
+                    )
+                    .padding(bottom = 22.dp)
+                DockAnchor.LEFT -> Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Left))
+                    .absolutePadding(left = ArchNoteSpacing.space2)
+                DockAnchor.RIGHT -> Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Right))
+                    .absolutePadding(right = ArchNoteSpacing.space2)
             }
             RetreatedEdgeHandle(
                 anchor = effectiveAnchor,

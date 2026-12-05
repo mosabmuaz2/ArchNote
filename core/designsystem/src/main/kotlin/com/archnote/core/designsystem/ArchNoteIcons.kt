@@ -133,17 +133,23 @@ object ArchNoteIcons {
 
     val GraphitePencil: ImageVector by lazy {
         icon("GraphitePencil") {
+            // Classic sharpened pencil with distinct ferrule + lead tip (visually distinct from BallpointPen)
             strokePath {
-                moveTo(16.5f, 3.5f)
-                lineTo(20.5f, 7.5f)
-                lineTo(9f, 19f)
+                moveTo(15.5f, 3.5f)
+                lineTo(20.5f, 8.5f)
+                lineTo(10f, 19f)
                 lineTo(4f, 20f)
-                lineTo(5f, 15f)
+                lineTo(5f, 14f)
                 close()
-                moveTo(5f, 15f)
-                lineTo(9f, 19f)
-                moveTo(14f, 6f)
-                lineTo(18f, 10f)
+                // Tip wood collar
+                moveTo(5f, 14f)
+                lineTo(10f, 19f)
+                // Center barrel ridge line
+                moveTo(7.5f, 16.5f)
+                lineTo(16f, 8f)
+                // Eraser ferrule double band
+                moveTo(13.5f, 5.5f)
+                lineTo(18.5f, 10.5f)
             }
         }
     }

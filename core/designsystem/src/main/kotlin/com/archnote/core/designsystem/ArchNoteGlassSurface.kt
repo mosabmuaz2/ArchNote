@@ -13,6 +13,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -26,11 +28,28 @@ fun ArchNoteGlassSurface(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
     elevation: Dp = 12.dp,
+    surfaceColor: Color = LocalArchNoteColors.current.surfaceGlass,
+    consumePointers: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
     val ambient = Color(0x14000000) // Black @ 8%
     val spot = Color(0x1F000000)    // Black @ 12%
+
+    val pointerGuard = if (consumePointers) {
+        Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    event.changes.forEach { change ->
+                        if (!change.isConsumed) change.consume()
+                    }
+                }
+            }
+        }
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
@@ -42,8 +61,9 @@ fun ArchNoteGlassSurface(
                 clip = false,
             )
             .clip(shape)
-            .background(colors.surfaceGlass)
+            .background(surfaceColor)
             .border(width = 1.dp, color = colors.outlineHairline, shape = shape)
+            .then(pointerGuard)
             .drawWithContent {
                 drawContent()
                 // 1 px inner top highlight (surfaceGlassEdge)

@@ -80,6 +80,13 @@ import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
 
+/**
+ * Formats default auto-generated quick-note titles using [Locale.ENGLISH] while app UI strings
+ * are English, preventing mixed Arabic/English BiDi scrambling on RTL system locales.
+ */
+fun formatDefaultNoteTitle(date: Date = Date()): String =
+    "Note · ${SimpleDateFormat("dd MMM, HH:mm", Locale.ENGLISH).format(date)}"
+
 @Immutable
 data class LibraryUiState(
     val subjects: ImmutableList<Subject> = persistentListOf(),
@@ -130,7 +137,7 @@ class LibraryViewModel @Inject constructor(
             val subject = _uiState.value.subjects.firstOrNull { it.id == subjectId }
             val nb = notebookRepository.createNotebook(
                 subjectId = subjectId,
-                title = "Note ${SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()).format(Date())}",
+                title = formatDefaultNoteTitle(Date()),
                 paperType = PaperType.WARM_IVORY,
                 template = subject?.defaultTemplate ?: TemplateType.GRID_5MM,
                 mode = subject?.defaultMode ?: WorkspaceMode.STUDY,
@@ -431,7 +438,7 @@ private fun NotebookCoverCard(
     val subTextColor = if (notebook.paperType == PaperType.SMART_DARK) Color(0xFFA3A1A8) else Color(0xFF5E5E66)
     val shape = RoundedCornerShape(ArchNoteRadius.radiusMd)
     val dateStr = remember(notebook.updatedAt) {
-        SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(notebook.updatedAt))
+        SimpleDateFormat("dd MMM", Locale.ENGLISH).format(Date(notebook.updatedAt))
     }
 
     Row(

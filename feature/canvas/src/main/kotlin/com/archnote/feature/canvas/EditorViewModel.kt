@@ -24,6 +24,7 @@ import com.archnote.core.domain.PenSlotRepository
 import com.archnote.core.domain.SettingsRepository
 import com.archnote.core.ink.AppTextureBitmapStore
 import com.archnote.core.ink.BrushRegistry
+import com.archnote.core.ink.CameraState
 import com.archnote.core.ink.DisplayInkMapper
 import com.archnote.core.ink.GeometryStrokeFactory
 import com.archnote.core.ink.RenderStrokeItem
@@ -63,6 +64,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
@@ -95,7 +98,7 @@ data class EditorChromeUiState(
     val pageCount: Int = 1,
     val workspaceMode: WorkspaceMode = WorkspaceMode.STUDY,
     val activeTool: ActiveTool = ActiveTool.PEN_SLOT_0,
-    val penSlots: ImmutableList<PenSlot> = persistentListOf(),
+    val penSlots: ImmutableList<PenSlot> = PenSlotStateReducer.defaultSlotsFor(WorkspaceMode.STUDY),
     val highlighterColorArgb: Int = ArchNoteInkPalette.HIGHLIGHT_LEMON,
     val highlighterSizeUnits: Float = 60f,
     val eraserSize: EraserSize = EraserSize.STANDARD,
@@ -176,6 +179,19 @@ class EditorViewModel @Inject constructor(
     )
     private var penSlotsJob: Job? = null
     private var pendingPageInsertJob: Job? = null
+    private val slotWriteMutex = Mutex()
+    private var pendingSlotWrites: Int = 0
+
+    // Persisted CameraState surviving Settings navigation (and per-page poses inside CameraState)
+    private var persistentCameraState: CameraState? = null
+
+    fun obtainCameraState(pxPerUnit: Float): CameraState {
+        val existing = persistentCameraState
+        if (existing != null && kotlin.math.abs(existing.pxPerUnit - pxPerUnit) < 1e-4f) {
+            return existing
+        }
+        return CameraState(pxPerUnit = pxPerUnit).also { persistentCameraState = it }
+    }
 
     // Active erase drag session so erasing multiple strokes in 1 drag = 1 Undo step
     private var eraseBeforeDrag: PageContent? = null
@@ -233,7 +249,10 @@ class EditorViewModel @Inject constructor(
         penSlotsJob?.cancel()
         penSlotsJob = viewModelScope.launch {
             penSlotRepository.observeSlots(mode).collectLatest { slots ->
-                _chromeState.update { it.copy(penSlots = slots.toImmutableList()) }
+                // Never overwrite in-flight optimistic slot edits with an earlier DB snapshot
+                if (pendingSlotWrites > 0) return@collectLatest
+                val normalized = PenSlotStateReducer.normalize(mode, slots)
+                _chromeState.update { it.copy(penSlots = normalized) }
                 rebuildWetBrush()
             }
         }
@@ -407,48 +426,42 @@ class EditorViewModel @Inject constructor(
         lineStyle: LineStyle? = null,
         graphiteHardness: GraphiteHardness? = null,
     ) {
-        val currentSlots = _chromeState.value.penSlots
-        val existing = currentSlots.getOrNull(slotIndex) ?: return
-        val nextKind = brushKind ?: existing.brushKind
-        val nextSize = when {
-            sizeUnits != null -> sizeUnits
-            brushKind != null && brushKind != existing.brushKind -> defaultSizeFor(brushKind)
-            else -> existing.sizeUnits
-        }
-        val nextHardness = when {
-            nextKind != BrushKind.GRAPHITE -> null
-            graphiteHardness != null -> graphiteHardness
-            existing.graphiteHardness != null -> existing.graphiteHardness
-            else -> GraphiteHardness.HB
-        }
-        val nextColor = when {
-            colorArgb != null -> colorArgb
-            graphiteHardness != null -> graphiteHardness.defaultColorArgb
-            brushKind == BrushKind.GRAPHITE && existing.brushKind != BrushKind.GRAPHITE ->
-                GraphiteHardness.HB.defaultColorArgb
-            else -> existing.colorArgb
-        }
-        val nextLineStyle = if (nextKind == BrushKind.BALLPOINT || nextKind == BrushKind.FINELINER) {
-            lineStyle ?: existing.lineStyle
-        } else {
-            LineStyle.SOLID
-        }
-
-        val updated = existing.copy(
-            brushKind = nextKind,
-            colorArgb = nextColor,
-            sizeUnits = nextSize,
-            lineStyle = nextLineStyle,
-            graphiteHardness = nextHardness,
+        val state = _chromeState.value
+        val mode = state.workspaceMode
+        val safeIndex = slotIndex.coerceIn(0, PenSlotStateReducer.SLOT_COUNT - 1)
+        val (nextList, updated) = PenSlotStateReducer.updateSlotInPlace(
+            mode = mode,
+            currentSlots = state.penSlots,
+            slotIndex = safeIndex,
+            brushKind = brushKind,
+            colorArgb = colorArgb,
+            sizeUnits = sizeUnits,
+            lineStyle = lineStyle,
+            graphiteHardness = graphiteHardness,
         )
 
-        val nextList = currentSlots.toMutableList().apply { set(slotIndex, updated) }.toImmutableList()
-        val nextRecents = if (colorArgb != null) addRecentColor(_chromeState.value.recentColors, colorArgb) else _chromeState.value.recentColors
-        _chromeState.update { it.copy(penSlots = nextList, recentColors = nextRecents) }
+        val lockedTool = PenSlotStateReducer.activeToolForSlot(safeIndex)
+        lastToolByMode[mode] = lockedTool
+        val nextRecents = if (colorArgb != null) addRecentColor(state.recentColors, colorArgb) else state.recentColors
+
+        _chromeState.update {
+            it.copy(
+                activeTool = lockedTool,
+                penSlots = nextList,
+                recentColors = nextRecents,
+            )
+        }
         rebuildWetBrush()
 
+        pendingSlotWrites++
         viewModelScope.launch {
-            penSlotRepository.updateSlot(updated)
+            try {
+                slotWriteMutex.withLock {
+                    penSlotRepository.updateSlot(updated)
+                }
+            } finally {
+                pendingSlotWrites = (pendingSlotWrites - 1).coerceAtLeast(0)
+            }
         }
     }
 

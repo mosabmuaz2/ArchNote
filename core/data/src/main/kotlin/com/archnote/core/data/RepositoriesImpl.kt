@@ -329,13 +329,11 @@ class PenSlotRepositoryImpl @Inject constructor(
 
     override fun observeSlots(mode: WorkspaceMode): Flow<List<PenSlot>> =
         penSlotDao.observeByMode(mode.name).map { list ->
-            val mapped = list.map { it.toDomain() }
-            if (mapped.size >= 3) mapped else defaultSlotsFor(mode)
+            normalizeSlots(mode, list.map { it.toDomain() })
         }
 
     override suspend fun getSlots(mode: WorkspaceMode): List<PenSlot> = withContext(ioDispatcher) {
-        val existing = penSlotDao.getByMode(mode.name).map { it.toDomain() }
-        if (existing.size >= 3) existing else defaultSlotsFor(mode)
+        normalizeSlots(mode, penSlotDao.getByMode(mode.name).map { it.toDomain() })
     }
 
     override suspend fun updateSlot(slot: PenSlot) = withContext(ioDispatcher) {
@@ -353,9 +351,18 @@ class PenSlotRepositoryImpl @Inject constructor(
         )
     }
 
+    private fun normalizeSlots(mode: WorkspaceMode, persisted: List<PenSlot>): List<PenSlot> {
+        val defaults = defaultSlotsFor(mode)
+        val byIndex = persisted.associateBy { it.slotIndex }
+        return List(3) { idx ->
+            byIndex[idx] ?: defaults[idx]
+        }
+    }
+
     private fun defaultSlotsFor(mode: WorkspaceMode): List<PenSlot> =
         DatabaseSeedFactory.defaultPenSlots()
             .filter { it.mode == mode.name }
+            .sortedBy { it.slotIndex }
             .map { it.toDomain() }
 }
 

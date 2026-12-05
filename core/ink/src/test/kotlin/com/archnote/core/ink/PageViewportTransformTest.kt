@@ -206,4 +206,110 @@ class PageViewportTransformTest {
             Rect2D.unionOf(listOf(movedBounds)),
         ).isEqualTo(movedBounds)
     }
+
+    @Test
+    fun viewportClampingAutoCentersHorizontallyWhenPageFitsAndPreventsVoidOverscrollWhenZoomedIn() {
+        val viewportW = 1840f
+        val viewportH = 2944f
+        val pxPerUnit = 290f / 254f
+
+        // 1. Page narrower than viewport -> horizontal pan ALWAYS auto-centers regardless of extreme drag
+        val zoomOutScale = 0.55f * pxPerUnit
+        val expectedCenteredX = (viewportW - WorldUnits.A4_WIDTH_UNITS * zoomOutScale) * 0.5f
+        val draggedFarRight = PageViewportTransform.clampPan(
+            panX = 1500f,
+            panY = 5000f,
+            scale = zoomOutScale,
+            viewportWidth = viewportW,
+            viewportHeight = viewportH,
+            pageWidthUnits = WorldUnits.A4_WIDTH_UNITS,
+            pageHeightUnits = WorldUnits.A4_HEIGHT_UNITS,
+        )
+        val draggedFarLeft = PageViewportTransform.clampPan(
+            panX = -1500f,
+            panY = -5000f,
+            scale = zoomOutScale,
+            viewportWidth = viewportW,
+            viewportHeight = viewportH,
+            pageWidthUnits = WorldUnits.A4_WIDTH_UNITS,
+            pageHeightUnits = WorldUnits.A4_HEIGHT_UNITS,
+        )
+        assertThat(draggedFarRight.x).isWithin(0.01f).of(expectedCenteredX)
+        assertThat(draggedFarLeft.x).isWithin(0.01f).of(expectedCenteredX)
+        // Vertically clamped cleanly between top margin and vertical center (zero huge voids!)
+        val expectedCenteredY = (viewportH - WorldUnits.A4_HEIGHT_UNITS * zoomOutScale) * 0.5f
+        assertThat(draggedFarRight.y).isWithin(0.01f).of(expectedCenteredY)
+        assertThat(draggedFarLeft.y).isWithin(0.01f).of(PageViewportTransform.DEFAULT_TOP_MARGIN_PX)
+
+        // 2. Zoomed in wider than viewport -> cannot drag paper far off-screen in either direction
+        val zoomInScale = 2.5f * pxPerUnit
+        val pageScreenW = WorldUnits.A4_WIDTH_UNITS * zoomInScale
+        val pageScreenH = WorldUnits.A4_HEIGHT_UNITS * zoomInScale
+        assertThat(pageScreenW).isGreaterThan(viewportW)
+
+        val overscrollTopLeft = PageViewportTransform.clampPan(
+            panX = 9999f,
+            panY = 9999f,
+            scale = zoomInScale,
+            viewportWidth = viewportW,
+            viewportHeight = viewportH,
+            pageWidthUnits = WorldUnits.A4_WIDTH_UNITS,
+            pageHeightUnits = WorldUnits.A4_HEIGHT_UNITS,
+        )
+        val overscrollBottomRight = PageViewportTransform.clampPan(
+            panX = -9999f,
+            panY = -9999f,
+            scale = zoomInScale,
+            viewportWidth = viewportW,
+            viewportHeight = viewportH,
+            pageWidthUnits = WorldUnits.A4_WIDTH_UNITS,
+            pageHeightUnits = WorldUnits.A4_HEIGHT_UNITS,
+        )
+        assertThat(overscrollTopLeft.x).isWithin(0.01f).of(PageViewportTransform.DEFAULT_ZOOMED_EDGE_PADDING_PX)
+        assertThat(overscrollBottomRight.x).isWithin(0.01f)
+            .of(viewportW - pageScreenW - PageViewportTransform.DEFAULT_ZOOMED_EDGE_PADDING_PX)
+        assertThat(overscrollTopLeft.y).isWithin(0.01f).of(PageViewportTransform.DEFAULT_TOP_MARGIN_PX)
+        assertThat(overscrollBottomRight.y).isWithin(0.01f)
+            .of(viewportH - pageScreenH - PageViewportTransform.DEFAULT_BOTTOM_MARGIN_PX)
+    }
+
+    @Test
+    fun cameraStatePreservesZoomAndPanAcrossSamePageReentryAndPerPageSwitches() {
+        val camera = CameraState(pxPerUnit = 290f / 254f)
+        camera.ensureInitializedForPage(
+            pageId = "page-1",
+            viewportWidth = 1840f,
+            viewportHeight = 2944f,
+        )
+        camera.applyPanZoom(
+            centroid = Offset(920f, 1200f),
+            panDelta = Offset(-120f, -240f),
+            zoomFactor = 2.0f,
+            viewportWidth = 1840f,
+            viewportHeight = 2944f,
+            pageWidthUnits = WorldUnits.A4_WIDTH_UNITS,
+            pageHeightUnits = WorldUnits.A4_HEIGHT_UNITS,
+        )
+        val savedZoom = camera.zoom
+        val savedPanX = camera.panX
+        val savedPanY = camera.panY
+
+        // Returning from SettingsScreen calls ensureInitializedForPage for same page-1 -> exact pose preserved
+        camera.ensureInitializedForPage(
+            pageId = "page-1",
+            viewportWidth = 1840f,
+            viewportHeight = 2944f,
+        )
+        assertThat(camera.zoom).isWithin(0.001f).of(savedZoom)
+        assertThat(camera.panX).isWithin(0.01f).of(savedPanX)
+        assertThat(camera.panY).isWithin(0.01f).of(savedPanY)
+
+        // Switching to page-2 initializes centered, then switching back to page-1 restores saved pose
+        camera.ensureInitializedForPage("page-2", 1840f, 2944f)
+        assertThat(camera.zoom).isLessThan(savedZoom)
+        camera.ensureInitializedForPage("page-1", 1840f, 2944f)
+        assertThat(camera.zoom).isWithin(0.001f).of(savedZoom)
+        assertThat(camera.panX).isWithin(0.01f).of(savedPanX)
+        assertThat(camera.panY).isWithin(0.01f).of(savedPanY)
+    }
 }

@@ -85,9 +85,9 @@ fun PenConfigPopover(
 
     ArchNoteGlassSurface(
         modifier = modifier
-            .widthIn(max = ArchNoteSpacing.popoverMaxWidth)
-            .heightIn(max = 460.dp),
+            .widthIn(max = ArchNoteSpacing.popoverMaxWidth),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
+        surfaceColor = colors.surfacePopover,
     ) {
         Column(
             modifier = Modifier
@@ -277,6 +277,7 @@ fun HighlighterConfigPopover(
     ArchNoteGlassSurface(
         modifier = modifier.widthIn(max = ArchNoteSpacing.popoverMaxWidth),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
+        surfaceColor = colors.surfacePopover,
     ) {
         Column(
             modifier = Modifier.padding(ArchNoteSpacing.space4),
@@ -328,6 +329,7 @@ fun EraserConfigPopover(
     ArchNoteGlassSurface(
         modifier = modifier.widthIn(max = 320.dp),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
+        surfaceColor = colors.surfacePopover,
     ) {
         Column(
             modifier = Modifier.padding(ArchNoteSpacing.space4),
@@ -361,6 +363,7 @@ fun LineStylePopover(
     ArchNoteGlassSurface(
         modifier = modifier.widthIn(max = 300.dp),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
+        surfaceColor = colors.surfacePopover,
     ) {
         Column(
             modifier = Modifier.padding(ArchNoteSpacing.space4),
@@ -415,6 +418,7 @@ fun PaperAndTemplatePopover(
     ArchNoteGlassSurface(
         modifier = modifier.widthIn(max = ArchNoteSpacing.popoverMaxWidth),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
+        surfaceColor = colors.surfacePopover,
     ) {
         Column(
             modifier = Modifier.padding(ArchNoteSpacing.space4),
@@ -511,6 +515,7 @@ fun SelectionContextBar(
     ArchNoteGlassSurface(
         modifier = modifier.height(ArchNoteSpacing.selectionBarHeight),
         shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+        surfaceColor = colors.surfacePopover,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp),
@@ -589,7 +594,7 @@ private fun CompactChip(
                 shape = RoundedCornerShape(ArchNoteRadius.radiusXs),
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -597,6 +602,7 @@ private fun CompactChip(
             style = ArchNoteTypography.labelSmall,
             color = if (selected) colors.onPrimaryContainer else colors.onSurface,
             maxLines = 1,
+            softWrap = false,
         )
     }
 }

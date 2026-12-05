@@ -14,6 +14,7 @@ data class ArchNoteColors(
     val desk: Color,
     val surface: Color,
     val surfaceGlass: Color,
+    val surfacePopover: Color,
     val surfaceGlassEdge: Color,
     val outlineHairline: Color,
     val onSurface: Color,
@@ -35,6 +36,7 @@ val LightArchNoteColors = ArchNoteColors(
     desk = Color(0xFFECE9E4),
     surface = Color(0xFFFFFFFF),
     surfaceGlass = Color(0xD1FFFFFF),        // #FFFFFF @ 82%
+    surfacePopover = Color(0xF5FFFFFF),      // #FFFFFF @ 96% — crisp high-legibility popover
     surfaceGlassEdge = Color(0x99FFFFFF),    // #FFFFFF @ 60%
     outlineHairline = Color(0x14000000),     // #000000 @ 8%
     onSurface = Color(0xFF1F1F22),
@@ -56,6 +58,7 @@ val DarkArchNoteColors = ArchNoteColors(
     desk = Color(0xFF0E0F11),
     surface = Color(0xFF1E1F23),
     surfaceGlass = Color(0xD626282C),        // #26282C @ 84%
+    surfacePopover = Color(0xF21E1F23),      // #1E1F23 @ 95% — consistent dark popover over canvas ink
     surfaceGlassEdge = Color(0x0FFFFFFF),    // #FFFFFF @ 6%
     outlineHairline = Color(0x1AFFFFFF),     // #FFFFFF @ 10%
     onSurface = Color(0xFFE6E4E1),
