@@ -122,4 +122,28 @@ object SketchGeometry {
         }
         return insideCount.toFloat() / sampledPoints.size.toFloat() >= threshold
     }
+
+    /**
+     * Translates a sequence of world-space stroke coordinates by `(dx, dy)`.
+     */
+    fun translatePoints(points: List<Point2D>, dx: Float, dy: Float): List<Point2D> =
+        points.map { Point2D(it.x + dx, it.y + dy) }
+
+    /**
+     * Computes the axis-aligned bounding box of a non-empty list of points.
+     */
+    fun boundsOf(points: List<Point2D>): Rect2D? {
+        if (points.isEmpty()) return null
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for (p in points) {
+            if (p.x < minX) minX = p.x
+            if (p.y < minY) minY = p.y
+            if (p.x > maxX) maxX = p.x
+            if (p.y > maxY) maxY = p.y
+        }
+        return Rect2D(minX, minY, maxX, maxY)
+    }
 }

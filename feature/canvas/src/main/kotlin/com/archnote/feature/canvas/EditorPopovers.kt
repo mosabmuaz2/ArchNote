@@ -85,7 +85,7 @@ fun PenConfigPopover(
 
     ArchNoteGlassSurface(
         modifier = modifier
-            .widthIn(min = ArchNoteSpacing.popoverMinWidth, max = ArchNoteSpacing.popoverMaxWidth)
+            .widthIn(max = ArchNoteSpacing.popoverMaxWidth)
             .heightIn(max = 460.dp),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
     ) {
@@ -275,7 +275,7 @@ fun HighlighterConfigPopover(
     }
 
     ArchNoteGlassSurface(
-        modifier = modifier.widthIn(min = ArchNoteSpacing.popoverMinWidth, max = ArchNoteSpacing.popoverMaxWidth),
+        modifier = modifier.widthIn(max = ArchNoteSpacing.popoverMaxWidth),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
     ) {
         Column(
@@ -326,7 +326,7 @@ fun EraserConfigPopover(
 ) {
     val colors = LocalArchNoteColors.current
     ArchNoteGlassSurface(
-        modifier = modifier.widthIn(min = ArchNoteSpacing.popoverMinWidth, max = 320.dp),
+        modifier = modifier.widthIn(max = 320.dp),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
     ) {
         Column(
@@ -359,7 +359,7 @@ fun LineStylePopover(
 ) {
     val colors = LocalArchNoteColors.current
     ArchNoteGlassSurface(
-        modifier = modifier.widthIn(min = 240.dp, max = 300.dp),
+        modifier = modifier.widthIn(max = 300.dp),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
     ) {
         Column(
@@ -413,7 +413,7 @@ fun PaperAndTemplatePopover(
 ) {
     val colors = LocalArchNoteColors.current
     ArchNoteGlassSurface(
-        modifier = modifier.widthIn(min = ArchNoteSpacing.popoverMinWidth, max = ArchNoteSpacing.popoverMaxWidth),
+        modifier = modifier.widthIn(max = ArchNoteSpacing.popoverMaxWidth),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
     ) {
         Column(
@@ -459,6 +459,8 @@ fun PaperAndTemplatePopover(
                             },
                             style = ArchNoteTypography.labelSmall,
                             color = if (selected) colors.primary else colors.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }

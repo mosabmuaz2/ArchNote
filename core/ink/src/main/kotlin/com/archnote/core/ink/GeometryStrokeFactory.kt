@@ -1,6 +1,7 @@
 package com.archnote.core.ink
 
 import androidx.ink.brush.Brush
+import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.brush.InputToolType
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
@@ -37,23 +38,29 @@ object GeometryStrokeFactory {
 
     /**
      * Produces a translated copy of [stroke] in world coordinates (used by Lasso move).
+     * Preserves all stylus telemetry (pressure, tilt, orientation, unit length, timestamps, noiseSeed).
      */
+    @OptIn(ExperimentalInkCustomBrushApi::class)
     fun translateStroke(stroke: Stroke, dxWorld: Float, dyWorld: Float): Stroke {
+        if (dxWorld == 0f && dyWorld == 0f) return stroke
         val src = stroke.inputs
+        if (src.isEmpty()) return stroke
         val dst = MutableStrokeInputBatch()
+        dst.setNoiseSeed(src.getNoiseSeed())
         val scratch = StrokeInput()
         for (i in 0 until src.size) {
             src.populate(i, scratch)
-            dst.add(
-                type = scratch.toolType,
+            scratch.update(
                 x = scratch.x + dxWorld,
                 y = scratch.y + dyWorld,
                 elapsedTimeMillis = scratch.elapsedTimeMillis,
+                toolType = scratch.toolType,
                 strokeUnitLengthCm = scratch.strokeUnitLengthCm,
                 pressure = scratch.pressure,
                 tiltRadians = scratch.tiltRadians,
                 orientationRadians = scratch.orientationRadians,
             )
+            dst.add(scratch)
         }
         return Stroke(brush = stroke.brush, inputs = dst.toImmutable())
     }

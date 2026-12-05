@@ -7,9 +7,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 
 /**
@@ -98,7 +100,12 @@ fun ArchNoteTheme(
         )
     }
 
-    CompositionLocalProvider(LocalArchNoteColors provides archColors) {
+    // Force LTR layout while UI strings are English so numeric/unit badges ("0.60 mm", "2 / 6"),
+    // Left/Right dock controls, and top-bar icons are never mirrored on RTL system locales.
+    CompositionLocalProvider(
+        LocalLayoutDirection provides LayoutDirection.Ltr,
+        LocalArchNoteColors provides archColors,
+    ) {
         MaterialTheme(
             colorScheme = m3Scheme,
             typography = ArchNoteTypography,

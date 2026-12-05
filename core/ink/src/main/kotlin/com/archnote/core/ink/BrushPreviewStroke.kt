@@ -89,6 +89,7 @@ fun BrushPreviewStroke(
         matrix.postTranslate(tx, ty)
 
         drawContext.canvas.nativeCanvas.withSave {
+            concat(matrix)
             renderer.draw(
                 canvas = this,
                 stroke = previewStroke,

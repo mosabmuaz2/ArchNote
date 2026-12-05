@@ -24,7 +24,12 @@ class DisplayInkMapper {
         val layer: InkLayer,
     )
 
-    private val cache = ConcurrentHashMap<CacheKey, Stroke>()
+    private data class CacheEntry(
+        val source: Stroke,
+        val mapped: Stroke,
+    )
+
+    private val cache = ConcurrentHashMap<CacheKey, CacheEntry>()
 
     fun mapColor(trueColorArgb: Int, paper: PaperType, layer: InkLayer = InkLayer.INK): Int {
         if (paper != PaperType.SMART_DARK) return trueColorArgb
@@ -51,15 +56,19 @@ class DisplayInkMapper {
     ): Stroke {
         if (paper != PaperType.SMART_DARK) return stroke
         val key = CacheKey(strokeId, paper, trueColorArgb, layer)
-        return cache.getOrPut(key) {
-            val mappedColor = mapColor(trueColorArgb, paper, layer)
-            if (mappedColor == trueColorArgb) {
-                stroke
-            } else {
-                val mappedBrush = stroke.brush.copyWithComposeColor(Color(mappedColor))
-                stroke.copy(brush = mappedBrush)
-            }
+        val existing = cache[key]
+        if (existing != null && existing.source === stroke) {
+            return existing.mapped
         }
+        val mappedColor = mapColor(trueColorArgb, paper, layer)
+        val mappedStroke = if (mappedColor == trueColorArgb) {
+            stroke
+        } else {
+            val mappedBrush = stroke.brush.copyWithComposeColor(Color(mappedColor))
+            stroke.copy(brush = mappedBrush)
+        }
+        cache[key] = CacheEntry(source = stroke, mapped = mappedStroke)
+        return mappedStroke
     }
 
     fun clear() {

@@ -127,7 +127,7 @@ fun SettingsScreen(
                 )
             }
 
-            SettingsCard(title = "Floating Pen Dock Position (Expanded Tablet)") {
+            SettingsCard(title = "Floating Pen Dock Position") {
                 SegmentedChoiceRow(
                     options = listOf(
                         DockAnchor.BOTTOM to "Bottom",

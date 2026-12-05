@@ -195,6 +195,29 @@ class NotebookRepositoryImpl @Inject constructor(
         page.toDomain()
     }
 
+    override suspend fun insertPage(page: Page) = withContext(ioDispatcher) {
+        pageDao.upsert(
+            PageEntity(
+                id = page.id,
+                notebookId = page.notebookId,
+                position = page.position,
+                template = page.template.name,
+                paperOverride = page.paperOverride?.name,
+                widthUnits = page.widthUnits,
+                heightUnits = page.heightUnits,
+                pdfId = null,
+                pdfPageIndex = null,
+                marginRightUnits = 0f,
+                marginBottomUnits = 0f,
+                nextZIndex = page.nextZIndex,
+                contentVersion = page.contentVersion,
+                indexedVersion = 0L,
+                createdAt = page.createdAt,
+                updatedAt = page.updatedAt,
+            ),
+        )
+    }
+
     override suspend fun deletePage(pageId: String) = withContext(ioDispatcher) {
         val target = pageDao.getById(pageId) ?: return@withContext
         val allPages = pageDao.getByNotebook(target.notebookId)

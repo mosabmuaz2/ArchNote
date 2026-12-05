@@ -73,6 +73,7 @@ import javax.inject.Inject
 @Immutable
 data class PageRenderState(
     val pageId: String = "",
+    val strokesRevision: Long = 0L,
     val strokes: ImmutableList<RenderStrokeItem> = persistentListOf(),
     val effectivePaper: PaperType = PaperType.WARM_IVORY,
     val template: TemplateType = TemplateType.GRID_5MM,
@@ -174,6 +175,7 @@ class EditorViewModel @Inject constructor(
         WorkspaceMode.ENGINEERING to ActiveTool.PEN_SLOT_0,
     )
     private var penSlotsJob: Job? = null
+    private var pendingPageInsertJob: Job? = null
 
     // Active erase drag session so erasing multiple strokes in 1 drag = 1 Undo step
     private var eraseBeforeDrag: PageContent? = null
@@ -298,6 +300,9 @@ class EditorViewModel @Inject constructor(
     private suspend fun publishRenderState(
         content: PageContent,
         paper: PaperType = _pageRenderState.value.effectivePaper,
+        updatedSelectionBounds: Rect2D? = null,
+        updateSelectionBounds: Boolean = false,
+        resetLassoDragOffset: Boolean = false,
     ) {
         val page = activePage
         val items = withContext(defaultDispatcher) {
@@ -325,14 +330,17 @@ class EditorViewModel @Inject constructor(
             renderItems.toImmutableList()
         }
 
-        _pageRenderState.update {
-            it.copy(
+        _pageRenderState.update { current ->
+            current.copy(
                 pageId = page?.id.orEmpty(),
+                strokesRevision = current.strokesRevision + 1L,
                 strokes = items,
                 effectivePaper = paper,
-                template = page?.template ?: it.template,
+                template = page?.template ?: current.template,
                 pageWidthUnits = page?.widthUnits ?: WorldUnits.A4_WIDTH_UNITS,
                 pageHeightUnits = page?.heightUnits ?: WorldUnits.A4_HEIGHT_UNITS,
+                selectionBoundsWorld = if (updateSelectionBounds) updatedSelectionBounds else current.selectionBoundsWorld,
+                lassoDragOffsetWorld = if (resetLassoDragOffset) Point2D(0f, 0f) else current.lassoDragOffsetWorld,
             )
         }
     }
@@ -499,17 +507,77 @@ class EditorViewModel @Inject constructor(
 
     fun addNewPage() {
         val nb = activeNotebook ?: return
-        val currentTemplate = activePage?.template ?: nb.defaultTemplate
-        viewModelScope.launch {
-            val newPage = notebookRepository.addPage(nb.id, currentTemplate)
-            pages = pages + newPage
-            openPageAt(pages.lastIndex)
+        val now = clock.nowMillis()
+        val currentPage = activePage
+        val currentTemplate = currentPage?.template ?: nb.defaultTemplate
+        val inheritedPaperOverride = currentPage?.paperOverride
+        val nextPos = (pages.maxOfOrNull { it.position } ?: -1) + 1
+        val newPage = Page(
+            id = UuidV7.next(now),
+            notebookId = nb.id,
+            position = nextPos,
+            template = currentTemplate,
+            paperOverride = inheritedPaperOverride,
+            widthUnits = currentPage?.widthUnits ?: WorldUnits.A4_WIDTH_UNITS,
+            heightUnits = currentPage?.heightUnits ?: WorldUnits.A4_HEIGHT_UNITS,
+            nextZIndex = 1L,
+            contentVersion = 0L,
+            createdAt = now,
+            updatedAt = now,
+        )
+
+        // Synchronously initialize the new page viewport/render state BEFORE switching
+        // so the crisp centered paper sheet renders on the very first frame (zero dark flash!).
+        pages = pages + newPage
+        activePage = newPage
+        nextZIndex = 1L
+        isDraggingSelection = false
+        lassoDragStartWorld = null
+        lassoPolygonPoints.clear()
+        history.seed(PageContent())
+        spatialIndex.rebuild(emptyList())
+
+        val effectivePaper = computeEffectivePaper()
+        _pageRenderState.update { current ->
+            current.copy(
+                pageId = newPage.id,
+                strokesRevision = current.strokesRevision + 1L,
+                strokes = persistentListOf(),
+                effectivePaper = effectivePaper,
+                template = newPage.template,
+                pageWidthUnits = newPage.widthUnits,
+                pageHeightUnits = newPage.heightUnits,
+                selectedStrokeIds = persistentSetOf(),
+                selectionBoundsWorld = null,
+                lassoDragOffsetWorld = Point2D(0f, 0f),
+                activeLassoPolygonWorld = persistentListOf(),
+            )
+        }
+        _chromeState.update {
+            it.copy(
+                pageIndex = pages.lastIndex,
+                pageCount = pages.size,
+                template = newPage.template,
+                effectivePaper = effectivePaper,
+                canUndo = false,
+                canRedo = false,
+                hasSelection = false,
+            )
+        }
+        rebuildWetBrush()
+
+        val priorInsert = pendingPageInsertJob
+        pendingPageInsertJob = viewModelScope.launch {
+            priorInsert?.join()
+            notebookRepository.insertPage(newPage)
+            pageRepository.flush()
         }
     }
 
     fun goToPage(index: Int) {
         if (index !in pages.indices || index == _chromeState.value.pageIndex) return
         viewModelScope.launch {
+            pendingPageInsertJob?.join()
             pageRepository.flush()
             openPageAt(index)
         }
@@ -520,6 +588,7 @@ class EditorViewModel @Inject constructor(
         if (pages.size <= 1) return
         val idx = _chromeState.value.pageIndex
         viewModelScope.launch {
+            pendingPageInsertJob?.join()
             notebookRepository.deletePage(page.id)
             pages = notebookRepository.getPages(page.notebookId)
             openPageAt((idx - 1).coerceAtLeast(0))
@@ -611,26 +680,35 @@ class EditorViewModel @Inject constructor(
     fun onEraseMove(worldPoint: Point2D) {
         val base = eraseBeforeDrag ?: return
         val radius = _chromeState.value.eraserSize.radiusUnits
+        val sweep = eraserEngine.sweptQueryBounds(worldPoint, radius)
         val candidateIds = spatialIndex.query(
-            minX = worldPoint.x - radius * 2f,
-            minY = worldPoint.y - radius * 2f,
-            maxX = worldPoint.x + radius * 2f,
-            maxY = worldPoint.y + radius * 2f,
+            minX = sweep.left,
+            minY = sweep.top,
+            maxX = sweep.right,
+            maxY = sweep.bottom,
         )
-        if (candidateIds.isEmpty()) return
 
-        val remainingCandidates = base.strokes
-            .filter { it.id in candidateIds && it.id !in erasedIdsInDrag }
-            .map { it.id to it.stroke }
-        if (remainingCandidates.isEmpty()) return
+        val remainingCandidates = if (candidateIds.isEmpty()) {
+            emptyList()
+        } else {
+            base.strokes
+                .filter { it.id in candidateIds && it.id !in erasedIdsInDrag }
+                .map { it.id to it.stroke }
+        }
 
+        // Always invoke hitTestWorld even when remainingCandidates is empty so previousPoint advances
         val newlyHit = eraserEngine.hitTestWorld(worldPoint, radius, remainingCandidates)
         if (newlyHit.isNotEmpty()) {
             erasedIdsInDrag.addAll(newlyHit)
-            val previewContent = PageContent(
-                strokes = base.strokes.filterNot { it.id in erasedIdsInDrag }.toPersistentList(),
-            )
-            viewModelScope.launch { publishRenderState(previewContent) }
+            // Synchronous zero-lag in-memory removal on the exact pointer move frame;
+            // Undo stack & debounced Room persistence commit atomically on onEraseEnd().
+            _pageRenderState.update { current ->
+                current.copy(
+                    strokes = current.strokes
+                        .filterNot { it.id in newlyHit }
+                        .toImmutableList(),
+                )
+            }
         }
     }
 
@@ -704,9 +782,9 @@ class EditorViewModel @Inject constructor(
         val page = activePage ?: return
         if (isDraggingSelection) {
             isDraggingSelection = false
+            lassoDragStartWorld = null
             val delta = _pageRenderState.value.lassoDragOffsetWorld
             val selectedIds = _pageRenderState.value.selectedStrokeIds
-            _pageRenderState.update { it.copy(lassoDragOffsetWorld = Point2D(0f, 0f)) }
             if (selectedIds.isNotEmpty() && (delta.x != 0f || delta.y != 0f)) {
                 viewModelScope.launch {
                     val before = history.current
@@ -738,9 +816,31 @@ class EditorViewModel @Inject constructor(
                             Rect2D(it.bounds.xMin, it.bounds.yMin, it.bounds.xMax, it.bounds.yMax)
                         },
                     )
-                    _pageRenderState.update { it.copy(selectionBoundsWorld = newBounds) }
-                    commitMutation(page.id, before, after)
+                    history.push(after)
+                    _chromeState.update {
+                        it.copy(
+                            canUndo = history.canUndo,
+                            canRedo = history.canRedo,
+                        )
+                    }
+                    val diff = PageDiff.between(
+                        pageId = page.id,
+                        previous = before,
+                        current = after,
+                        nextZIndex = nextZIndex,
+                    )
+                    pageRepository.enqueueDiff(diff)
+                    // Atomically swap translated strokes, updated bounds, and reset drag offset
+                    // in ONE state emission so strokes never snap back for even 1 frame.
+                    publishRenderState(
+                        content = after,
+                        updatedSelectionBounds = newBounds,
+                        updateSelectionBounds = true,
+                        resetLassoDragOffset = true,
+                    )
                 }
+            } else {
+                _pageRenderState.update { it.copy(lassoDragOffsetWorld = Point2D(0f, 0f)) }
             }
             return
         }

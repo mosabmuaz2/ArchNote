@@ -34,6 +34,7 @@ interface NotebookRepository {
     suspend fun updateNotebookMode(notebookId: String, mode: WorkspaceMode)
     suspend fun touchLastOpened(notebookId: String)
     suspend fun addPage(notebookId: String, template: TemplateType): Page
+    suspend fun insertPage(page: Page)
     suspend fun deletePage(pageId: String)
     suspend fun updatePageTemplate(pageId: String, template: TemplateType)
     suspend fun updatePagePaperOverride(pageId: String, paperType: PaperType?)

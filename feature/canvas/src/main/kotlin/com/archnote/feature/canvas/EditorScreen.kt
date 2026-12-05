@@ -8,10 +8,15 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.mandatorySystemGestures
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
@@ -21,10 +26,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -38,7 +45,6 @@ import com.archnote.core.ink.DrawingSurface
 import com.archnote.core.ink.LocalTextureStore
 import com.archnote.core.model.ActiveTool
 import com.archnote.core.model.DockAnchor
-import com.archnote.core.model.Handedness
 
 /**
  * ArchNote Editor Screen implementing strict Wet/Dry isolation (Law P-1),
@@ -93,6 +99,8 @@ private fun EditorCanvasLayer(
     val wetBrush by viewModel.currentWetBrush.collectAsStateWithLifecycle()
 
     DrawingSurface(
+        pageId = pageState.pageId,
+        strokesRevision = pageState.strokesRevision,
         strokes = pageState.strokes,
         selectedStrokeIds = pageState.selectedStrokeIds,
         selectionBoundsWorld = pageState.selectionBoundsWorld,
@@ -149,13 +157,9 @@ private fun EditorChromeOverlay(
         chromeHolder.syncSelectionState(state.hasSelection)
     }
 
-    // Adaptive placement strictly via WindowSizeClass (DESIGN_SYSTEM §4.3)
-    val isExpanded = windowSizeClass.windowWidthSizeClass == WindowWidthSizeClass.EXPANDED
     val isCompact = windowSizeClass.windowWidthSizeClass == WindowWidthSizeClass.COMPACT
-    val effectiveAnchor = when {
-        !isExpanded -> if (state.settings.handedness == Handedness.LEFT) DockAnchor.LEFT else DockAnchor.RIGHT
-        else -> state.settings.dockAnchor
-    }
+    // Always honor user's chosen dockAnchor reactively across portrait and landscape tablet widths
+    val effectiveAnchor = state.settings.dockAnchor
     val isVerticalDock = effectiveAnchor == DockAnchor.LEFT || effectiveAnchor == DockAnchor.RIGHT
     val isRetreated = chromeHolder.dockVisibility == DockVisibility.RETREATED
     val isPinned = chromeHolder.isPinned(state.workspaceMode)
@@ -225,147 +229,174 @@ private fun EditorChromeOverlay(
         )
 
         // Single Transient Surface Host (Zero-Overlap Law Z-1 & Stylus Instant Dismiss Law Z-2)
+        // Strictly constrained inside window safe bounds AND offset away from the Top Bar & active Dock edge.
         val surface = chromeHolder.activeSurface
+        val dockClearance = ArchNoteSpacing.dockThickness + ArchNoteSpacing.space4 + ArchNoteSpacing.popoverGap
+        val topBarClearance = ArchNoteSpacing.topBarHeight + ArchNoteSpacing.space2 + ArchNoteSpacing.popoverGap
+        val edgeMargin = ArchNoteSpacing.space4
+
+        val safeLeft = if (effectiveAnchor == DockAnchor.LEFT) dockClearance else edgeMargin
+        val safeRight = if (effectiveAnchor == DockAnchor.RIGHT) dockClearance else edgeMargin
+        val safeTop = topBarClearance
+        val safeBottom = if (effectiveAnchor == DockAnchor.BOTTOM) dockClearance else edgeMargin
+
         val surfaceAlignment = when (surface) {
-            TransientSurface.PaperAndTemplate -> Alignment.TopEnd
+            TransientSurface.PaperAndTemplate -> AbsoluteAlignment.TopRight
             TransientSurface.SelectionBar -> Alignment.TopCenter
             else -> when (effectiveAnchor) {
                 DockAnchor.BOTTOM -> Alignment.BottomCenter
-                DockAnchor.LEFT -> Alignment.CenterStart
-                DockAnchor.RIGHT -> Alignment.CenterEnd
-            }
-        }
-        val surfacePadding = when (surface) {
-            TransientSurface.PaperAndTemplate -> Modifier
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(top = ArchNoteSpacing.topBarHeight + ArchNoteSpacing.space4, end = ArchNoteSpacing.space4)
-            TransientSurface.SelectionBar -> Modifier
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(top = ArchNoteSpacing.topBarHeight + ArchNoteSpacing.space4)
-            else -> when (effectiveAnchor) {
-                DockAnchor.BOTTOM -> Modifier
-                    .windowInsetsPadding(WindowInsets.mandatorySystemGestures)
-                    .padding(bottom = ArchNoteSpacing.dockThickness + ArchNoteSpacing.space6 + ArchNoteSpacing.space1)
-                DockAnchor.LEFT -> Modifier.padding(start = ArchNoteSpacing.dockThickness + ArchNoteSpacing.space6)
-                DockAnchor.RIGHT -> Modifier.padding(end = ArchNoteSpacing.dockThickness + ArchNoteSpacing.space6)
+                DockAnchor.LEFT -> AbsoluteAlignment.CenterLeft
+                DockAnchor.RIGHT -> AbsoluteAlignment.CenterRight
             }
         }
 
-        AnimatedVisibility(
-            visible = surface != null && !isRetreated,
-            enter = fadeIn(ArchNoteMotion.popoverEnter()) + scaleIn(
-                initialScale = 0.92f,
-                transformOrigin = TransformOrigin.Center,
-                animationSpec = ArchNoteMotion.popoverEnter(),
-            ),
-            exit = if (chromeHolder.lastDismissedByStylus) {
-                fadeOut(ArchNoteMotion.popoverExitStylus())
-            } else {
-                fadeOut(ArchNoteMotion.popoverExitNormal()) + scaleOut(
-                    targetScale = 0.96f,
-                    animationSpec = ArchNoteMotion.popoverExitNormal(),
-                )
-            },
+        BoxWithConstraints(
             modifier = Modifier
-                .align(surfaceAlignment)
-                .then(surfacePadding),
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .absolutePadding(
+                    left = safeLeft,
+                    top = safeTop,
+                    right = safeRight,
+                    bottom = safeBottom,
+                ),
         ) {
-            when (val currentSurface = surface) {
-                is TransientSurface.PenConfig -> {
-                    val slot = state.penSlots.getOrNull(currentSurface.slotIndex)
-                    if (slot != null) {
-                        PenConfigPopover(
-                            slot = slot,
+            val maxSafeWidthPx = constraints.maxWidth
+            val maxSafeHeightPx = constraints.maxHeight
+
+            AnimatedVisibility(
+                visible = surface != null && !isRetreated,
+                enter = fadeIn(ArchNoteMotion.popoverEnter()) + scaleIn(
+                    initialScale = 0.92f,
+                    transformOrigin = TransformOrigin.Center,
+                    animationSpec = ArchNoteMotion.popoverEnter(),
+                ),
+                exit = if (chromeHolder.lastDismissedByStylus) {
+                    fadeOut(ArchNoteMotion.popoverExitStylus())
+                } else {
+                    fadeOut(ArchNoteMotion.popoverExitNormal()) + scaleOut(
+                        targetScale = 0.96f,
+                        animationSpec = ArchNoteMotion.popoverExitNormal(),
+                    )
+                },
+                modifier = Modifier
+                    .align(surfaceAlignment)
+                    .layout { measurable, childConstraints ->
+                        val bounded = childConstraints.copy(
+                            minWidth = 0,
+                            maxWidth = maxSafeWidthPx.coerceAtLeast(0),
+                            minHeight = 0,
+                            maxHeight = maxSafeHeightPx.coerceAtLeast(0),
+                        )
+                        val placeable = measurable.measure(bounded)
+                        val clampedW = placeable.width.coerceIn(0, maxSafeWidthPx.coerceAtLeast(0))
+                        val clampedH = placeable.height.coerceIn(0, maxSafeHeightPx.coerceAtLeast(0))
+                        layout(clampedW, clampedH) {
+                            placeable.place(0, 0)
+                        }
+                    },
+            ) {
+                when (val currentSurface = surface) {
+                    is TransientSurface.PenConfig -> {
+                        val slot = state.penSlots.getOrNull(currentSurface.slotIndex)
+                        if (slot != null) {
+                            PenConfigPopover(
+                                slot = slot,
+                                paperType = state.effectivePaper,
+                                recentColors = state.recentColors,
+                                brushRegistry = viewModel.brushRegistry,
+                                displayInkMapper = viewModel.displayInkMapper,
+                                textureStore = viewModel.textureStore,
+                                onUpdate = { kind, color, size, style, hardness ->
+                                    chromeHolder.onChromeInteraction()
+                                    viewModel.updatePenSlot(
+                                        slotIndex = currentSurface.slotIndex,
+                                        brushKind = kind,
+                                        colorArgb = color,
+                                        sizeUnits = size,
+                                        lineStyle = style,
+                                        graphiteHardness = hardness,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    TransientSurface.HighlighterConfig -> {
+                        HighlighterConfigPopover(
+                            colorArgb = state.highlighterColorArgb,
+                            sizeUnits = state.highlighterSizeUnits,
                             paperType = state.effectivePaper,
-                            recentColors = state.recentColors,
                             brushRegistry = viewModel.brushRegistry,
                             displayInkMapper = viewModel.displayInkMapper,
                             textureStore = viewModel.textureStore,
-                            onUpdate = { kind, color, size, style, hardness ->
+                            onUpdate = { color, size ->
                                 chromeHolder.onChromeInteraction()
-                                viewModel.updatePenSlot(
-                                    slotIndex = currentSurface.slotIndex,
-                                    brushKind = kind,
-                                    colorArgb = color,
-                                    sizeUnits = size,
-                                    lineStyle = style,
-                                    graphiteHardness = hardness,
-                                )
+                                viewModel.updateHighlighter(color, size)
                             },
                         )
                     }
+                    TransientSurface.EraserConfig -> {
+                        EraserConfigPopover(
+                            selectedSize = state.eraserSize,
+                            onSelectSize = { size ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setEraserSize(size)
+                            },
+                        )
+                    }
+                    TransientSurface.LineStylePicker -> {
+                        val currentStyle = state.activePenSlot?.effectiveLineStyle() ?: com.archnote.core.model.LineStyle.SOLID
+                        LineStylePopover(
+                            selectedStyle = currentStyle,
+                            onSelect = { style ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setActiveLineStyle(style)
+                                chromeHolder.dismissSurface()
+                            },
+                        )
+                    }
+                    TransientSurface.PaperAndTemplate -> {
+                        PaperAndTemplatePopover(
+                            currentPaper = state.effectivePaper,
+                            currentTemplate = state.template,
+                            onSelectPaper = { paper ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setPaperType(paper)
+                            },
+                            onSelectTemplate = { tpl ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setTemplateType(tpl)
+                            },
+                        )
+                    }
+                    TransientSurface.SelectionBar -> {
+                        SelectionContextBar(
+                            onRecolor = { argb -> viewModel.recolorSelection(argb) },
+                            onDelete = { viewModel.deleteSelection() },
+                            onDone = { viewModel.clearSelection() },
+                        )
+                    }
+                    TransientSurface.PageMenu, null -> Unit
                 }
-                TransientSurface.HighlighterConfig -> {
-                    HighlighterConfigPopover(
-                        colorArgb = state.highlighterColorArgb,
-                        sizeUnits = state.highlighterSizeUnits,
-                        paperType = state.effectivePaper,
-                        brushRegistry = viewModel.brushRegistry,
-                        displayInkMapper = viewModel.displayInkMapper,
-                        textureStore = viewModel.textureStore,
-                        onUpdate = { color, size ->
-                            chromeHolder.onChromeInteraction()
-                            viewModel.updateHighlighter(color, size)
-                        },
-                    )
-                }
-                TransientSurface.EraserConfig -> {
-                    EraserConfigPopover(
-                        selectedSize = state.eraserSize,
-                        onSelectSize = { size ->
-                            chromeHolder.onChromeInteraction()
-                            viewModel.setEraserSize(size)
-                        },
-                    )
-                }
-                TransientSurface.LineStylePicker -> {
-                    val currentStyle = state.activePenSlot?.effectiveLineStyle() ?: com.archnote.core.model.LineStyle.SOLID
-                    LineStylePopover(
-                        selectedStyle = currentStyle,
-                        onSelect = { style ->
-                            chromeHolder.onChromeInteraction()
-                            viewModel.setActiveLineStyle(style)
-                            chromeHolder.dismissSurface()
-                        },
-                    )
-                }
-                TransientSurface.PaperAndTemplate -> {
-                    PaperAndTemplatePopover(
-                        currentPaper = state.effectivePaper,
-                        currentTemplate = state.template,
-                        onSelectPaper = { paper ->
-                            chromeHolder.onChromeInteraction()
-                            viewModel.setPaperType(paper)
-                        },
-                        onSelectTemplate = { tpl ->
-                            chromeHolder.onChromeInteraction()
-                            viewModel.setTemplateType(tpl)
-                        },
-                    )
-                }
-                TransientSurface.SelectionBar -> {
-                    SelectionContextBar(
-                        onRecolor = { argb -> viewModel.recolorSelection(argb) },
-                        onDelete = { viewModel.deleteSelection() },
-                        onDone = { viewModel.clearSelection() },
-                    )
-                }
-                TransientSurface.PageMenu, null -> Unit
             }
         }
 
-        // Floating Pen Dock
+        // Floating Pen Dock — physical AbsoluteAlignment so Left/Right are NEVER flipped by RTL
         val dockAlignment = when (effectiveAnchor) {
             DockAnchor.BOTTOM -> Alignment.BottomCenter
-            DockAnchor.LEFT -> Alignment.CenterStart
-            DockAnchor.RIGHT -> Alignment.CenterEnd
+            DockAnchor.LEFT -> AbsoluteAlignment.CenterLeft
+            DockAnchor.RIGHT -> AbsoluteAlignment.CenterRight
         }
         val dockPaddingModifier = when (effectiveAnchor) {
             DockAnchor.BOTTOM -> Modifier
-                .windowInsetsPadding(WindowInsets.mandatorySystemGestures)
+                .windowInsetsPadding(WindowInsets.mandatorySystemGestures.only(WindowInsetsSides.Bottom))
                 .padding(bottom = ArchNoteSpacing.space4)
-            DockAnchor.LEFT -> Modifier.padding(start = ArchNoteSpacing.space4)
-            DockAnchor.RIGHT -> Modifier.padding(end = ArchNoteSpacing.space4)
+            DockAnchor.LEFT -> Modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Left))
+                .absolutePadding(left = ArchNoteSpacing.space4)
+            DockAnchor.RIGHT -> Modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Right))
+                .absolutePadding(right = ArchNoteSpacing.space4)
         }
 
         FloatingPenDock(
@@ -438,10 +469,10 @@ private fun EditorChromeOverlay(
         if (isRetreated || handleAlpha > 0.01f) {
             val handlePadding = when (effectiveAnchor) {
                 DockAnchor.BOTTOM -> Modifier
-                    .windowInsetsPadding(WindowInsets.mandatorySystemGestures)
+                    .windowInsetsPadding(WindowInsets.mandatorySystemGestures.only(WindowInsetsSides.Bottom))
                     .padding(bottom = ArchNoteSpacing.edgeHandleBottomClearance)
-                DockAnchor.LEFT -> Modifier.padding(start = ArchNoteSpacing.space1)
-                DockAnchor.RIGHT -> Modifier.padding(end = ArchNoteSpacing.space1)
+                DockAnchor.LEFT -> Modifier.absolutePadding(left = ArchNoteSpacing.space1)
+                DockAnchor.RIGHT -> Modifier.absolutePadding(right = ArchNoteSpacing.space1)
             }
             RetreatedEdgeHandle(
                 anchor = effectiveAnchor,

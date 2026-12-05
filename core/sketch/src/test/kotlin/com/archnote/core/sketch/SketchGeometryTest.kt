@@ -50,4 +50,25 @@ class SketchGeometryTest {
         assertThat(SketchGeometry.isStrokeSelectedByLasso(mostlyInside, square)).isTrue()
         assertThat(SketchGeometry.isStrokeSelectedByLasso(mostlyOutside, square)).isFalse()
     }
+
+    @Test
+    fun lassoTranslationUpdatesPointsAndBoundingBox() {
+        val original = listOf(
+            Point2D(100f, 150f),
+            Point2D(220f, 260f),
+            Point2D(340f, 190f),
+        )
+        val originalBounds = requireNotNull(SketchGeometry.boundsOf(original))
+        assertThat(originalBounds).isEqualTo(Rect2D(100f, 150f, 340f, 260f))
+
+        val moved = SketchGeometry.translatePoints(original, dx = 125.5f, dy = -40.25f)
+        val movedBounds = requireNotNull(SketchGeometry.boundsOf(moved))
+
+        assertThat(moved[0].x).isWithin(0.001f).of(225.5f)
+        assertThat(moved[0].y).isWithin(0.001f).of(109.75f)
+        assertThat(movedBounds.left).isWithin(0.001f).of(225.5f)
+        assertThat(movedBounds.top).isWithin(0.001f).of(109.75f)
+        assertThat(movedBounds.right).isWithin(0.001f).of(465.5f)
+        assertThat(movedBounds.bottom).isWithin(0.001f).of(219.75f)
+    }
 }
