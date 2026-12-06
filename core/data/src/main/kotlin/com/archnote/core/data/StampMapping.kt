@@ -62,10 +62,22 @@ internal object StampMapping {
             baseSizeUnits = params.sizeUnits,
             brushRegistry = brushRegistry,
         )
-        val fallbackBox = ImmutableBox.fromTwoPoints(
-            ImmutableVec(entity.bboxLeft, entity.bboxTop),
-            ImmutableVec(entity.bboxRight, entity.bboxBottom),
-        )
+        val fallbackBox = if (kind == StampKind.MATH_FORMULA_CARD) {
+            val wb = StampLibrary.worldBounds(
+                kind = kind,
+                anchor = anchor,
+                rotationDeg = entity.rotationDeg,
+                scale = entity.scale,
+                mirrored = entity.mirrored,
+                params = params,
+            )
+            ImmutableBox.fromTwoPoints(ImmutableVec(wb.left, wb.top), ImmutableVec(wb.right, wb.bottom))
+        } else {
+            ImmutableBox.fromTwoPoints(
+                ImmutableVec(entity.bboxLeft, entity.bboxTop),
+                ImmutableVec(entity.bboxRight, entity.bboxBottom),
+            )
+        }
         val box = GeometryStrokeFactory.unionBounds(strokes, fallbackBox)
         return EngineeringStamp(
             id = entity.id,

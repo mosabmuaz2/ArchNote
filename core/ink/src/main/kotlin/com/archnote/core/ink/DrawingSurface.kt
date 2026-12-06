@@ -189,6 +189,7 @@ fun DrawingSurface(
     strokes: ImmutableList<RenderStrokeItem>,
     images: ImmutableList<RenderImageItem> = kotlinx.collections.immutable.persistentListOf(),
     textBoxes: ImmutableList<RenderTextBoxItem> = kotlinx.collections.immutable.persistentListOf(),
+    mathFormulaCards: ImmutableList<RenderMathFormulaCardItem> = kotlinx.collections.immutable.persistentListOf(),
     editingTextBoxId: String? = null,
     imageBitmapCache: ImageBitmapCache? = null,
     selectedStrokeIds: ImmutableSet<String>,
@@ -885,6 +886,20 @@ fun DrawingSurface(
                                         mat = if (isSel && hasDragOffset) selectedMoveMatrix else worldToScreenMatrix,
                                     )
                                 }
+                            }
+                        }
+                    }
+
+                    // Layer 4d: ClassWiz 2D Textbook Math Formula Cards (world-locked via PageViewportTransform)
+                    if (mathFormulaCards.isNotEmpty()) {
+                        mathFormulaCards.fastForEach { card ->
+                            val isSel = card.id in selectedStrokeIds
+                            if (isSel || (card.maxX >= cullMinX && card.minX <= cullMaxX && card.maxY >= cullMinY && card.minY <= cullMaxY)) {
+                                MathFormulaCardRenderer.drawCardNative(
+                                    nativeCanvas = this,
+                                    item = card,
+                                    mat = if (isSel && hasDragOffset) selectedMoveMatrix else worldToScreenMatrix,
+                                )
                             }
                         }
                     }

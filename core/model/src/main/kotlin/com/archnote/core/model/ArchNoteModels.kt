@@ -81,6 +81,7 @@ enum class StampKind(
     SCHNITT("Schnitt", "Section Cut", StampCategory.LOADS_DRAFTING),
     FORCE_DIAGRAM("Kräftedreieck", "Force Diagram", StampCategory.DIAGRAMS),
     RIGHT_TRIANGLE_DIAGRAM("Dreieck", "Right Triangle", StampCategory.DIAGRAMS),
+    MATH_FORMULA_CARD("Mathe-Formel", "Math Formula", StampCategory.DIAGRAMS),
 }
 
 @Serializable
@@ -107,6 +108,8 @@ data class StampParams(
     val labelVertical: String? = null,
     val labelAlpha: String? = null,
     val labelBeta: String? = null,
+    // ClassWiz 2D Math Formula Card payload (JSON-encoded MathFormulaCardPayload)
+    val mathFormulaJson: String? = null,
 )
 
 @Serializable

@@ -49,12 +49,22 @@ import com.archnote.core.ink.RenderTextBoxItem
 import com.archnote.core.ink.StrokeCodec
 import com.archnote.core.ink.HandwritingLineStyle
 import com.archnote.core.ink.HandwrittenMathStrokeSynthesizer
+import com.archnote.core.ink.MathFormulaCardRenderer
 import com.archnote.core.ink.RenderMathAnswerAnimation
 import com.archnote.core.ink.RenderMathAnswerPreview
+import com.archnote.core.ink.RenderMathFormulaCardItem
 import com.archnote.core.ink.SpatialIndex
 import com.archnote.core.ink.StrokeEraserEngine
 import com.archnote.core.ink.TextBoxCanvasRenderer
+import com.archnote.core.math.ClassWizController
+import com.archnote.core.math.ClassWizHistoryItem
+import com.archnote.core.math.ClassWizKey
+import com.archnote.core.math.ClassWizMode
+import com.archnote.core.math.ClassWizState
+import com.archnote.core.math.EqnSubMode
 import com.archnote.core.math.EqualsSignDetector
+import com.archnote.core.math.SlotPath
+import com.archnote.core.math.TableFocus
 import com.archnote.core.math.ForceDecompositionResult
 import com.archnote.core.math.MathEquationLink
 import com.archnote.core.math.MathEquationLinkManager
@@ -85,6 +95,8 @@ import com.archnote.core.model.InkLayer
 import com.archnote.core.model.LineStyle
 import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathAnswerInsertMode
+import com.archnote.core.model.MathFormulaCardCodec
+import com.archnote.core.model.MathFormulaCardPayload
 import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
@@ -210,6 +222,7 @@ data class PageRenderState(
     val strokes: ImmutableList<RenderStrokeItem> = persistentListOf(),
     val images: ImmutableList<RenderImageItem> = persistentListOf(),
     val textBoxes: ImmutableList<RenderTextBoxItem> = persistentListOf(),
+    val mathFormulaCards: ImmutableList<RenderMathFormulaCardItem> = persistentListOf(),
     val editingTextBoxId: String? = null,
     val stampLabels: ImmutableList<RenderStampLabel> = persistentListOf(),
     val effectivePaper: PaperType = PaperType.WARM_IVORY,
@@ -658,6 +671,12 @@ class EditorViewModel @Inject constructor(
                 }
             }.toImmutableList()
 
+            val mathCardItems = content.stamps
+                .filter { it.kind == StampKind.MATH_FORMULA_CARD }
+                .sortedBy { it.zIndex }
+                .mapNotNull { stamp -> stamp.toMathFormulaCardRenderItem(paper) }
+                .toImmutableList()
+
             spatialIndex.rebuild(boxes)
             val ordered = if (shapeItems.isEmpty() && stampItems.isEmpty()) {
                 renderItems.toImmutableList()
@@ -668,7 +687,7 @@ class EditorViewModel @Inject constructor(
                 content.stamps.forEach { zById[it.id] = it.zIndex }
                 (renderItems + shapeItems + stampItems).sortedBy { zById[it.id] ?: 0L }.toImmutableList()
             }
-            PublishedLists(ordered, imageItems, textBoxItems, stampLabelsList)
+            PublishedLists(ordered, imageItems, textBoxItems, mathCardItems, stampLabelsList)
         }
 
         val currentSel = _pageRenderState.value.selectedStrokeIds
@@ -683,6 +702,7 @@ class EditorViewModel @Inject constructor(
                 strokes = published.strokes,
                 images = published.images,
                 textBoxes = published.textBoxes,
+                mathFormulaCards = published.mathFormulaCards,
                 stampLabels = published.stampLabels,
                 shapeHandlesWorld = handlesFor(content, current.selectedStrokeIds),
                 handleItemsWorld = handleItemsFor(content, current.selectedStrokeIds),
@@ -944,6 +964,7 @@ class EditorViewModel @Inject constructor(
                 strokes = persistentListOf(),
                 images = persistentListOf(),
                 textBoxes = persistentListOf(),
+                mathFormulaCards = persistentListOf(),
                 editingTextBoxId = null,
                 stampLabels = persistentListOf(),
                 effectivePaper = effectivePaper,
@@ -3342,8 +3363,21 @@ class EditorViewModel @Inject constructor(
                 )
             }
             val mergedLabels = (cur.stampLabels.filterNot { it.stampId == updated.id } + updatedLabels).toImmutableList()
+            val updatedCards = if (updated.kind == StampKind.MATH_FORMULA_CARD) {
+                val cardItem = updated.toMathFormulaCardRenderItem(cur.effectivePaper)
+                if (cardItem != null) {
+                    val idx = cur.mathFormulaCards.indexOfFirst { it.id == updated.id }
+                    if (idx >= 0) cur.mathFormulaCards.toPersistentList().set(idx, cardItem)
+                    else (cur.mathFormulaCards + cardItem).toImmutableList()
+                } else {
+                    cur.mathFormulaCards
+                }
+            } else {
+                cur.mathFormulaCards
+            }
             cur.copy(
                 strokes = list,
+                mathFormulaCards = updatedCards,
                 stampLabels = mergedLabels,
                 selectionBoundsWorld = Rect2D(updated.bounds.xMin, updated.bounds.yMin, updated.bounds.xMax, updated.bounds.yMax),
                 shapeHandlesWorld = stampScaleHandles(updated),
@@ -4146,6 +4180,19 @@ class EditorViewModel @Inject constructor(
             baseSizeUnits = params.sizeUnits,
             brushRegistry = brushRegistry,
         )
+        val fallbackBounds = if (stamp.kind == StampKind.MATH_FORMULA_CARD) {
+            val wb = StampLibrary.worldBounds(
+                kind = stamp.kind,
+                anchor = anchor,
+                rotationDeg = rotationDeg,
+                scale = scale,
+                mirrored = mirrored,
+                params = params,
+            )
+            ImmutableBox.fromTwoPoints(ImmutableVec(wb.left, wb.top), ImmutableVec(wb.right, wb.bottom))
+        } else {
+            stamp.bounds
+        }
         return stamp.copy(
             anchor = anchor,
             rotationDeg = rotationDeg,
@@ -4154,7 +4201,7 @@ class EditorViewModel @Inject constructor(
             params = params,
             trueColorArgb = colorArgb,
             render = strokes,
-            bounds = GeometryStrokeFactory.unionBounds(strokes, stamp.bounds),
+            bounds = GeometryStrokeFactory.unionBounds(strokes, fallbackBounds),
             updatedAt = now,
         )
     }
@@ -5164,6 +5211,244 @@ class EditorViewModel @Inject constructor(
         commitMutation(page.id, before, after)
     }
 
+    // -------------------------------------------------------------------------
+    // Phase 4D: Casio fx-991DEX ClassWiz Engineering Calculator (Zero-IME)
+    // -------------------------------------------------------------------------
+
+    private val classWizController = ClassWizController(offlineMathEvaluator)
+    private val _classWizState = MutableStateFlow(ClassWizState())
+    val classWizState: StateFlow<ClassWizState> = _classWizState.asStateFlow()
+
+    fun onClassWizSelectMode(mode: ClassWizMode) {
+        _classWizState.update { classWizController.setMode(it, mode) }
+    }
+
+    fun onClassWizKey(key: ClassWizKey) {
+        _classWizState.update { classWizController.onKey(it, key) }
+    }
+
+    fun onClassWizFocusCalcSlot(path: SlotPath, cursorIndex: Int?) {
+        _classWizState.update { classWizController.focusCalcSlot(it, path, cursorIndex) }
+    }
+
+    fun onClassWizLoadHistory(item: ClassWizHistoryItem) {
+        _classWizState.update { classWizController.loadHistoryItem(it, item) }
+    }
+
+    fun onClassWizSelectEqnSubMode(subMode: EqnSubMode) {
+        _classWizState.update { classWizController.setEqnSubMode(it, subMode) }
+    }
+
+    fun onClassWizFocusEqnCell(index: Int) {
+        _classWizState.update { classWizController.focusEqnCell(it, index) }
+    }
+
+    fun onClassWizFocusTableSlot(focus: TableFocus) {
+        _classWizState.update { classWizController.focusTableSlot(it, focus) }
+    }
+
+    fun onClassWizFocusTableFxSlot(path: SlotPath, cursorIndex: Int?) {
+        _classWizState.update { classWizController.focusTableFxSlot(it, path, cursorIndex) }
+    }
+
+    fun buildClassWizInsert2DPayload(): MathFormulaCardPayload? =
+        classWizController.buildInsert2DPayload(_classWizState.value)
+
+    fun buildClassWizQuickResultText(): String? =
+        classWizController.buildQuickResultText(_classWizState.value)
+
+    /**
+     * Inserts the complete 2D formatted expression + `=` + accent-colored answer (or EQN / TABLE)
+     * as a unified, world-locked parametric vector element persisted in Room (1-step Undoable).
+     */
+    fun insertClassWizFormulaCard(viewportCenterWorld: Point2D) {
+        val page = activePage ?: return
+        val payload = buildClassWizInsert2DPayload() ?: return
+        commitEditingTextBox()
+        clearSelection()
+
+        val state = _chromeState.value
+        val slot = state.activePenSlot ?: state.penSlots.firstOrNull()
+        val rawColor = slot?.colorArgb ?: ArchNoteInkPalette.INK_BLACK
+        val trueColor = if (rawColor == ArchNoteInkPalette.HIGHLIGHT_LEMON) ArchNoteInkPalette.INK_BLACK else rawColor
+
+        val (widthUnits, heightUnits) = MathFormulaCardRenderer.measureWorldSize(payload)
+        val halfW = widthUnits * 0.5f
+        val halfH = heightUnits * 0.5f
+        val marginX = (halfW + 40f).coerceAtMost(page.widthUnits * 0.45f)
+        val marginY = (halfH + 40f).coerceAtMost(page.heightUnits * 0.45f)
+        val anchor = Point2D(
+            viewportCenterWorld.x.coerceIn(marginX, (page.widthUnits - marginX).coerceAtLeast(marginX)),
+            viewportCenterWorld.y.coerceIn(marginY, (page.heightUnits - marginY).coerceAtLeast(marginY)),
+        )
+
+        val params = StampParams(
+            brushKind = BrushKind.FINELINER,
+            sizeUnits = DinFinelinerWidths.DEFAULT_UNITS,
+            lineStyle = LineStyle.SOLID,
+            diagramWidthUnits = widthUnits,
+            diagramHeightUnits = heightUnits,
+            mathFormulaJson = MathFormulaCardCodec.encode(payload),
+        )
+        val wb = StampLibrary.worldBounds(
+            kind = StampKind.MATH_FORMULA_CARD,
+            anchor = anchor,
+            rotationDeg = 0f,
+            scale = 1f,
+            mirrored = false,
+            params = params,
+        )
+        val now = clock.nowMillis()
+        val zStamp = nextZIndex++
+        val cardStamp = EngineeringStamp(
+            id = UuidV7.next(now + zStamp),
+            zIndex = zStamp,
+            bounds = ImmutableBox.fromTwoPoints(ImmutableVec(wb.left, wb.top), ImmutableVec(wb.right, wb.bottom)),
+            kind = StampKind.MATH_FORMULA_CARD,
+            anchor = anchor,
+            rotationDeg = 0f,
+            scale = 1f,
+            mirrored = false,
+            params = params,
+            trueColorArgb = trueColor,
+            render = emptyList(),
+            updatedAt = now,
+        )
+
+        val before = history.current
+        val after = before.copy(stamps = before.stamps.add(cardStamp))
+        val ids = persistentSetOf(cardStamp.id)
+        lastToolByMode[state.workspaceMode] = ActiveTool.LASSO
+        val selInfo = stampUiInfo(cardStamp)
+        val summary = selectionSummaryFor(after, ids)
+        _pageRenderState.update {
+            it.copy(
+                selectedStrokeIds = ids,
+                selectionBoundsWorld = Rect2D(wb.left, wb.top, wb.right, wb.bottom),
+                shapeHandlesWorld = stampScaleHandles(cardStamp),
+                handleItemsWorld = stampHandleItems(cardStamp),
+                isSingleStampSelected = true,
+                isSingleImageSelected = false,
+                isSingleTextBoxSelected = false,
+                rotationHandleWorld = stampRotationHandle(cardStamp),
+                lassoDragOffsetWorld = Point2D(0f, 0f),
+                transformBadgeText = null,
+            )
+        }
+        _chromeState.update {
+            it.copy(
+                activeTool = ActiveTool.LASSO,
+                hasSelection = true,
+                selectedStampInfo = selInfo,
+                selectedImageInfo = null,
+                selectedTextBoxInfo = null,
+                selectionSummary = summary,
+                isEditingDimensionLabel = false,
+            )
+        }
+        commitMutation(page.id, before, after)
+    }
+
+    /**
+     * Stamps ONLY the final result onto the active page at viewport center as real erasable
+     * handwritten `androidx.ink` strokes via [HandwrittenMathStrokeSynthesizer] (1-step Undoable).
+     */
+    fun insertClassWizInkResult(viewportCenterWorld: Point2D) {
+        val page = activePage ?: return
+        val resultText = buildClassWizQuickResultText()?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        commitEditingTextBox()
+        clearSelection()
+
+        val state = _chromeState.value
+        val slot = state.activePenSlot ?: state.penSlots.firstOrNull()
+        val rawColor = slot?.colorArgb ?: ArchNoteInkPalette.INK_BLACK
+        val trueColor = if (rawColor == ArchNoteInkPalette.HIGHLIGHT_LEMON) ArchNoteInkPalette.INK_BLACK else rawColor
+        val brushKind = slot?.brushKind ?: BrushKind.FOUNTAIN
+        val sizeUnits = (slot?.sizeUnits ?: 5.0f).coerceIn(3.0f, 10.0f)
+        val (familyId, trueBrush) = brushRegistry.createBrush(
+            kind = brushKind,
+            colorArgb = trueColor,
+            sizeUnits = sizeUnits,
+            lineStyle = LineStyle.SOLID,
+            pressureSensitivity = state.settings.pressureSensitivity,
+        )
+
+        val capHeight = 76f
+        val startX = (viewportCenterWorld.x - (resultText.length * capHeight * 0.30f))
+            .coerceIn(48f, (page.widthUnits - 120f).coerceAtLeast(48f))
+        val baselineY = viewportCenterWorld.y
+            .coerceIn(capHeight + 32f, (page.heightUnits - 40f).coerceAtLeast(capHeight + 32f))
+
+        val style = HandwritingLineStyle(
+            startX = startX,
+            baselineY = baselineY,
+            capHeightUnits = capHeight,
+            slantDeg = 4.5f,
+            placementSeed = clock.nowMillis(),
+        )
+        val synthesized = HandwrittenMathStrokeSynthesizer.synthesizeStrokes(
+            text = resultText,
+            style = style,
+            brush = trueBrush,
+            pageWidthUnits = page.widthUnits,
+            pageHeightUnits = page.heightUnits,
+        )
+        if (synthesized.isEmpty()) return
+
+        val now = clock.nowMillis()
+        val inkStrokes = synthesized.map { stroke ->
+            val z = nextZIndex++
+            val box = stroke.shape.computeBoundingBox()?.let { b ->
+                ImmutableBox.fromTwoPoints(ImmutableVec(b.xMin, b.yMin), ImmutableVec(b.xMax, b.yMax))
+            } ?: ImmutableBox.fromCenterAndDimensions(ImmutableVec(startX, baselineY), 40f, capHeight)
+            InkStroke(
+                id = UuidV7.next(now + z),
+                zIndex = z,
+                bounds = box,
+                stroke = stroke,
+                brushKind = brushKind,
+                brushFamilyId = familyId,
+                trueColorArgb = trueColor,
+                sizeUnits = sizeUnits,
+                epsilon = trueBrush.epsilon,
+                lineStyle = LineStyle.SOLID,
+                layer = InkLayer.INK,
+                createdAt = now,
+            )
+        }
+
+        val before = history.current
+        var nextList = before.strokes
+        for (s in inkStrokes) {
+            nextList = nextList.add(s)
+        }
+        commitMutation(page.id, before, before.copy(strokes = nextList))
+    }
+
+    private fun EngineeringStamp.toMathFormulaCardRenderItem(paper: PaperType): RenderMathFormulaCardItem? {
+        if (kind != StampKind.MATH_FORMULA_CARD) return null
+        val payload = MathFormulaCardCodec.decode(params.mathFormulaJson) ?: return null
+        return RenderMathFormulaCardItem(
+            id = id,
+            zIndex = zIndex,
+            anchorX = anchor.x,
+            anchorY = anchor.y,
+            widthUnits = params.diagramWidthUnits ?: 360f,
+            heightUnits = params.diagramHeightUnits ?: 140f,
+            scale = scale,
+            rotationDeg = rotationDeg,
+            payload = payload,
+            expressionColorArgb = displayInkMapper.mapColor(trueColorArgb, paper, InkLayer.INK),
+            answerAccentColorArgb = MathFormulaCardRenderer.answerAccentColorFor(paper),
+            cardBorderColorArgb = MathFormulaCardRenderer.cardBorderColorFor(paper),
+            cardFillColorArgb = MathFormulaCardRenderer.cardFillColorFor(paper),
+            minX = bounds.xMin,
+            minY = bounds.yMin,
+            maxX = bounds.xMax,
+            maxY = bounds.yMax,
+        )
+    }
+
     private fun syncPageVariablesFromTextBoxes(pageId: String, textBoxes: List<TextBox>) {
         for (tb in textBoxes) {
             offlineMathEngine.registerVariablesFromText(pageId, tb.text)
@@ -5296,6 +5581,7 @@ class EditorViewModel @Inject constructor(
         val strokes: ImmutableList<RenderStrokeItem>,
         val images: ImmutableList<RenderImageItem>,
         val textBoxes: ImmutableList<RenderTextBoxItem>,
+        val mathFormulaCards: ImmutableList<RenderMathFormulaCardItem>,
         val stampLabels: ImmutableList<RenderStampLabel>,
     )
     private data class MovedCollections(

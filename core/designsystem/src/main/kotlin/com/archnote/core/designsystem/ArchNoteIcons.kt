@@ -752,4 +752,19 @@ object ArchNoteIcons {
             }
         }
     }
+
+    val Calculator: ImageVector by lazy {
+        icon("Calculator") {
+            strokePath {
+                // Sleek ClassWiz calculator outline + LCD screen + keypad dots
+                moveTo(6f, 3f); horizontalLineTo(18f); verticalLineTo(21f); horizontalLineTo(6f); close()
+                moveTo(8.5f, 5.5f); horizontalLineTo(15.5f); verticalLineTo(9.5f); horizontalLineTo(8.5f); close()
+                moveTo(9f, 13f); horizontalLineTo(10.5f)
+                moveTo(13.5f, 13f); horizontalLineTo(15f)
+                moveTo(9f, 16f); horizontalLineTo(10.5f)
+                moveTo(13.5f, 16f); horizontalLineTo(15f)
+                moveTo(9f, 18.8f); horizontalLineTo(15f)
+            }
+        }
+    }
 }

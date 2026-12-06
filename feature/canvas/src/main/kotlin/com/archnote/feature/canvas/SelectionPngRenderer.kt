@@ -22,8 +22,13 @@ import com.archnote.core.ink.AppTextureBitmapStore
 import com.archnote.core.ink.GeometryStrokeFactory
 import com.archnote.core.ink.ImageBitmapCache
 import com.archnote.core.ink.RenderImageItem
+import com.archnote.core.ink.MathFormulaCardRenderer
+import com.archnote.core.ink.RenderMathFormulaCardItem
 import com.archnote.core.ink.RenderTextBoxItem
 import com.archnote.core.ink.TextBoxCanvasRenderer
+import com.archnote.core.model.MathFormulaCardCodec
+import com.archnote.core.model.PaperType
+import com.archnote.core.model.StampKind
 import com.archnote.core.ink.drawDashedPolylineNative
 import com.archnote.core.ink.drawPlacedImageNative
 import com.archnote.core.model.InkLayer
@@ -219,10 +224,39 @@ object SelectionPngRenderer {
                 }
                 is FgEntry.StampItem -> {
                     val st = entry.item
-                    canvas.withSave {
-                        concat(worldToPng)
-                        for (sub in st.render) {
-                            renderer.draw(canvas = this, stroke = sub, strokeToScreenTransform = worldToPng)
+                    if (st.kind == StampKind.MATH_FORMULA_CARD) {
+                        val payload = MathFormulaCardCodec.decode(st.params.mathFormulaJson)
+                        if (payload != null) {
+                            MathFormulaCardRenderer.drawCardNative(
+                                nativeCanvas = canvas,
+                                item = RenderMathFormulaCardItem(
+                                    id = st.id,
+                                    zIndex = st.zIndex,
+                                    anchorX = st.anchor.x,
+                                    anchorY = st.anchor.y,
+                                    widthUnits = st.params.diagramWidthUnits ?: 360f,
+                                    heightUnits = st.params.diagramHeightUnits ?: 140f,
+                                    scale = st.scale,
+                                    rotationDeg = st.rotationDeg,
+                                    payload = payload,
+                                    expressionColorArgb = st.trueColorArgb,
+                                    answerAccentColorArgb = MathFormulaCardRenderer.answerAccentColorFor(PaperType.PURE_WHITE),
+                                    cardBorderColorArgb = MathFormulaCardRenderer.cardBorderColorFor(PaperType.PURE_WHITE),
+                                    cardFillColorArgb = MathFormulaCardRenderer.cardFillColorFor(PaperType.PURE_WHITE),
+                                    minX = st.bounds.xMin,
+                                    minY = st.bounds.yMin,
+                                    maxX = st.bounds.xMax,
+                                    maxY = st.bounds.yMax,
+                                ),
+                                mat = worldToPng,
+                            )
+                        }
+                    } else {
+                        canvas.withSave {
+                            concat(worldToPng)
+                            for (sub in st.render) {
+                                renderer.draw(canvas = this, stroke = sub, strokeToScreenTransform = worldToPng)
+                            }
                         }
                     }
                     val labels = StampLibrary.worldLabels(

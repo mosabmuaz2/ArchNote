@@ -1281,6 +1281,8 @@ fun ToolsHubPopover(
     onStampsClick: () -> Unit,
     onTriangleHelperClick: () -> Unit,
     onMathClick: () -> Unit,
+    onClassWizClick: () -> Unit = {},
+    isClassWizOpen: Boolean = false,
     onLineStyleClick: () -> Unit,
     onSelectAngleMode: (MathAngleMode) -> Unit,
     modifier: Modifier = Modifier,
@@ -1386,6 +1388,14 @@ fun ToolsHubPopover(
                         modifier = Modifier.weight(1f),
                     )
                 }
+
+                ToolsHubTile(
+                    icon = ArchNoteIcons.Calculator,
+                    label = "ClassWiz Calc",
+                    selected = isClassWizOpen,
+                    onClick = onClassWizClick,
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
                 if (showLineStyle) {
                     val lineIcon = when (activeLineStyle) {

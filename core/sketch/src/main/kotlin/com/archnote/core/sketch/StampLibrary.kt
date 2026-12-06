@@ -133,6 +133,7 @@ object StampLibrary {
         StampKind.SCHNITT -> buildSchnitt(scale)
         StampKind.FORCE_DIAGRAM -> ForceTriangleDiagramGeometry.buildForcePolylines(scale, params)
         StampKind.RIGHT_TRIANGLE_DIAGRAM -> ForceTriangleDiagramGeometry.buildRightTrianglePolylines(scale, params)
+        StampKind.MATH_FORMULA_CARD -> emptyList()
     }
 
     fun localPolylines(kind: StampKind): List<StampPolyline> =
@@ -482,6 +483,17 @@ object StampLibrary {
         mirrored: Boolean,
         params: StampParams = StampParams(),
     ): Rect2D {
+        if (kind == StampKind.MATH_FORMULA_CARD) {
+            val hw = ((params.diagramWidthUnits ?: 360f) * scale * 0.5f).coerceAtLeast(40f)
+            val hh = ((params.diagramHeightUnits ?: 140f) * scale * 0.5f).coerceAtLeast(30f)
+            val corners = listOf(
+                Point2D(-hw, -hh),
+                Point2D(hw, -hh),
+                Point2D(hw, hh),
+                Point2D(-hw, hh),
+            ).map { transformLocalPoint(it, anchor, rotationDeg, mirrored = false) }
+            return SketchGeometry.boundsOf(corners) ?: Rect2D(anchor.x - hw, anchor.y - hh, anchor.x + hw, anchor.y + hh)
+        }
         val allPts = worldPolylines(kind, anchor, rotationDeg, scale, mirrored, params).flatMap { it.points }
         return SketchGeometry.boundsOf(allPts) ?: Rect2D(anchor.x - 50f, anchor.y - 50f, anchor.x + 50f, anchor.y + 50f)
     }
@@ -495,6 +507,20 @@ object StampLibrary {
         worldPoint: Point2D,
         params: StampParams = StampParams(),
     ): Float {
+        if (kind == StampKind.MATH_FORMULA_CARD) {
+            val b = worldBounds(kind, anchor, rotationDeg, scale, mirrored, params)
+            val dx = when {
+                worldPoint.x < b.left -> b.left - worldPoint.x
+                worldPoint.x > b.right -> worldPoint.x - b.right
+                else -> 0f
+            }
+            val dy = when {
+                worldPoint.y < b.top -> b.top - worldPoint.y
+                worldPoint.y > b.bottom -> worldPoint.y - b.bottom
+                else -> 0f
+            }
+            return hypot(dx.toDouble(), dy.toDouble()).toFloat()
+        }
         var best = Float.MAX_VALUE
         for (poly in worldPolylines(kind, anchor, rotationDeg, scale, mirrored, params)) {
             val pts = poly.points

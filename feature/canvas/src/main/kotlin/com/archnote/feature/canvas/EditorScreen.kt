@@ -665,6 +665,7 @@ private fun EditorCanvasLayer(
         strokes = pageState.strokes,
         images = pageState.images,
         textBoxes = pageState.textBoxes,
+        mathFormulaCards = pageState.mathFormulaCards,
         editingTextBoxId = pageState.editingTextBoxId,
         imageBitmapCache = viewModel.imageBitmapCache,
         selectedStrokeIds = pageState.selectedStrokeIds,
@@ -980,8 +981,12 @@ private fun EditorChromeOverlay(
     onOpenSettings: () -> Unit,
 ) {
     val state by viewModel.chromeState.collectAsStateWithLifecycle()
+    val classWizState by viewModel.classWizState.collectAsStateWithLifecycle()
     val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
     val density = LocalDensity.current
+    var isClassWizOpen by remember { mutableStateOf(false) }
+    var isClassWizMinimized by remember { mutableStateOf(false) }
+    var classWizOnRight by remember { mutableStateOf(true) }
 
     LaunchedEffect(state.hasSelection) {
         chromeHolder.syncSelectionState(state.hasSelection)
@@ -1272,6 +1277,19 @@ private fun EditorChromeOverlay(
                             onMathClick = {
                                 chromeHolder.openSurface(TransientSurface.MathControls)
                             },
+                            onClassWizClick = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.commitEditingTextBox()
+                                if (effectiveAnchor == DockAnchor.RIGHT) {
+                                    classWizOnRight = false
+                                } else if (effectiveAnchor == DockAnchor.LEFT) {
+                                    classWizOnRight = true
+                                }
+                                isClassWizOpen = true
+                                isClassWizMinimized = false
+                            },
+                            isClassWizOpen = isClassWizOpen,
                             onLineStyleClick = {
                                 chromeHolder.openSurface(TransientSurface.LineStylePicker)
                             },
@@ -1499,6 +1517,115 @@ private fun EditorChromeOverlay(
                         if (isRetreated) Modifier.registerChromeBounds(chromeBoundsRegistry, "edge_handle") else Modifier,
                     ),
             )
+        }
+
+        // Non-Blocking Side-Docked Casio fx-991DEX ClassWiz Engineering Calculator (Zero-IME)
+        if (isClassWizOpen) {
+            val sideAlign = if (classWizOnRight) Alignment.CenterEnd else Alignment.CenterStart
+            val dockClearStart = if (!classWizOnRight && effectiveAnchor == DockAnchor.LEFT && !isRetreated) {
+                ArchNoteSpacing.dockThickness + 24.dp
+            } else {
+                12.dp
+            }
+            val dockClearEnd = if (classWizOnRight && effectiveAnchor == DockAnchor.RIGHT && !isRetreated) {
+                ArchNoteSpacing.dockThickness + 24.dp
+            } else {
+                12.dp
+            }
+            val dockClearBottom = if (effectiveAnchor == DockAnchor.BOTTOM && !isRetreated) {
+                ArchNoteSpacing.dockThickness + 24.dp
+            } else {
+                12.dp
+            }
+            val calcContainerModifier = Modifier
+                .align(sideAlign)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(
+                    start = dockClearStart,
+                    end = dockClearEnd,
+                    top = ArchNoteSpacing.topBarHeight + 12.dp,
+                    bottom = dockClearBottom,
+                )
+                .registerChromeBounds(chromeBoundsRegistry, "classwiz_panel")
+
+            if (isClassWizMinimized) {
+                ClassWizMinimizedChip(
+                    onExpand = {
+                        chromeHolder.onChromeInteraction()
+                        isClassWizMinimized = false
+                    },
+                    onClose = {
+                        isClassWizOpen = false
+                        isClassWizMinimized = false
+                    },
+                    modifier = calcContainerModifier,
+                )
+            } else {
+                val canInsert2D = viewModel.buildClassWizInsert2DPayload() != null
+                val quickResText = viewModel.buildClassWizQuickResultText()
+                ClassWizCalculatorPanel(
+                    state = classWizState,
+                    canInsert2D = canInsert2D,
+                    canInsertResult = quickResText != null,
+                    onSelectMode = { mode ->
+                        chromeHolder.onChromeInteraction()
+                        viewModel.onClassWizSelectMode(mode)
+                    },
+                    onKey = { key ->
+                        chromeHolder.onChromeInteraction()
+                        viewModel.onClassWizKey(key)
+                    },
+                    onFocusCalcSlot = { path, idx ->
+                        chromeHolder.onChromeInteraction()
+                        viewModel.onClassWizFocusCalcSlot(path, idx)
+                    },
+                    onLoadHistory = { item ->
+                        chromeHolder.onChromeInteraction()
+                        viewModel.onClassWizLoadHistory(item)
+                    },
+                    onSelectEqnSubMode = { sub ->
+                        chromeHolder.onChromeInteraction()
+                        viewModel.onClassWizSelectEqnSubMode(sub)
+                    },
+                    onFocusEqnCell = { idx ->
+                        chromeHolder.onChromeInteraction()
+                        viewModel.onClassWizFocusEqnCell(idx)
+                    },
+                    onFocusTableSlot = { focus ->
+                        chromeHolder.onChromeInteraction()
+                        viewModel.onClassWizFocusTableSlot(focus)
+                    },
+                    onFocusTableFxSlot = { path, idx ->
+                        chromeHolder.onChromeInteraction()
+                        viewModel.onClassWizFocusTableFxSlot(path, idx)
+                    },
+                    onInsert2D = {
+                        chromeHolder.onChromeInteraction()
+                        viewModel.insertClassWizFormulaCard(getViewportCenterWorld())
+                    },
+                    onInsertInkResult = {
+                        chromeHolder.onChromeInteraction()
+                        viewModel.insertClassWizInkResult(getViewportCenterWorld())
+                    },
+                    onCopyResult = {
+                        chromeHolder.onChromeInteraction()
+                        quickResText?.let(onCopyText)
+                    },
+                    onFlipSide = {
+                        chromeHolder.onChromeInteraction()
+                        classWizOnRight = !classWizOnRight
+                    },
+                    onMinimize = {
+                        chromeHolder.onChromeInteraction()
+                        isClassWizMinimized = true
+                    },
+                    onClose = {
+                        isClassWizOpen = false
+                        isClassWizMinimized = false
+                    },
+                    modifier = calcContainerModifier,
+                )
+            }
         }
     }
 }
