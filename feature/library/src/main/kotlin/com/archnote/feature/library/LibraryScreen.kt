@@ -18,16 +18,26 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -756,14 +766,21 @@ fun LibraryScreen(
 
     val mainScaffold: @Composable () -> Unit = {
         Scaffold(
+            modifier = Modifier.fillMaxSize(),
             containerColor = colors.desk,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.navigationBarsPadding(),
+                )
+            },
         ) { innerPadding ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
-                    .statusBarsPadding(),
+                    .background(colors.desk)
+                    .padding(innerPadding),
             ) {
                 // Seamless GoodNotes-style Top Multi-Tab Bar with crisp Home icon
                 LibraryTopTabBar(
@@ -799,7 +816,10 @@ fun LibraryScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .padding(horizontal = 28.dp, vertical = 20.dp),
+                            .windowInsetsPadding(
+                                WindowInsets.displayCutout.only(WindowInsetsSides.Right),
+                            )
+                            .padding(start = 28.dp, end = 28.dp, top = 20.dp),
                     ) {
                         if (state.section == LibrarySection.TRASH) {
                             TrashSectionContent(
@@ -1189,9 +1209,12 @@ fun LibraryScreen(
                                     }
                                 }
                             } else {
+                                val navBottomPad = WindowInsets.navigationBars
+                                    .asPaddingValues()
+                                    .calculateBottomPadding()
                                 LazyVerticalGrid(
                                     columns = GridCells.Adaptive(minSize = 164.dp),
-                                    contentPadding = PaddingValues(bottom = 40.dp),
+                                    contentPadding = PaddingValues(bottom = 40.dp + navBottomPad),
                                     horizontalArrangement = Arrangement.spacedBy(22.dp),
                                     verticalArrangement = Arrangement.spacedBy(24.dp),
                                 ) {
@@ -1247,9 +1270,12 @@ fun LibraryScreen(
             drawerContent = {
                 ModalDrawerSheet(
                     drawerContainerColor = colors.surface,
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                     modifier = Modifier.width(240.dp),
                 ) {
-                    sidebarContent { coroutineScope.launch { drawerState.close() } }
+                    Box(modifier = Modifier.fillMaxSize().background(colors.surface).statusBarsPadding()) {
+                        sidebarContent { coroutineScope.launch { drawerState.close() } }
+                    }
                 }
             },
             content = mainScaffold,
@@ -1481,8 +1507,13 @@ private fun LibraryTopTabBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
             .background(colors.surface)
+            .windowInsetsPadding(
+                WindowInsets.statusBars
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+            )
+            .height(44.dp)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2123,7 +2154,13 @@ private fun SubjectsPane(
     }
 
     Column(
-        modifier = modifier.padding(horizontal = 12.dp, vertical = 18.dp),
+        modifier = modifier
+            .windowInsetsPadding(
+                WindowInsets.navigationBars
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Bottom + WindowInsetsSides.Left),
+            )
+            .padding(horizontal = 12.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         // Crisp ArchNote Brand Wordmark

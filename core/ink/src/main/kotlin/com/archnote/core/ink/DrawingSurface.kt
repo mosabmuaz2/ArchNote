@@ -1889,9 +1889,21 @@ fun DrawingSurface(
                         )
                     }
                     // Synchronous same-frame Snapshot State handoff (ZERO flicker!)
-                    val committedDisplayStrokes = latestOnFinishedForPage?.invoke(reprojectedStrokes, targetPageId)
-                        ?: latestOnFinished(reprojectedStrokes)
-                    if (committedDisplayStrokes != null && targetPageId == latestPageId) {
+                    // CRITICAL: Never chain `onStrokesFinishedForPage` and `onStrokesFinished` with `?:`.
+                    // A `null` return means the stroke was intentionally discarded (e.g. Scribble-to-Erase);
+                    // falling back via `?:` would re-invoke `onStrokesFinished` after target erasure and
+                    // commit the scribble stroke as regular ink.
+                    val committedDisplayStrokes = dispatchFinishedWetStrokes(
+                        strokes = reprojectedStrokes,
+                        targetPageId = targetPageId,
+                        onStrokesFinishedForPage = latestOnFinishedForPage,
+                        onStrokesFinished = latestOnFinished,
+                    )
+                    if (committedDisplayStrokes == null) {
+                        // Explicitly clear any residual wet stroke on InProgressStrokesView so
+                        // discarded gestures (e.g. Scribble-to-Erase) never linger on the surface.
+                        cancelActiveWetStrokes(view)
+                    } else if (targetPageId == latestPageId) {
                         val curStyle = latestActiveLineStyle
                         val curColorArgb = latestActiveStrokeColor.toArgb()
                         val curWidthUnits = latestActiveStrokeWidth
@@ -2447,6 +2459,24 @@ fun DrawingSurface(
             }
         }
     }
+}
+
+/**
+ * Single-dispatch router for finished wet strokes.
+ *
+ * When [onStrokesFinishedForPage] is provided, it is the sole handler — a `null` return value
+ * signals that the stroke was intentionally discarded (e.g. Scribble-to-Erase) and MUST NOT
+ * fall through to [onStrokesFinished].
+ */
+fun <T> dispatchFinishedWetStrokes(
+    strokes: List<T>,
+    targetPageId: String,
+    onStrokesFinishedForPage: ((List<T>, String) -> List<T>?)?,
+    onStrokesFinished: (List<T>) -> List<T>?,
+): List<T>? = if (onStrokesFinishedForPage != null) {
+    onStrokesFinishedForPage(strokes, targetPageId)
+} else {
+    onStrokesFinished(strokes)
 }
 
 @OptIn(ExperimentalCustomShapeWorkflowApi::class)

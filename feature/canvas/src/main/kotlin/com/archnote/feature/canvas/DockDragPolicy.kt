@@ -12,6 +12,41 @@ object DockDragPolicy {
     const val SIDE_EDGE_ZONE_FRACTION: Float = 0.28f
     const val BOTTOM_ZONE_FRACTION: Float = 0.74f
 
+    /** Minimum vertical breathing room below status bar and above navigation/gesture bar for side-docked vertical dock. */
+    const val VERTICAL_DOCK_TOP_CLEARANCE_DP: Float = 48f
+    const val VERTICAL_DOCK_BOTTOM_CLEARANCE_DP: Float = 48f
+    const val VERTICAL_DOCK_HORIZONTAL_MARGIN_DP: Float = 12f
+
+    data class VerticalDockSafeBounds(
+        val top: Float,
+        val bottom: Float,
+        val maxHeight: Float,
+    )
+
+    /**
+     * Computes the vertically centered safe bounds for a LEFT/RIGHT docked [FloatingPenDock],
+     * guaranteeing `top >= statusBarHeightDp + 48dp` and `bottom <= screenHeightDp - navBarHeightDp - 48dp`
+     * regardless of how many tools are pinned (excess height scrolls inside the dock container).
+     */
+    fun computeVerticalDockSafeBounds(
+        screenHeightDp: Float,
+        statusBarHeightDp: Float,
+        navBarHeightDp: Float,
+        desiredDockHeightDp: Float,
+    ): VerticalDockSafeBounds {
+        val safeTop = statusBarHeightDp.coerceAtLeast(0f) + VERTICAL_DOCK_TOP_CLEARANCE_DP
+        val safeBottom = (screenHeightDp - navBarHeightDp.coerceAtLeast(0f) - VERTICAL_DOCK_BOTTOM_CLEARANCE_DP)
+            .coerceAtLeast(safeTop)
+        val maxHeight = (safeBottom - safeTop).coerceAtLeast(0f)
+        val actualHeight = desiredDockHeightDp.coerceAtLeast(0f).coerceAtMost(maxHeight)
+        val centeredTop = safeTop + (maxHeight - actualHeight) * 0.5f
+        return VerticalDockSafeBounds(
+            top = centeredTop,
+            bottom = centeredTop + actualHeight,
+            maxHeight = maxHeight,
+        )
+    }
+
     /**
      * Determines which screen edge (`LEFT`, `RIGHT`, or `BOTTOM`) the Floating Dock should snap to
      * when released at `(releaseX, releaseY)` inside a viewport of `(viewportWidth, viewportHeight)`.

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.absolutePadding
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -39,6 +40,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -2110,12 +2112,12 @@ private fun EditorChromeOverlay(
                 )
                 .padding(bottom = 14.dp)
             val hudLeftPad = if (effectiveAnchor == DockAnchor.LEFT && !isRetreated) {
-                ArchNoteSpacing.dockThickness + 24.dp
+                ArchNoteSpacing.dockThickness + 36.dp
             } else {
                 16.dp
             }
             val hudRightPad = if (effectiveAnchor == DockAnchor.RIGHT && !isRetreated) {
-                ArchNoteSpacing.dockThickness + 24.dp
+                ArchNoteSpacing.dockThickness + 36.dp
             } else {
                 16.dp
             }
@@ -2126,6 +2128,7 @@ private fun EditorChromeOverlay(
                 modifier = Modifier
                     .align(AbsoluteAlignment.BottomLeft)
                     .then(hudBottomPad)
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Left))
                     .absolutePadding(left = hudLeftPad)
                     .registerChromeBounds(chromeBoundsRegistry, "hud_page_pill"),
             )
@@ -2170,6 +2173,7 @@ private fun EditorChromeOverlay(
                 modifier = Modifier
                     .align(AbsoluteAlignment.BottomRight)
                     .then(hudBottomPad)
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Right))
                     .absolutePadding(right = hudRightPad)
                     .registerChromeBounds(chromeBoundsRegistry, "hud_zoom_pill"),
             )
@@ -2190,11 +2194,47 @@ private fun EditorChromeOverlay(
                 )
                 .padding(bottom = ArchNoteSpacing.space4)
             DockAnchor.LEFT -> Modifier
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Left))
-                .absolutePadding(left = ArchNoteSpacing.space4)
+                .windowInsetsPadding(
+                    WindowInsets.statusBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Top),
+                )
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.mandatorySystemGestures)
+                        .only(WindowInsetsSides.Bottom),
+                )
+                .windowInsetsPadding(
+                    WindowInsets.displayCutout
+                        .union(WindowInsets.systemBars)
+                        .only(WindowInsetsSides.Left),
+                )
+                .padding(
+                    top = DockDragPolicy.VERTICAL_DOCK_TOP_CLEARANCE_DP.dp,
+                    bottom = DockDragPolicy.VERTICAL_DOCK_BOTTOM_CLEARANCE_DP.dp,
+                )
+                .absolutePadding(left = DockDragPolicy.VERTICAL_DOCK_HORIZONTAL_MARGIN_DP.dp)
             DockAnchor.RIGHT -> Modifier
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Right))
-                .absolutePadding(right = ArchNoteSpacing.space4)
+                .windowInsetsPadding(
+                    WindowInsets.statusBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Top),
+                )
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.mandatorySystemGestures)
+                        .only(WindowInsetsSides.Bottom),
+                )
+                .windowInsetsPadding(
+                    WindowInsets.displayCutout
+                        .union(WindowInsets.systemBars)
+                        .only(WindowInsetsSides.Right),
+                )
+                .padding(
+                    top = DockDragPolicy.VERTICAL_DOCK_TOP_CLEARANCE_DP.dp,
+                    bottom = DockDragPolicy.VERTICAL_DOCK_BOTTOM_CLEARANCE_DP.dp,
+                )
+                .absolutePadding(right = DockDragPolicy.VERTICAL_DOCK_HORIZONTAL_MARGIN_DP.dp)
         }
 
         if (state.isReadOnlyMode) {

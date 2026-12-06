@@ -2412,6 +2412,16 @@ class EditorViewModel @Inject constructor(
         val targetPage = pages[targetIdx]
         val state = _chromeState.value
         val now = clock.nowMillis()
+
+        // Scribble-to-Erase on non-active vertical pages MUST evaluate BEFORE committing ink
+        if (state.settings.scribbleToEraseEnabled &&
+            state.activeTool != ActiveTool.HIGHLIGHTER &&
+            finishedStrokes.size == 1 &&
+            tryScribbleEraseOnVerticalPage(targetPage, targetIdx, finishedStrokes.first())
+        ) {
+            return null
+        }
+
         val (kind, lineStyle, trueColorArgb, sizeUnits, layer) = when (state.activeTool) {
             ActiveTool.HIGHLIGHTER -> Tuple5(
                 BrushKind.HIGHLIGHTER,
@@ -2724,6 +2734,71 @@ class EditorViewModel @Inject constructor(
         clearMathPreview()
         commitMutation(pageId, base, after)
         handleRemovedStrokesForMathLinks(pageId, hits)
+        return true
+    }
+
+    /**
+     * Scribble-to-Erase on a non-active visible page in Continuous Vertical scroll mode:
+     * evaluates raw scribble points against the target page's cached snapshot BEFORE any ink commit,
+     * discards the scribble completely, and deletes ONLY the intersected target strokes.
+     */
+    private fun tryScribbleEraseOnVerticalPage(
+        targetPage: Page,
+        targetIdx: Int,
+        scribble: Stroke,
+    ): Boolean {
+        val points = GeometryStrokeFactory.strokeInputPoints(scribble)
+        val result = scribbleDetector.detect(points) ?: return false
+        val prevSnap = _pageRenderState.value.verticalPageSnapshots[targetPage.id] ?: return false
+        val pad = 30f
+        val b = result.bounds
+        val targets = prevSnap.strokes.mapNotNull { item ->
+            val bounds = Rect2D(item.minX, item.minY, item.maxX, item.maxY)
+            if (bounds.right < b.left - pad || bounds.left > b.right + pad ||
+                bounds.bottom < b.top - pad || bounds.top > b.bottom + pad
+            ) {
+                null
+            } else {
+                ScribbleTarget(
+                    id = item.id,
+                    polylines = listOf(GeometryStrokeFactory.strokeInputPoints(item.displayStroke)),
+                    bounds = bounds,
+                )
+            }
+        }
+        if (targets.isEmpty()) return false
+        val hits = scribbleDetector.findScrubbedTargetIds(points, targets)
+        if (hits.isEmpty()) return false
+
+        _pageRenderState.update { current ->
+            val snap = current.verticalPageSnapshots[targetPage.id] ?: return@update current
+            val updatedSnap = snap.copy(
+                strokes = snap.strokes.filterNot { it.id in hits }.toImmutableList(),
+            )
+            current.copy(
+                strokesRevision = current.strokesRevision + 1L,
+                verticalPageSnapshots = current.verticalPageSnapshots + (targetPage.id to updatedSnap),
+            )
+        }
+        verticalActivateJob?.cancel()
+        verticalActivateJob = viewModelScope.launch {
+            pendingPageInsertJob?.join()
+            val before = pageRepository.loadPageContent(targetPage.id)
+            val after = before.copy(
+                strokes = before.strokes.filterNot { it.id in hits }.toPersistentList(),
+                shapes = before.shapes.filterNot { it.id in hits }.toPersistentList(),
+                stamps = before.stamps.filterNot { it.id in hits }.toPersistentList(),
+            )
+            val diff = PageDiff.between(
+                pageId = targetPage.id,
+                previous = before,
+                current = after,
+                nextZIndex = targetPage.nextZIndex,
+            )
+            pageRepository.enqueueDiff(diff)
+            pageRepository.flush()
+            openPageAt(targetIdx)
+        }
         return true
     }
 

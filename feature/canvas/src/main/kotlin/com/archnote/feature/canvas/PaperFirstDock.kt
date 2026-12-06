@@ -16,9 +16,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -203,7 +206,9 @@ fun FloatingPenDock(
 
     // Two-layer Box (`clip = false` outer) so realistic pens protrude smoothly out of the pill case!
     Box(
-        modifier = modifier.pointerInput(Unit) {
+        modifier = modifier
+            .then(if (isVertical) Modifier.wrapContentHeight() else Modifier)
+            .pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
                     // Block non-sibling fallthrough across the full dock envelope (including gaps
@@ -492,9 +497,12 @@ fun FloatingPenDock(
 
         if (isVertical) {
             Column(
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .wrapContentHeight()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 content()
             }
