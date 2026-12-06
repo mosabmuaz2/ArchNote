@@ -36,6 +36,11 @@ class ImageBitmapCache {
         }
     }
 
+    fun clear() {
+        cache.evictAll()
+        _generation.value += 1
+    }
+
     suspend fun loadIfNeeded(
         sha256: String,
         filePath: String,

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
@@ -881,8 +882,9 @@ fun EditorTopBar(
     onRedo: () -> Unit,
     onPaste: () -> Unit = {},
     onPaperClick: () -> Unit,
-    onPrevPage: () -> Unit,
-    onNextPage: () -> Unit,
+    onPageIndicatorClick: () -> Unit = {},
+    onPrevPage: () -> Unit = {},
+    onNextPage: () -> Unit = {},
     onAddPage: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
@@ -917,18 +919,29 @@ fun EditorTopBar(
 
             TopBarDivider()
 
-            // Page indicator & quick navigation
-            if (state.pageCount > 1 && state.pageIndex > 0) {
-                TopBarTextButton(text = "‹", contentDesc = "Previous page", onClick = onPrevPage)
-            }
-            Text(
-                text = "${state.pageIndex + 1} / ${state.pageCount}",
-                style = ArchNoteTypography.labelMedium,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 6.dp),
-            )
-            if (state.pageIndex < state.pageCount - 1) {
-                TopBarTextButton(text = "›", contentDesc = "Next page", onClick = onNextPage)
+            // Fixed non-shifting page indicator badge (tap to jump / page overview)
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 58.dp)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface.copy(alpha = 0.55f))
+                    .border(1.dp, colors.outlineHairline, RoundedCornerShape(12.dp))
+                    .semantics { contentDescription = "Page ${state.pageIndex + 1} of ${state.pageCount}" }
+                    .clickable(
+                        role = Role.Button,
+                        onClick = onPageIndicatorClick,
+                    )
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "${state.pageIndex + 1} / ${state.pageCount}",
+                    style = ArchNoteTypography.labelMedium,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
             TopBarIconButton(
                 icon = ArchNoteIcons.Add,

@@ -1,5 +1,23 @@
 package com.archnote.feature.settings
 
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.archnote.core.domain.BackupRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,10 +75,19 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+sealed interface BackupUiState {
+    data object Idle : BackupUiState
+    data class Working(val message: String) : BackupUiState
+    data class ExportSuccess(val fileCount: Int, val totalBytes: Long) : BackupUiState
+    data class RestoreSuccess(val fileCount: Int) : BackupUiState
+    data class Error(val message: String) : BackupUiState
+}
+
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val mathModelManager: MathModelManager,
+    private val backupRepository: BackupRepository,
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings> = settingsRepository.settings.stateIn(
@@ -70,6 +97,9 @@ class SettingsViewModel @Inject constructor(
     )
 
     val mathModelStatus: StateFlow<MathModelStatus> = mathModelManager.modelStatus
+
+    private val _backupState = MutableStateFlow<BackupUiState>(BackupUiState.Idle)
+    val backupState: StateFlow<BackupUiState> = _backupState.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -128,6 +158,45 @@ class SettingsViewModel @Inject constructor(
     fun downloadMathModel() = viewModelScope.launch {
         mathModelManager.downloadModel()
     }
+
+    fun defaultBackupFileName(): String = backupRepository.defaultBackupFileName()
+
+    fun exportBackup(uriString: String) = viewModelScope.launch {
+        _backupState.value = BackupUiState.Working("Preparing backup…")
+        val result = backupRepository.exportBackup(uriString) { msg ->
+            _backupState.value = BackupUiState.Working(msg)
+        }
+        _backupState.value = result.fold(
+            onSuccess = { manifest ->
+                BackupUiState.ExportSuccess(
+                    fileCount = manifest.fileCount,
+                    totalBytes = manifest.totalBytes,
+                )
+            },
+            onFailure = { err ->
+                BackupUiState.Error(err.message ?: "Backup export failed.")
+            },
+        )
+    }
+
+    fun restoreBackup(uriString: String) = viewModelScope.launch {
+        _backupState.value = BackupUiState.Working("Validating archive…")
+        val result = backupRepository.restoreBackup(uriString) { msg ->
+            _backupState.value = BackupUiState.Working(msg)
+        }
+        _backupState.value = result.fold(
+            onSuccess = { manifest ->
+                BackupUiState.RestoreSuccess(fileCount = manifest.fileCount)
+            },
+            onFailure = { err ->
+                BackupUiState.Error(err.message ?: "Restore failed. Your existing library is untouched.")
+            },
+        )
+    }
+
+    fun clearBackupStatus() {
+        _backupState.value = BackupUiState.Idle
+    }
 }
 
 /**
@@ -141,7 +210,27 @@ fun SettingsScreen(
 ) {
     val state by viewModel.settings.collectAsStateWithLifecycle()
     val mathModelStatus by viewModel.mathModelStatus.collectAsStateWithLifecycle()
+    val backupState by viewModel.backupState.collectAsStateWithLifecycle()
     val colors = LocalArchNoteColors.current
+    val context = LocalContext.current
+
+    var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackup(uri.toString())
+        }
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            pendingRestoreUri = uri
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -458,6 +547,179 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            SettingsCard(title = "Backup & Restore (100% Offline)") {
+                val isBusy = backupState is BackupUiState.Working
+                val lastBackupText = remember(state.lastBackupAtEpochMs) {
+                    if (state.lastBackupAtEpochMs > 0L) {
+                        val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault())
+                            .withZone(ZoneId.systemDefault())
+                        "Last backup: ${fmt.format(Instant.ofEpochMilli(state.lastBackupAtEpochMs))}"
+                    } else {
+                        "No local backup created yet."
+                    }
+                }
+                Text(
+                    text = "Export all notebooks, pages, ink strokes, and local media into a single .archnote.zip archive using Android Storage Access Framework — zero cloud dependencies.",
+                    style = ArchNoteTypography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+                Text(
+                    text = lastBackupText,
+                    style = ArchNoteTypography.labelMedium,
+                    color = colors.onSurface,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val btnShape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(btnShape)
+                            .background(if (isBusy) colors.desk else colors.primaryContainer)
+                            .border(
+                                width = 1.dp,
+                                color = if (isBusy) colors.outlineHairline else colors.primary,
+                                shape = btnShape,
+                            )
+                            .clickable(enabled = !isBusy) {
+                                exportBackupLauncher.launch(viewModel.defaultBackupFileName())
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Export .archnote.zip",
+                            style = ArchNoteTypography.labelMedium,
+                            color = if (isBusy) colors.onSurfaceVariant else colors.onPrimaryContainer,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(btnShape)
+                            .background(colors.desk)
+                            .border(1.dp, colors.outlineHairline, btnShape)
+                            .clickable(enabled = !isBusy) {
+                                restoreBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Restore from .archnote.zip",
+                            style = ArchNoteTypography.labelMedium,
+                            color = if (isBusy) colors.onSurfaceVariant else colors.onSurface,
+                        )
+                    }
+                }
+
+                when (val bState = backupState) {
+                    BackupUiState.Idle -> Unit
+                    is BackupUiState.Working -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.primary,
+                            )
+                            Text(
+                                text = bState.message,
+                                style = ArchNoteTypography.bodyMedium,
+                                color = colors.onSurface,
+                            )
+                        }
+                    }
+                    is BackupUiState.ExportSuccess -> {
+                        val kb = (bState.totalBytes / 1024L).coerceAtLeast(1L)
+                        Text(
+                            text = "Backup exported cleanly (${bState.fileCount} files, $kb KB).",
+                            style = ArchNoteTypography.bodyMedium,
+                            color = colors.primary,
+                        )
+                    }
+                    is BackupUiState.RestoreSuccess -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Backup restored cleanly (${bState.fileCount} files). Reload ArchNote to load your restored library.",
+                                style = ArchNoteTypography.bodyMedium,
+                                color = colors.primary,
+                            )
+                            val reloadShape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+                            Box(
+                                modifier = Modifier
+                                    .height(44.dp)
+                                    .clip(reloadShape)
+                                    .background(colors.primary)
+                                    .clickable {
+                                        val launchIntent = context.packageManager
+                                            .getLaunchIntentForPackage(context.packageName)
+                                            ?.apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                                            }
+                                        if (launchIntent != null) {
+                                            context.startActivity(launchIntent)
+                                            Runtime.getRuntime().exit(0)
+                                        } else {
+                                            onBack()
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Reload Library Now",
+                                    style = ArchNoteTypography.labelMedium,
+                                    color = colors.onPrimary,
+                                )
+                            }
+                        }
+                    }
+                    is BackupUiState.Error -> {
+                        Text(
+                            text = bState.message,
+                            style = ArchNoteTypography.bodyMedium,
+                            color = colors.destructive,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Destructive Confirmation Dialog before restoring backup (DESIGN_SYSTEM Law L-3)
+        val pendingUri = pendingRestoreUri
+        if (pendingUri != null) {
+            AlertDialog(
+                onDismissRequest = { pendingRestoreUri = null },
+                title = { Text("Restore Backup?") },
+                text = {
+                    Text(
+                        "Restoring this .archnote.zip archive will replace your current notebooks and local media. " +
+                            "The archive and checksums are validated first, and a rollback copy is kept safely if anything fails.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pendingRestoreUri = null
+                            viewModel.restoreBackup(pendingUri.toString())
+                        },
+                    ) {
+                        Text("Restore", color = colors.destructive)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingRestoreUri = null }) {
+                        Text("Cancel")
+                    }
+                },
+            )
         }
     }
 }

@@ -60,6 +60,11 @@ class InputRouterState(
         density = density,
         stylusCooldownMs = stylusGraceWindowMs,
     )
+    val pageSwipeController: PageSwipeController = PageSwipeController(
+        density = density,
+        touchSlopPx = touchSlopPx,
+        stylusCooldownMs = stylusGraceWindowMs,
+    )
     // Hold-to-snap (PROJECT_SPEC Phase 2): never consumes events; observes the pen path while ink falls through.
     private val holdTracker = HoldDwellTracker(holdRadiusPx, holdMs)
     private val shapeRecognizer = ShapeRecognizer()
@@ -273,6 +278,16 @@ class InputRouterState(
         return PointerRoute.TOUCH_NAVIGATION
     }
 
+    data class PageSwipeContext(
+        val viewportWidthPx: Float = 0f,
+        val zoom: Float = 1f,
+        val fitZoom: Float = 1f,
+        val atLeftBoundary: Boolean = true,
+        val atRightBoundary: Boolean = true,
+        val pageIndex: Int = 0,
+        val pageCount: Int = 1,
+    )
+
     data class Callbacks(
         val isStylusInkingTool: () -> Boolean,
         val isHighlighterTool: () -> Boolean,
@@ -317,6 +332,9 @@ class InputRouterState(
         val onSelectionHandleDown: (Offset) -> Unit = {},
         val onSelectionHandleMove: (Offset) -> Unit = {},
         val onSelectionHandleUp: () -> Unit = {},
+        val getPageSwipeContext: () -> PageSwipeContext = { PageSwipeContext() },
+        val onPageSwipeVisualUpdate: (PageSwipeVisualState) -> Unit = {},
+        val onPageSwipeAction: (PageSwipeAction) -> Unit = {},
     )
 
     fun processInitialPass(
@@ -336,14 +354,19 @@ class InputRouterState(
             hoverAction == MotionEvent.ACTION_HOVER_ENTER ||
                 (event.type == PointerEventType.Enter && hasStylusHoverChange) -> {
                 multiFingerFilter.onStylusHoverEnter(nowMs)
+                pageSwipeController.onStylusHoverEnter(nowMs)
+                callbacks.onPageSwipeVisualUpdate(PageSwipeVisualState())
             }
             hoverAction == MotionEvent.ACTION_HOVER_MOVE ||
                 (event.type == PointerEventType.Move && hasStylusHoverChange) -> {
                 multiFingerFilter.onStylusHoverMove(nowMs)
+                pageSwipeController.onStylusHoverMove(nowMs)
+                callbacks.onPageSwipeVisualUpdate(PageSwipeVisualState())
             }
             hoverAction == MotionEvent.ACTION_HOVER_EXIT ||
                 (event.type == PointerEventType.Exit && hasStylusHoverChange) -> {
                 multiFingerFilter.onStylusHoverExit(nowMs)
+                pageSwipeController.onStylusHoverExit(nowMs)
             }
         }
 
@@ -366,6 +389,8 @@ class InputRouterState(
 
             if (isNewDown && (change.type == PointerType.Stylus || change.type == PointerType.Eraser)) {
                 multiFingerFilter.onStylusDown(change.id, nowMs)
+                pageSwipeController.onStylusDown(change.id, nowMs)
+                callbacks.onPageSwipeVisualUpdate(PageSwipeVisualState())
             }
 
             val route = if (isNewDown) {
@@ -440,6 +465,8 @@ class InputRouterState(
                 activeNavTouchDownPositions.clear()
                 pinchOccurredInGesture = false
                 multiFingerFilter.resetGesture()
+                pageSwipeController.cancelGesture()
+                callbacks.onPageSwipeVisualUpdate(PageSwipeVisualState())
                 callbacks.onPanZoomEnd()
             }
 
@@ -717,6 +744,18 @@ class InputRouterState(
                         }
                         if (activeNavTouchPositions.size >= 2) {
                             pinchOccurredInGesture = true
+                            pageSwipeController.cancelGesture()
+                            callbacks.onPageSwipeVisualUpdate(PageSwipeVisualState())
+                        } else {
+                            pageSwipeController.onPointerDown(
+                                pointerId = change.id,
+                                pointerType = change.type,
+                                position = change.position,
+                                nowMs = nowMs,
+                                activeTouchCount = activeNavTouchPositions.size,
+                                touchMajorMm = touchMajorMm,
+                                isCanceled = isCanceled,
+                            )
                         }
                     } else if (change.pressed) {
                         activeNavTouchPositions[change.id] = change.position
@@ -727,6 +766,24 @@ class InputRouterState(
                             touchMajorMm = touchMajorMm,
                             isCanceled = isCanceled,
                         )
+                        if (activeNavTouchPositions.size == 1 && !pinchOccurredInGesture) {
+                            val ctx = callbacks.getPageSwipeContext()
+                            val visual = pageSwipeController.onPointerMove(
+                                pointerId = change.id,
+                                position = change.position,
+                                nowMs = nowMs,
+                                viewportWidthPx = ctx.viewportWidthPx,
+                                zoom = ctx.zoom,
+                                fitZoom = ctx.fitZoom,
+                                atLeftBoundary = ctx.atLeftBoundary,
+                                atRightBoundary = ctx.atRightBoundary,
+                                pageIndex = ctx.pageIndex,
+                                pageCount = ctx.pageCount,
+                                touchMajorMm = touchMajorMm,
+                                isCanceled = isCanceled,
+                            )
+                            callbacks.onPageSwipeVisualUpdate(visual)
+                        }
                         val downPos = activeNavTouchDownPositions[change.id]
                         if (downPos != null) {
                             val d = hypot(
@@ -750,6 +807,25 @@ class InputRouterState(
                             isCanceled = isCanceled,
                             enabled = callbacks.isMultiFingerTapUndoRedoEnabled(),
                         )
+                        val swipeAction = if (countBeforeRemove == 1 && !pinchOccurredInGesture) {
+                            val ctx = callbacks.getPageSwipeContext()
+                            pageSwipeController.onPointerUp(
+                                pointerId = change.id,
+                                position = upPos,
+                                nowMs = nowMs,
+                                viewportWidthPx = ctx.viewportWidthPx,
+                                zoom = ctx.zoom,
+                                fitZoom = ctx.fitZoom,
+                                pageIndex = ctx.pageIndex,
+                                pageCount = ctx.pageCount,
+                                touchMajorMm = touchMajorMm,
+                                isCanceled = isCanceled,
+                            )
+                        } else {
+                            pageSwipeController.cancelGesture()
+                            PageSwipeAction.NONE
+                        }
+                        callbacks.onPageSwipeVisualUpdate(PageSwipeVisualState())
 
                         // 120 ms pan-suppression guard when dropping from 2+ fingers to 1 finger
                         // prevents single-finger lift-off spikes / camera drift!
@@ -761,10 +837,17 @@ class InputRouterState(
                         if (activeNavTouchPositions.isEmpty()) {
                             pinchOccurredInGesture = false
                             callbacks.onPanZoomEnd()
-                            when (multiFingerAction) {
-                                MultiFingerTapAction.TWO_FINGER_UNDO -> callbacks.onTwoFingerTapUndo()
-                                MultiFingerTapAction.THREE_FINGER_REDO -> callbacks.onThreeFingerTapRedo()
-                                MultiFingerTapAction.NONE -> {
+                            when {
+                                swipeAction != PageSwipeAction.NONE -> {
+                                    callbacks.onPageSwipeAction(swipeAction)
+                                }
+                                multiFingerAction == MultiFingerTapAction.TWO_FINGER_UNDO -> {
+                                    callbacks.onTwoFingerTapUndo()
+                                }
+                                multiFingerAction == MultiFingerTapAction.THREE_FINGER_REDO -> {
+                                    callbacks.onThreeFingerTapRedo()
+                                }
+                                else -> {
                                     val duration = nowMs - navGestureStartTimeMs
                                     if (!navMovedBeyondSlop && duration < TAP_MAX_DURATION_MS && navMaxPointerCount == 1) {
                                         val isDoubleTap =
@@ -791,6 +874,7 @@ class InputRouterState(
 
             if (isUp && (change.type == PointerType.Stylus || change.type == PointerType.Eraser)) {
                 multiFingerFilter.onStylusUp(change.id, nowMs)
+                pageSwipeController.onStylusUp(change.id, nowMs)
             }
         }
 
@@ -805,7 +889,8 @@ class InputRouterState(
             currentNavCount > 0 &&
             pointerCountStable &&
             !singleFingerAfterPinchBlocked &&
-            !stylusDownThisEvent
+            !stylusDownThisEvent &&
+            !pageSwipeController.isCapturingHorizontalSwipe
         ) {
             val newCentroid = computeCentroid(activeNavTouchPositions.values)
             val newSpread = computeSpread(activeNavTouchPositions.values, newCentroid)

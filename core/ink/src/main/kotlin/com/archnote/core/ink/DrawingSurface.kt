@@ -24,6 +24,14 @@ import com.archnote.core.sketch.RecognizedShape
 import com.archnote.core.sketch.RulerState
 import com.archnote.core.sketch.ShapeGeometry
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.dp
+import com.archnote.core.designsystem.ArchNoteTypography
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.VectorConverter
@@ -255,6 +263,11 @@ fun DrawingSurface(
     onTwoFingerTapUndo: () -> Unit,
     onThreeFingerTapRedo: () -> Unit,
     isMultiFingerTapUndoRedoEnabled: Boolean = true,
+    pageIndex: Int = 0,
+    pageCount: Int = 1,
+    onSwipePreviousPage: () -> Unit = {},
+    onSwipeNextPage: () -> Unit = {},
+    onSwipeAddNewPage: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val archColors = LocalArchNoteColors.current
@@ -395,6 +408,14 @@ fun DrawingSurface(
     val latestOnUndo by rememberUpdatedState(onTwoFingerTapUndo)
     val latestOnRedo by rememberUpdatedState(onThreeFingerTapRedo)
     val latestMultiFingerUndoRedoEnabled by rememberUpdatedState(isMultiFingerTapUndoRedoEnabled)
+    val latestPageIndex by rememberUpdatedState(pageIndex)
+    val latestPageCount by rememberUpdatedState(pageCount)
+    val latestOnSwipePrev by rememberUpdatedState(onSwipePreviousPage)
+    val latestOnSwipeNext by rememberUpdatedState(onSwipeNextPage)
+    val latestOnSwipeAdd by rememberUpdatedState(onSwipeAddNewPage)
+    val pageSwipeVisualState = remember { mutableStateOf(PageSwipeVisualState()) }
+    val swipeSlideAnim = remember { Animatable(0f) }
+    var swipeSlideJob by remember { mutableStateOf<Job?>(null) }
     val latestPageW by rememberUpdatedState(pageWidthUnits)
     val latestPageH by rememberUpdatedState(pageHeightUnits)
     val latestActiveLineStyle by rememberUpdatedState(activeLineStyle)
@@ -449,7 +470,14 @@ fun DrawingSurface(
         }
 
         // Layers 1..5: Paper, Template, Clipped Behind-Ink Highlighters, Clipped Dry Ink, Overlays
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val liveOffset = pageSwipeVisualState.value.offsetXPx
+                    translationX = if (liveOffset != 0f) liveOffset else swipeSlideAnim.value
+                },
+        ) {
             val scale = cameraState.worldToScreenScale
             val panX = cameraState.panX
             val panY = cameraState.panY
@@ -1497,6 +1525,85 @@ fun DrawingSurface(
                         onTwoFingerTapUndo = { latestOnUndo() },
                         onThreeFingerTapRedo = { latestOnRedo() },
                         isMultiFingerTapUndoRedoEnabled = { latestMultiFingerUndoRedoEnabled },
+                        getPageSwipeContext = {
+                            val vp = latestViewportSize
+                            val vpW = vp.width.toFloat()
+                            val fitZoom = cameraState.computeFitZoom(
+                                viewportWidth = vpW,
+                                pageWidthUnits = latestPageW,
+                            )
+                            val (atLeft, atRight) = cameraState.horizontalBoundaryFlags(
+                                viewportWidth = vpW,
+                                pageWidthUnits = latestPageW,
+                            )
+                            InputRouterState.PageSwipeContext(
+                                viewportWidthPx = vpW,
+                                zoom = cameraState.zoom,
+                                fitZoom = fitZoom,
+                                atLeftBoundary = atLeft,
+                                atRightBoundary = atRight,
+                                pageIndex = latestPageIndex,
+                                pageCount = latestPageCount,
+                            )
+                        },
+                        onPageSwipeVisualUpdate = { visual ->
+                            val prevOffset = pageSwipeVisualState.value.offsetXPx
+                            pageSwipeVisualState.value = visual
+                            if (visual.offsetXPx == 0f && prevOffset != 0f) {
+                                swipeSlideJob?.cancel()
+                                swipeSlideJob = settleScope.launch {
+                                    swipeSlideAnim.snapTo(prevOffset)
+                                    swipeSlideAnim.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = com.archnote.core.designsystem.ArchNoteMotion.zoomSettle(),
+                                    )
+                                }
+                            } else if (visual.offsetXPx != 0f) {
+                                swipeSlideJob?.cancel()
+                            }
+                        },
+                        onPageSwipeAction = { action ->
+                            val vpW = latestViewportSize.width.toFloat().coerceAtLeast(320f)
+                            when (action) {
+                                PageSwipeAction.PREVIOUS_PAGE -> {
+                                    latestOnSwipePrev()
+                                    swipeSlideJob?.cancel()
+                                    swipeSlideJob = settleScope.launch {
+                                        swipeSlideAnim.snapTo(-vpW * 0.22f)
+                                        swipeSlideAnim.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = com.archnote.core.designsystem.ArchNoteMotion.zoomSettle(),
+                                        )
+                                    }
+                                }
+                                PageSwipeAction.NEXT_PAGE -> {
+                                    latestOnSwipeNext()
+                                    swipeSlideJob?.cancel()
+                                    swipeSlideJob = settleScope.launch {
+                                        swipeSlideAnim.snapTo(vpW * 0.22f)
+                                        swipeSlideAnim.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = com.archnote.core.designsystem.ArchNoteMotion.zoomSettle(),
+                                        )
+                                    }
+                                }
+                                PageSwipeAction.ADD_NEW_PAGE -> {
+                                    if (Build.VERSION.SDK_INT >= 30) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                    }
+                                    latestOnSwipeAdd()
+                                    swipeSlideJob?.cancel()
+                                    swipeSlideJob = settleScope.launch {
+                                        swipeSlideAnim.snapTo(vpW * 0.25f)
+                                        swipeSlideAnim.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = com.archnote.core.designsystem.ArchNoteMotion.zoomSettle(),
+                                        )
+                                    }
+                                }
+                                PageSwipeAction.NONE -> Unit
+                            }
+                        },
                         onSnapPreview = { snapPreviewState.value = it },
                         onSnapHaptic = {
                             view.performHapticFeedback(
@@ -1577,6 +1684,42 @@ fun DrawingSurface(
                     }
                 },
         )
+
+        // Sleek edge swipe / overscroll pill indicator ("+ Release for new page", "‹ Previous", "Next ›")
+        val swipeVisual = pageSwipeVisualState.value
+        val showEdgePill = swipeVisual.direction == PageSwipeDirection.TO_ADD_PAGE ||
+            (swipeVisual.isOverscrollMode && swipeVisual.direction != PageSwipeDirection.NONE)
+        if (showEdgePill && swipeVisual.progress > 0.12f) {
+            val isLeftEdge = swipeVisual.direction == PageSwipeDirection.TO_PREVIOUS
+            val pillLabel = when (swipeVisual.direction) {
+                PageSwipeDirection.TO_ADD_PAGE ->
+                    if (swipeVisual.isArmedToCommit) "+ Release for new page" else "+ Pull for new page"
+                PageSwipeDirection.TO_PREVIOUS ->
+                    if (swipeVisual.isArmedToCommit) "‹ Release for previous" else "‹ Previous page"
+                PageSwipeDirection.TO_NEXT ->
+                    if (swipeVisual.isArmedToCommit) "Release for next ›" else "Next page ›"
+                PageSwipeDirection.NONE -> ""
+            }
+            val pillBg = if (swipeVisual.isArmedToCommit) archColors.primary else archColors.surfacePopover
+            val pillFg = if (swipeVisual.isArmedToCommit) archColors.onPrimary else archColors.onSurface
+            Box(
+                modifier = Modifier
+                    .align(if (isLeftEdge) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 20.dp)
+                    .graphicsLayer {
+                        alpha = (swipeVisual.progress * 1.4f).coerceIn(0f, 1f)
+                    }
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(pillBg)
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+            ) {
+                Text(
+                    text = pillLabel,
+                    style = ArchNoteTypography.labelMedium,
+                    color = pillFg,
+                )
+            }
+        }
     }
 }
 

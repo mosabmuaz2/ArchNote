@@ -7,8 +7,10 @@ import com.archnote.core.common.IoDispatcher
 import com.archnote.core.common.MainDispatcher
 import com.archnote.core.common.SystemClock
 import com.archnote.core.domain.AppClipboardStore
+import com.archnote.core.domain.BackupRepository
 import com.archnote.core.domain.MediaRepository
 import com.archnote.core.domain.NotebookRepository
+import com.archnote.core.domain.OpenTabRepository
 import com.archnote.core.domain.PageRepository
 import com.archnote.core.domain.PenSlotRepository
 import com.archnote.core.domain.SettingsRepository
@@ -52,6 +54,14 @@ abstract class DataBindingsModule {
     @Binds
     @Singleton
     abstract fun bindClipboardStore(impl: AppClipboardStoreImpl): AppClipboardStore
+
+    @Binds
+    @Singleton
+    abstract fun bindOpenTabRepository(impl: OpenTabRepositoryImpl): OpenTabRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindBackupRepository(impl: BackupRepositoryImpl): BackupRepository
 }
 
 @Module

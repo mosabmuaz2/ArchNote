@@ -9,6 +9,7 @@ import androidx.room.Upsert
 import com.archnote.core.database.entity.ImageEntity
 import com.archnote.core.database.entity.MediaEntity
 import com.archnote.core.database.entity.NotebookEntity
+import com.archnote.core.database.entity.OpenTabEntity
 import com.archnote.core.database.entity.PageEntity
 import com.archnote.core.database.entity.PenSlotEntity
 import com.archnote.core.database.entity.ShapeEntity
@@ -221,4 +222,25 @@ interface MediaDao {
 
     @Query("SELECT * FROM media WHERE sha256 IN (:hashes)")
     suspend fun getByHashes(hashes: List<String>): List<MediaEntity>
+}
+
+@Dao
+interface OpenTabDao {
+    @Query("SELECT * FROM open_tabs ORDER BY position ASC")
+    suspend fun getAll(): List<OpenTabEntity>
+
+    @Query("SELECT * FROM open_tabs ORDER BY position ASC")
+    fun observeAll(): Flow<List<OpenTabEntity>>
+
+    @Upsert
+    suspend fun upsertAll(tabs: List<OpenTabEntity>)
+
+    @Query("DELETE FROM open_tabs")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(tabs: List<OpenTabEntity>) {
+        clearAll()
+        if (tabs.isNotEmpty()) upsertAll(tabs)
+    }
 }

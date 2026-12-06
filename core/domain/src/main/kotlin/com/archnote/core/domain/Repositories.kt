@@ -12,6 +12,7 @@ import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PenSlot
+import com.archnote.core.model.PersistedOpenTab
 import com.archnote.core.model.PressureSensitivity
 import com.archnote.core.model.Subject
 import com.archnote.core.model.TemplateType
@@ -74,6 +75,13 @@ interface SettingsRepository {
     suspend fun setMathAngleMode(mode: MathAngleMode)
     suspend fun setMathAnswerInsertMode(mode: MathAnswerInsertMode)
     suspend fun setTriangleLabelOutputMode(mode: TriangleLabelOutputMode)
+    suspend fun setLastBackupAtEpochMs(epochMs: Long)
+}
+
+interface OpenTabRepository {
+    suspend fun loadOpenTabs(): List<PersistedOpenTab>
+    suspend fun saveOpenTabs(tabs: List<PersistedOpenTab>, activeNotebookId: String?)
+    suspend fun getActiveTabNotebookId(): String?
 }
 
 interface MathModelManager {

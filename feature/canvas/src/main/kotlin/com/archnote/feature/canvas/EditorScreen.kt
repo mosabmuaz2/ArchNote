@@ -764,6 +764,11 @@ private fun EditorCanvasLayer(
         onTwoFingerTapUndo = viewModel::undo,
         onThreeFingerTapRedo = viewModel::redo,
         isMultiFingerTapUndoRedoEnabled = chromeState.settings.multiFingerTapUndoRedoEnabled,
+        pageIndex = chromeState.pageIndex,
+        pageCount = chromeState.pageCount,
+        onSwipePreviousPage = { viewModel.goToPage(viewModel.chromeState.value.pageIndex - 1) },
+        onSwipeNextPage = { viewModel.goToPage(viewModel.chromeState.value.pageIndex + 1) },
+        onSwipeAddNewPage = { viewModel.addNewPage() },
     )
 }
 
@@ -1016,46 +1021,16 @@ private fun EditorChromeOverlay(
     )
 
     val retreatDistancePx = with(density) { (ArchNoteSpacing.dockThickness + 48.dp).toPx() }
-    val topBarRetreatPx = with(density) { (ArchNoteSpacing.topBarHeight + 24.dp).toPx() }
+    val tabsState by viewModel.tabsState.collectAsStateWithLifecycle()
+    val allNotebooks by viewModel.allNotebooks.collectAsStateWithLifecycle()
+    val subjectColorsById by viewModel.subjectColorsById.collectAsStateWithLifecycle()
+    val showTabBar = tabsState.tabs.isNotEmpty()
+    val combinedTopChromeHeight = ArchNoteSpacing.topBarHeight + if (showTabBar) 42.dp else 0.dp
+    val topBarRetreatPx = with(density) { (combinedTopChromeHeight + 24.dp).toPx() }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Floating Top Bar (retreats & recalls together with the dock per §4.7)
-        EditorTopBar(
-            state = state,
-            isCompact = isCompact,
-            onBack = {
-                chromeHolder.onChromeInteraction()
-                onNavigateBack()
-            },
-            onUndo = {
-                chromeHolder.onChromeInteraction()
-                viewModel.undo()
-            },
-            onRedo = {
-                chromeHolder.onChromeInteraction()
-                viewModel.redo()
-            },
-            onPaste = {
-                chromeHolder.onChromeInteraction()
-                onUniversalPaste()
-            },
-            onPaperClick = { chromeHolder.toggleSurface(TransientSurface.PaperAndTemplate) },
-            onPrevPage = {
-                chromeHolder.onChromeInteraction()
-                viewModel.goToPage(state.pageIndex - 1)
-            },
-            onNextPage = {
-                chromeHolder.onChromeInteraction()
-                viewModel.goToPage(state.pageIndex + 1)
-            },
-            onAddPage = {
-                chromeHolder.onChromeInteraction()
-                viewModel.addNewPage()
-            },
-            onOpenSettings = {
-                chromeHolder.onChromeInteraction()
-                onOpenSettings()
-            },
+        // Floating Top Chrome: Multi-Tab Bar + Top Bar (retreats & recalls together with the dock per §4.7)
+        Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.statusBars)
@@ -1067,13 +1042,75 @@ private fun EditorChromeOverlay(
                 .then(
                     if (!isRetreated) Modifier.registerChromeBounds(chromeBoundsRegistry, "top_bar") else Modifier,
                 ),
-        )
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (showTabBar) {
+                NotebookTabBar(
+                    tabsState = tabsState,
+                    onSelectTab = { nbId ->
+                        chromeHolder.onChromeInteraction()
+                        chromeHolder.dismissSurface()
+                        viewModel.selectTab(nbId)
+                    },
+                    onCloseTab = { nbId ->
+                        chromeHolder.onChromeInteraction()
+                        chromeHolder.dismissSurface()
+                        if (viewModel.closeTab(nbId)) {
+                            onNavigateBack()
+                        }
+                    },
+                    onOpenTabPicker = {
+                        chromeHolder.toggleSurface(TransientSurface.TabPicker)
+                    },
+                )
+            }
+
+            EditorTopBar(
+                state = state,
+                isCompact = isCompact,
+                onBack = {
+                    chromeHolder.onChromeInteraction()
+                    onNavigateBack()
+                },
+                onUndo = {
+                    chromeHolder.onChromeInteraction()
+                    viewModel.undo()
+                },
+                onRedo = {
+                    chromeHolder.onChromeInteraction()
+                    viewModel.redo()
+                },
+                onPaste = {
+                    chromeHolder.onChromeInteraction()
+                    onUniversalPaste()
+                },
+                onPaperClick = { chromeHolder.toggleSurface(TransientSurface.PaperAndTemplate) },
+                onPageIndicatorClick = { chromeHolder.toggleSurface(TransientSurface.PageMenu) },
+                onPrevPage = {
+                    chromeHolder.onChromeInteraction()
+                    viewModel.goToPage(state.pageIndex - 1)
+                },
+                onNextPage = {
+                    chromeHolder.onChromeInteraction()
+                    viewModel.goToPage(state.pageIndex + 1)
+                },
+                onAddPage = {
+                    chromeHolder.onChromeInteraction()
+                    viewModel.addNewPage()
+                },
+                onOpenSettings = {
+                    chromeHolder.onChromeInteraction()
+                    onOpenSettings()
+                },
+            )
+        }
 
         // Single Transient Surface Host (Zero-Overlap Law Z-1 & Stylus Instant Dismiss Law Z-2)
         // Strictly constrained inside window safe bounds AND offset away from the Top Bar & active Dock edge.
         val surface = chromeHolder.activeSurface
         val dockClearance = ArchNoteSpacing.dockThickness + ArchNoteSpacing.space6 + ArchNoteSpacing.popoverGap
-        val topBarClearance = ArchNoteSpacing.topBarHeight + ArchNoteSpacing.space2 + ArchNoteSpacing.popoverGap
+        val topBarClearance = combinedTopChromeHeight + ArchNoteSpacing.space2 + ArchNoteSpacing.popoverGap
         val edgeMargin = ArchNoteSpacing.space4
 
         val safeLeft = if (effectiveAnchor == DockAnchor.LEFT) dockClearance else edgeMargin
@@ -1083,7 +1120,10 @@ private fun EditorChromeOverlay(
 
         val surfaceAlignment = when (surface) {
             TransientSurface.PaperAndTemplate -> AbsoluteAlignment.TopRight
-            TransientSurface.SelectionBar -> Alignment.TopCenter
+            TransientSurface.SelectionBar,
+            TransientSurface.PageMenu,
+            TransientSurface.TabPicker,
+            -> Alignment.TopCenter
             TransientSurface.TriangleHelper -> when (effectiveAnchor) {
                 DockAnchor.BOTTOM -> AbsoluteAlignment.CenterRight
                 DockAnchor.LEFT, DockAnchor.RIGHT -> Alignment.BottomCenter
@@ -1385,7 +1425,40 @@ private fun EditorChromeOverlay(
                             onDone = { viewModel.clearSelection() },
                         )
                     }
-                    TransientSurface.PageMenu, null -> Unit
+                    TransientSurface.PageMenu -> {
+                        PageOverviewPopover(
+                            pageIndex = state.pageIndex,
+                            pageCount = state.pageCount,
+                            onJumpToPage = { idx ->
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.goToPage(idx)
+                            },
+                            onAddPage = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.addNewPage()
+                            },
+                        )
+                    }
+                    TransientSurface.TabPicker -> {
+                        TabPickerPopover(
+                            notebooks = allNotebooks,
+                            openTabIds = tabsState.tabs.map { it.notebookId }.toSet(),
+                            subjectColorsById = subjectColorsById,
+                            onOpenExistingNotebook = { nbId ->
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.openNotebookInTab(nbId)
+                            },
+                            onCreateNewNotebook = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.createNewNotebookInTab()
+                            },
+                        )
+                    }
+                    null -> Unit
                 }
             }
         }

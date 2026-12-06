@@ -528,19 +528,38 @@ fun PaperAndTemplatePopover(
                 }
             }
 
-            Text("Page Background", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
-            val phase1Templates = listOf(
+            Text("Basic Templates", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
+            val basicTemplates = listOf(
                 TemplateType.BLANK,
                 TemplateType.GRID_5MM,
                 TemplateType.DOT_5MM,
                 TemplateType.LINED_8MM,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                basicTemplates.forEach { tpl ->
+                    CompactChip(
+                        label = tpl.displayName,
+                        selected = tpl == currentTemplate,
+                        onClick = { onSelectTemplate(tpl) },
+                    )
+                }
+            }
+
+            Text("Academic & Engineering", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
+            val academicAndEngineeringTemplates = listOf(
+                TemplateType.CORNELL,
+                TemplateType.VOCAB_2COL,
+                TemplateType.MILLIMETER,
                 TemplateType.ISOMETRIC_30,
             )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                phase1Templates.forEach { tpl ->
+                academicAndEngineeringTemplates.forEach { tpl ->
                     CompactChip(
                         label = tpl.displayName,
                         selected = tpl == currentTemplate,

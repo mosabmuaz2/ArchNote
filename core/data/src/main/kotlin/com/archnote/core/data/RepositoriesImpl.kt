@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.ink.geometry.ImmutableBox
@@ -16,16 +17,19 @@ import com.archnote.core.common.UuidV7
 import com.archnote.core.database.DatabaseSeedFactory
 import com.archnote.core.database.dao.MediaDao
 import com.archnote.core.database.dao.NotebookDao
+import com.archnote.core.database.dao.OpenTabDao
 import com.archnote.core.database.dao.PageContentDao
 import com.archnote.core.database.dao.PageDao
 import com.archnote.core.database.dao.PenSlotDao
 import com.archnote.core.database.dao.SubjectDao
 import com.archnote.core.database.entity.NotebookEntity
+import com.archnote.core.database.entity.OpenTabEntity
 import com.archnote.core.database.entity.PageEntity
 import com.archnote.core.database.entity.PenSlotEntity
 import com.archnote.core.database.entity.SubjectEntity
 import com.archnote.core.domain.InkStroke
 import com.archnote.core.domain.NotebookRepository
+import com.archnote.core.domain.OpenTabRepository
 import com.archnote.core.domain.PageContent
 import com.archnote.core.domain.PageDiff
 import com.archnote.core.domain.PageRepository
@@ -48,6 +52,7 @@ import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PenSlot
+import com.archnote.core.model.PersistedOpenTab
 import com.archnote.core.model.PressureSensitivity
 import com.archnote.core.model.SeedIds
 import com.archnote.core.model.Subject
@@ -58,6 +63,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.toPersistentList
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -426,6 +432,8 @@ class SettingsRepositoryImpl @Inject constructor(
         val MATH_ANGLE_MODE = stringPreferencesKey("math_angle_mode")
         val MATH_ANSWER_INSERT_MODE = stringPreferencesKey("math_answer_insert_mode")
         val TRIANGLE_LABEL_OUTPUT_MODE = stringPreferencesKey("triangle_label_output_mode")
+        val LAST_BACKUP_AT_EPOCH_MS = longPreferencesKey("last_backup_at_epoch_ms")
+        val ACTIVE_TAB_NOTEBOOK_ID = stringPreferencesKey("active_tab_notebook_id")
     }
 
     override val settings: Flow<AppSettings> = context.archNoteDataStore.data.map { prefs ->
@@ -449,6 +457,7 @@ class SettingsRepositoryImpl @Inject constructor(
                 prefs[Keys.TRIANGLE_LABEL_OUTPUT_MODE],
                 TriangleLabelOutputMode.ON_TRIANGLE,
             ),
+            lastBackupAtEpochMs = prefs[Keys.LAST_BACKUP_AT_EPOCH_MS] ?: 0L,
         )
     }
 
@@ -502,6 +511,58 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setTriangleLabelOutputMode(mode: TriangleLabelOutputMode) {
         context.archNoteDataStore.edit { it[Keys.TRIANGLE_LABEL_OUTPUT_MODE] = mode.name }
+    }
+
+    override suspend fun setLastBackupAtEpochMs(epochMs: Long) {
+        context.archNoteDataStore.edit { it[Keys.LAST_BACKUP_AT_EPOCH_MS] = epochMs }
+    }
+}
+
+@Singleton
+class OpenTabRepositoryImpl @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val openTabDao: OpenTabDao,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+) : OpenTabRepository {
+
+    private val activeTabKey = stringPreferencesKey("active_tab_notebook_id")
+
+    override suspend fun loadOpenTabs(): List<PersistedOpenTab> = withContext(ioDispatcher) {
+        openTabDao.getAll().map { entity ->
+            PersistedOpenTab(
+                notebookId = entity.notebookId,
+                position = entity.position,
+                lastPageId = entity.lastPageId,
+                lastScrollY = entity.lastScrollY,
+                lastZoom = entity.lastZoom,
+            )
+        }
+    }
+
+    override suspend fun saveOpenTabs(tabs: List<PersistedOpenTab>, activeNotebookId: String?) {
+        withContext(ioDispatcher) {
+            val entities = tabs.mapIndexed { idx, tab ->
+                OpenTabEntity(
+                    notebookId = tab.notebookId,
+                    position = idx,
+                    lastPageId = tab.lastPageId,
+                    lastScrollY = tab.lastScrollY,
+                    lastZoom = tab.lastZoom,
+                )
+            }
+            openTabDao.replaceAll(entities)
+            context.archNoteDataStore.edit { prefs ->
+                if (activeNotebookId != null) {
+                    prefs[activeTabKey] = activeNotebookId
+                } else {
+                    prefs.remove(activeTabKey)
+                }
+            }
+        }
+    }
+
+    override suspend fun getActiveTabNotebookId(): String? = withContext(ioDispatcher) {
+        context.archNoteDataStore.data.first()[activeTabKey]
     }
 }
 

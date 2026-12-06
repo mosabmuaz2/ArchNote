@@ -24,6 +24,7 @@ import com.archnote.core.domain.InkStroke
 import com.archnote.core.domain.InternalClipboardEntry
 import com.archnote.core.domain.MediaRepository
 import com.archnote.core.domain.NotebookRepository
+import com.archnote.core.domain.OpenTabRepository
 import com.archnote.core.domain.PageContent
 import com.archnote.core.domain.PageDiff
 import com.archnote.core.domain.PageHistory
@@ -308,6 +309,7 @@ class EditorViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     @ApplicationContext private val appContext: Context,
     private val notebookRepository: NotebookRepository,
+    private val openTabRepository: OpenTabRepository,
     private val pageRepository: PageRepository,
     private val penSlotRepository: PenSlotRepository,
     private val settingsRepository: SettingsRepository,
@@ -330,6 +332,19 @@ class EditorViewModel @Inject constructor(
 
     private val _chromeState = MutableStateFlow(EditorChromeUiState())
     val chromeState: StateFlow<EditorChromeUiState> = _chromeState.asStateFlow()
+
+    private val tabManager = NotebookTabManager()
+    private val _tabsState = MutableStateFlow(NotebookTabsState())
+    val tabsState: StateFlow<NotebookTabsState> = _tabsState.asStateFlow()
+
+    private val _allNotebooks = MutableStateFlow<ImmutableList<Notebook>>(persistentListOf())
+    val allNotebooks: StateFlow<ImmutableList<Notebook>> = _allNotebooks.asStateFlow()
+
+    private val _subjectColorsById = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val subjectColorsById: StateFlow<Map<String, Int>> = _subjectColorsById.asStateFlow()
+
+    // Tracks a newly pull-added blank page so 1-step Undo removes it cleanly if untouched
+    private var undoableAddedPageId: String? = null
 
     private val _currentWetBrush = MutableStateFlow(
         brushRegistry.createBrush(
@@ -393,7 +408,21 @@ class EditorViewModel @Inject constructor(
         observeSettings()
         observeInternalClipboard()
         observeMathModelStatus()
+        observeLibraryForTabs()
         loadNotebook()
+    }
+
+    private fun observeLibraryForTabs() {
+        viewModelScope.launch {
+            notebookRepository.observeNotebooks(null).collectLatest { list ->
+                _allNotebooks.value = list.toImmutableList()
+            }
+        }
+        viewModelScope.launch {
+            notebookRepository.observeSubjects().collectLatest { subjects ->
+                _subjectColorsById.value = subjects.associate { it.id to it.colorArgb }
+            }
+        }
     }
 
     private fun observeMathModelStatus() {
@@ -434,25 +463,171 @@ class EditorViewModel @Inject constructor(
     private fun loadNotebook() {
         viewModelScope.launch {
             val targetId = notebookIdArg.ifBlank { notebookRepository.ensureSeeded() }
-            notebookRepository.touchLastOpened(targetId)
-            val nb = notebookRepository.getNotebook(targetId) ?: return@launch
-            activeNotebook = nb
-
-            _chromeState.update {
-                it.copy(
-                    notebookTitle = nb.title,
-                    workspaceMode = nb.workspaceMode,
-                    notebookPaper = nb.paperType,
+            // Restore persisted open tabs first, then open/activate the requested notebook
+            val persistedTabs = openTabRepository.loadOpenTabs()
+            val subjectColors = _subjectColorsById.value
+            val hydratedTabs = persistedTabs.mapNotNull { persisted ->
+                val nb = notebookRepository.getNotebook(persisted.notebookId) ?: return@mapNotNull null
+                val nbPages = notebookRepository.getPages(nb.id)
+                val savedIdx = persisted.lastPageId?.let { pid ->
+                    nbPages.indexOfFirst { it.id == pid }.takeIf { it >= 0 }
+                } ?: 0
+                OpenNotebookTab(
+                    notebookId = nb.id,
+                    title = nb.title,
+                    subjectColorArgb = subjectColors[nb.subjectId] ?: 0xFF33598C.toInt(),
+                    activePageIndex = savedIdx,
+                    activePageId = persisted.lastPageId,
+                    cameraZoom = persisted.lastZoom.coerceIn(CameraState.MIN_ZOOM, CameraState.MAX_ZOOM),
+                    cameraPanX = 0f,
+                    cameraPanY = persisted.lastScrollY,
+                    hasSavedCameraPose = persisted.lastZoom != 1.0f || persisted.lastScrollY != 0f,
                 )
             }
-            observePenSlots(nb.workspaceMode)
-
-            val loadedPages = notebookRepository.getPages(targetId)
-            pages = loadedPages.ifEmpty {
-                listOf(notebookRepository.addPage(targetId, nb.defaultTemplate))
-            }
-            openPageAt(0)
+            val savedActiveId = openTabRepository.getActiveTabNotebookId()
+            tabManager.restore(hydratedTabs, savedActiveId)
+            switchToNotebookInternal(targetId, saveCurrentFirst = false)
         }
+    }
+
+    private fun saveCurrentTabViewportToManager() {
+        val currentNb = activeNotebook ?: return
+        val currentPage = activePage
+        val cam = persistentCameraState
+        tabManager.saveViewportState(
+            notebookId = currentNb.id,
+            pageIndex = _chromeState.value.pageIndex,
+            pageId = currentPage?.id,
+            cameraZoom = cam?.zoom ?: 1.0f,
+            cameraPanX = cam?.panX ?: 0f,
+            cameraPanY = cam?.panY ?: 0f,
+        )
+        _tabsState.value = tabManager.state
+    }
+
+    private fun persistTabsAsync() {
+        val snapshotTabs = tabManager.toPersistedTabs()
+        val snapshotActive = tabManager.state.activeNotebookId
+        viewModelScope.launch {
+            openTabRepository.saveOpenTabs(snapshotTabs, snapshotActive)
+        }
+    }
+
+    private suspend fun switchToNotebookInternal(targetId: String, saveCurrentFirst: Boolean) {
+        if (saveCurrentFirst) {
+            commitEditingTextBox()
+            saveCurrentTabViewportToManager()
+            pendingPageInsertJob?.join()
+            pageRepository.flush()
+        }
+        notebookRepository.touchLastOpened(targetId)
+        val nb = notebookRepository.getNotebook(targetId) ?: return
+        activeNotebook = nb
+        undoableAddedPageId = null
+
+        val colorArgb = _subjectColorsById.value[nb.subjectId] ?: 0xFF33598C.toInt()
+        val existingTab = tabManager.getTab(nb.id)
+        val updatedTabs = tabManager.openOrSelectTab(
+            notebookId = nb.id,
+            title = nb.title,
+            subjectColorArgb = colorArgb,
+            initialPageIndex = existingTab?.activePageIndex ?: 0,
+            initialPageId = existingTab?.activePageId,
+        )
+        _tabsState.value = updatedTabs
+
+        _chromeState.update {
+            it.copy(
+                notebookTitle = nb.title,
+                workspaceMode = nb.workspaceMode,
+                notebookPaper = nb.paperType,
+            )
+        }
+        observePenSlots(nb.workspaceMode)
+
+        val loadedPages = notebookRepository.getPages(targetId)
+        pages = loadedPages.ifEmpty {
+            listOf(notebookRepository.addPage(targetId, nb.defaultTemplate))
+        }
+        val targetPageIndex = existingTab?.let { tab ->
+            tab.activePageId?.let { pid -> pages.indexOfFirst { it.id == pid }.takeIf { it >= 0 } }
+                ?: tab.activePageIndex.coerceIn(0, pages.lastIndex)
+        } ?: 0
+        openPageAt(targetPageIndex)
+
+        // Restore saved camera pose for this tab if available
+        val openedPage = activePage
+        if (existingTab != null && existingTab.hasSavedCameraPose && openedPage != null) {
+            persistentCameraState?.restorePose(
+                pageId = openedPage.id,
+                targetZoom = existingTab.cameraZoom,
+                targetPanX = existingTab.cameraPanX,
+                targetPanY = existingTab.cameraPanY,
+            )
+        }
+        saveCurrentTabViewportToManager()
+        persistTabsAsync()
+    }
+
+    fun selectTab(notebookId: String) {
+        if (notebookId == activeNotebook?.id) return
+        viewModelScope.launch {
+            switchToNotebookInternal(notebookId, saveCurrentFirst = true)
+        }
+    }
+
+    fun openNotebookInTab(notebookId: String) {
+        viewModelScope.launch {
+            switchToNotebookInternal(notebookId, saveCurrentFirst = true)
+        }
+    }
+
+    fun createNewNotebookInTab() {
+        viewModelScope.launch {
+            val currentNb = activeNotebook
+            val subjectId = currentNb?.subjectId ?: com.archnote.core.model.SeedIds.SUBJECT_INBOX
+            val mode = currentNb?.workspaceMode ?: WorkspaceMode.STUDY
+            val template = currentNb?.defaultTemplate ?: TemplateType.GRID_5MM
+            val paper = currentNb?.paperType ?: PaperType.WARM_IVORY
+            val count = _allNotebooks.value.size + 1
+            val created = notebookRepository.createNotebook(
+                subjectId = subjectId,
+                title = "Note $count",
+                paperType = paper,
+                template = template,
+                mode = mode,
+            )
+            switchToNotebookInternal(created.id, saveCurrentFirst = true)
+        }
+    }
+
+    /**
+     * Closes the given tab. Returns `true` if that was the last open tab and the editor
+     * should navigate back to the Library.
+     */
+    fun closeTab(notebookId: String): Boolean {
+        if (notebookId == activeNotebook?.id) {
+            commitEditingTextBox()
+            saveCurrentTabViewportToManager()
+        }
+        val result = tabManager.closeTab(notebookId)
+        _tabsState.value = result.state
+        persistTabsAsync()
+
+        if (result.shouldReturnToLibrary) {
+            viewModelScope.launch {
+                pendingPageInsertJob?.join()
+                pageRepository.flush()
+            }
+            return true
+        }
+        val nextId = result.nextActiveNotebookId
+        if (nextId != null && nextId != activeNotebook?.id) {
+            viewModelScope.launch {
+                switchToNotebookInternal(nextId, saveCurrentFirst = false)
+            }
+        }
+        return false
     }
 
     private fun observePenSlots(mode: WorkspaceMode) {
@@ -946,6 +1121,7 @@ class EditorViewModel @Inject constructor(
         // so the crisp centered paper sheet renders on the very first frame (zero dark flash!).
         pages = pages + newPage
         activePage = newPage
+        undoableAddedPageId = newPage.id
         nextZIndex = 1L
         isDraggingSelection = false
         lassoDragStartWorld = null
@@ -994,7 +1170,7 @@ class EditorViewModel @Inject constructor(
                 pageCount = pages.size,
                 template = newPage.template,
                 effectivePaper = effectivePaper,
-                canUndo = false,
+                canUndo = pages.size > 1,
                 canRedo = false,
                 hasSelection = false,
                 selectedStampInfo = null,
@@ -1015,16 +1191,21 @@ class EditorViewModel @Inject constructor(
             priorInsert?.join()
             notebookRepository.insertPage(newPage)
             pageRepository.flush()
+            saveCurrentTabViewportToManager()
+            persistTabsAsync()
         }
     }
 
     fun goToPage(index: Int) {
         if (index !in pages.indices || index == _chromeState.value.pageIndex) return
         commitEditingTextBox()
+        undoableAddedPageId = null
         viewModelScope.launch {
             pendingPageInsertJob?.join()
             pageRepository.flush()
             openPageAt(index)
+            saveCurrentTabViewportToManager()
+            persistTabsAsync()
         }
     }
 
@@ -4233,6 +4414,12 @@ class EditorViewModel @Inject constructor(
         _chromeState.update { it.copy(mathSuggestion = null) }
         val page = activePage ?: return
         val before = history.current
+        if (!history.canUndo && page.id == undoableAddedPageId && pages.size > 1 && before.strokes.isEmpty() && before.shapes.isEmpty() && before.stamps.isEmpty() && before.images.isEmpty() && before.textBoxes.isEmpty()) {
+            undoableAddedPageId = null
+            deleteCurrentPage()
+            showTransientMessage("Removed new page")
+            return
+        }
         val after = history.undo() ?: return
         mathEquationLinks.pruneToPresentStrokes(page.id, after.strokes.map { it.id }.toSet())
         clearSelection()

@@ -333,6 +333,14 @@ data class Page(
     val updatedAt: Long = 0L,
 )
 
+data class PersistedOpenTab(
+    val notebookId: String,
+    val position: Int,
+    val lastPageId: String?,
+    val lastScrollY: Float = 0f,
+    val lastZoom: Float = 1.0f,
+)
+
 data class AppSettings(
     val handedness: Handedness = Handedness.RIGHT,
     val dockAnchor: DockAnchor = DockAnchor.BOTTOM,
@@ -347,6 +355,7 @@ data class AppSettings(
     val mathAngleMode: MathAngleMode = MathAngleMode.DEG,
     val mathAnswerInsertMode: MathAnswerInsertMode = MathAnswerInsertMode.INSERT_AUTOMATICALLY,
     val triangleLabelOutputMode: TriangleLabelOutputMode = TriangleLabelOutputMode.ON_TRIANGLE,
+    val lastBackupAtEpochMs: Long = 0L,
 )
 
 object SeedIds {

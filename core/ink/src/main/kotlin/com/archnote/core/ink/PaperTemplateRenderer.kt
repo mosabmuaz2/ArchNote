@@ -67,15 +67,15 @@ object PaperTemplateRenderer {
             val visWorldBottom = ((size.height - panY) / scale).coerceIn(0f, pageHeightUnits)
 
             when (template) {
-                TemplateType.GRID_5MM, TemplateType.MILLIMETER -> {
-                    val minorStep = if (template == TemplateType.MILLIMETER) 10f else 50f
-                    val majorStep = if (template == TemplateType.MILLIMETER) 100f else 250f
+                TemplateType.GRID_5MM -> {
+                    val minorStep = 50f // 5 mm
+                    val majorStep = 250f // 25 mm
                     val drawMinor = minorStep * scale >= minSpacingPx
+                    val majorEvery = 5
 
                     // Vertical lines
                     val startIdxX = floor(visWorldLeft / minorStep).toInt().coerceAtLeast(0)
                     val endIdxX = ceil(visWorldRight / minorStep).toInt()
-                    val majorEvery = (majorStep / minorStep).toInt().coerceAtLeast(1)
                     for (i in startIdxX..endIdxX) {
                         val wx = i * minorStep
                         if (wx <= 0f || wx >= pageWidthUnits) continue
@@ -108,6 +108,72 @@ object PaperTemplateRenderer {
                     }
                 }
 
+                TemplateType.MILLIMETER -> {
+                    // Classic 3-tier technical millimeter grid: 1 mm faint, 5 mm medium, 10 mm major
+                    val step1mm = 10f
+                    val draw1mm = step1mm * scale >= minSpacingPx
+                    val draw5mm = 50f * scale >= minSpacingPx
+                    val subStrokePx = (0.55f * density).coerceAtLeast(0.75f)
+                    val medStrokePx = (0.85f * density).coerceAtLeast(1.05f)
+                    val subColor = palette.minorLine.copy(alpha = palette.minorLine.alpha * 0.65f)
+                    val topClip = top.coerceAtLeast(0f)
+                    val bottomClip = (top + heightPx).coerceAtMost(size.height)
+                    val leftClip = left.coerceAtLeast(0f)
+                    val rightClip = (left + widthPx).coerceAtMost(size.width)
+
+                    val startIdxX = floor(visWorldLeft / step1mm).toInt().coerceAtLeast(1)
+                    val endIdxX = ceil(visWorldRight / step1mm).toInt()
+                    for (i in startIdxX..endIdxX) {
+                        val wx = i * step1mm
+                        if (wx >= pageWidthUnits) continue
+                        val is10mm = (i % 10 == 0)
+                        val is5mm = !is10mm && (i % 5 == 0)
+                        if (!is10mm && !is5mm && !draw1mm) continue
+                        if (is5mm && !draw5mm) continue
+                        val sx = wx * scale + panX
+                        drawLine(
+                            color = when {
+                                is10mm -> palette.majorLine
+                                is5mm -> palette.minorLine
+                                else -> subColor
+                            },
+                            start = Offset(sx, topClip),
+                            end = Offset(sx, bottomClip),
+                            strokeWidth = when {
+                                is10mm -> majorStrokePx
+                                is5mm -> medStrokePx
+                                else -> subStrokePx
+                            },
+                        )
+                    }
+
+                    val startIdxY = floor(visWorldTop / step1mm).toInt().coerceAtLeast(1)
+                    val endIdxY = ceil(visWorldBottom / step1mm).toInt()
+                    for (j in startIdxY..endIdxY) {
+                        val wy = j * step1mm
+                        if (wy >= pageHeightUnits) continue
+                        val is10mm = (j % 10 == 0)
+                        val is5mm = !is10mm && (j % 5 == 0)
+                        if (!is10mm && !is5mm && !draw1mm) continue
+                        if (is5mm && !draw5mm) continue
+                        val sy = wy * scale + panY
+                        drawLine(
+                            color = when {
+                                is10mm -> palette.majorLine
+                                is5mm -> palette.minorLine
+                                else -> subColor
+                            },
+                            start = Offset(leftClip, sy),
+                            end = Offset(rightClip, sy),
+                            strokeWidth = when {
+                                is10mm -> majorStrokePx
+                                is5mm -> medStrokePx
+                                else -> subStrokePx
+                            },
+                        )
+                    }
+                }
+
                 TemplateType.DOT_5MM -> {
                     val step = 50f // 5 mm
                     val actualStep = if (step * scale >= minSpacingPx) step else step * 2f
@@ -134,7 +200,7 @@ object PaperTemplateRenderer {
                     }
                 }
 
-                TemplateType.LINED_8MM, TemplateType.CORNELL, TemplateType.VOCAB_2COL -> {
+                TemplateType.LINED_8MM -> {
                     val step = 80f // 8 mm
                     val topMargin = 200f // 20 mm
                     val leftMargin = 250f // 25 mm
@@ -161,6 +227,127 @@ object PaperTemplateRenderer {
                         start = Offset(marginSx, top.coerceAtLeast(0f)),
                         end = Offset(marginSx, (top + heightPx).coerceAtMost(size.height)),
                         strokeWidth = majorStrokePx,
+                    )
+                }
+
+                TemplateType.CORNELL -> {
+                    // Cornell Notes: top Title/Date header (25 mm), left Cue column (~30% width),
+                    // right 8 mm ruled Notes area, bottom Summary band (~18% height).
+                    val headerBottomWorld = 250f // 25 mm
+                    val summaryTopWorld = pageHeightUnits * 0.82f // bottom ~18%
+                    val cueDividerWorld = pageWidthUnits * 0.30f // left ~30%
+                    val dateDividerWorld = (pageWidthUnits - 450f).coerceAtLeast(cueDividerWorld + 200f)
+                    val noteStep = 80f // 8 mm
+                    val pageLeftClip = left.coerceAtLeast(0f)
+                    val pageRightClip = (left + widthPx).coerceAtMost(size.width)
+                    val headerSy = headerBottomWorld * scale + panY
+                    val summarySy = summaryTopWorld * scale + panY
+                    val cueSx = cueDividerWorld * scale + panX
+                    val dividerStrokePx = (1.35f * density).coerceAtLeast(1.75f)
+
+                    // Ruled lines inside right Notes area (headerBottom .. summaryTop)
+                    if (noteStep * scale >= minSpacingPx) {
+                        val notesStartX = cueSx.coerceAtLeast(pageLeftClip)
+                        val startNote = floor(((visWorldTop - headerBottomWorld).coerceAtLeast(0f)) / noteStep).toInt()
+                        val endNote = ceil((visWorldBottom.coerceAtMost(summaryTopWorld) - headerBottomWorld) / noteStep).toInt()
+                        for (j in startNote..endNote) {
+                            val wy = headerBottomWorld + j * noteStep
+                            if (wy <= headerBottomWorld || wy >= summaryTopWorld) continue
+                            val sy = wy * scale + panY
+                            drawLine(
+                                color = palette.minorLine,
+                                start = Offset(notesStartX, sy),
+                                end = Offset(pageRightClip, sy),
+                                strokeWidth = minorStrokePx,
+                            )
+                        }
+                        // Ruled lines inside bottom Summary band (full width)
+                        val startSum = floor(((visWorldTop - summaryTopWorld).coerceAtLeast(0f)) / noteStep).toInt()
+                        val endSum = ceil((visWorldBottom - summaryTopWorld) / noteStep).toInt()
+                        for (j in startSum..endSum) {
+                            val wy = summaryTopWorld + j * noteStep
+                            if (wy <= summaryTopWorld || wy >= pageHeightUnits) continue
+                            val sy = wy * scale + panY
+                            drawLine(
+                                color = palette.minorLine,
+                                start = Offset(pageLeftClip, sy),
+                                end = Offset(pageRightClip, sy),
+                                strokeWidth = minorStrokePx,
+                            )
+                        }
+                    }
+
+                    // Subtle Title / Date vertical split in top header band
+                    val dateSx = dateDividerWorld * scale + panX
+                    drawLine(
+                        color = palette.minorLine,
+                        start = Offset(dateSx, top.coerceAtLeast(0f)),
+                        end = Offset(dateSx, headerSy.coerceAtMost(size.height)),
+                        strokeWidth = minorStrokePx,
+                    )
+
+                    // Major structural Cornell dividers
+                    drawLine(
+                        color = palette.majorLine,
+                        start = Offset(pageLeftClip, headerSy),
+                        end = Offset(pageRightClip, headerSy),
+                        strokeWidth = dividerStrokePx,
+                    )
+                    drawLine(
+                        color = palette.majorLine,
+                        start = Offset(pageLeftClip, summarySy),
+                        end = Offset(pageRightClip, summarySy),
+                        strokeWidth = dividerStrokePx,
+                    )
+                    drawLine(
+                        color = palette.majorLine,
+                        start = Offset(cueSx, headerSy.coerceAtLeast(0f)),
+                        end = Offset(cueSx, summarySy.coerceAtMost(size.height)),
+                        strokeWidth = dividerStrokePx,
+                    )
+                }
+
+                TemplateType.VOCAB_2COL -> {
+                    // Two-Column Study / Languages: top header strip (18 mm), centered vertical divider,
+                    // crisp 9 mm ruled lines across both columns.
+                    val headerBottomWorld = 180f // 18 mm
+                    val lineStep = 90f // 9 mm
+                    val centerDividerWorld = pageWidthUnits * 0.5f
+                    val pageLeftClip = left.coerceAtLeast(0f)
+                    val pageRightClip = (left + widthPx).coerceAtMost(size.width)
+                    val headerSy = headerBottomWorld * scale + panY
+                    val centerSx = centerDividerWorld * scale + panX
+                    val dividerStrokePx = (1.35f * density).coerceAtLeast(1.75f)
+
+                    if (lineStep * scale >= minSpacingPx) {
+                        val startY = floor(((visWorldTop - headerBottomWorld).coerceAtLeast(0f)) / lineStep).toInt()
+                        val endY = ceil((visWorldBottom - headerBottomWorld) / lineStep).toInt()
+                        for (j in startY..endY) {
+                            val wy = headerBottomWorld + j * lineStep
+                            if (wy <= headerBottomWorld || wy >= pageHeightUnits) continue
+                            val sy = wy * scale + panY
+                            drawLine(
+                                color = palette.minorLine,
+                                start = Offset(pageLeftClip, sy),
+                                end = Offset(pageRightClip, sy),
+                                strokeWidth = minorStrokePx,
+                            )
+                        }
+                    }
+
+                    // Top header divider
+                    drawLine(
+                        color = palette.majorLine,
+                        start = Offset(pageLeftClip, headerSy),
+                        end = Offset(pageRightClip, headerSy),
+                        strokeWidth = dividerStrokePx,
+                    )
+                    // Centered vertical column divider
+                    drawLine(
+                        color = palette.majorLine,
+                        start = Offset(centerSx, top.coerceAtLeast(0f)),
+                        end = Offset(centerSx, (top + heightPx).coerceAtMost(size.height)),
+                        strokeWidth = dividerStrokePx,
                     )
                 }
 

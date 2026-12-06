@@ -8,6 +8,7 @@ import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import com.archnote.core.database.dao.MediaDao
 import com.archnote.core.database.dao.NotebookDao
+import com.archnote.core.database.dao.OpenTabDao
 import com.archnote.core.database.dao.PageContentDao
 import com.archnote.core.database.dao.PageDao
 import com.archnote.core.database.dao.PenSlotDao
@@ -96,6 +97,7 @@ abstract class ArchNoteDatabase : RoomDatabase() {
     abstract fun pageContentDao(): PageContentDao
     abstract fun penSlotDao(): PenSlotDao
     abstract fun mediaDao(): MediaDao
+    abstract fun openTabDao(): OpenTabDao
 }
 
 object DatabaseSeedFactory {
@@ -306,4 +308,5 @@ object DatabaseModule {
     @Provides fun providePageContentDao(db: ArchNoteDatabase): PageContentDao = db.pageContentDao()
     @Provides fun providePenSlotDao(db: ArchNoteDatabase): PenSlotDao = db.penSlotDao()
     @Provides fun provideMediaDao(db: ArchNoteDatabase): MediaDao = db.mediaDao()
+    @Provides fun provideOpenTabDao(db: ArchNoteDatabase): OpenTabDao = db.openTabDao()
 }

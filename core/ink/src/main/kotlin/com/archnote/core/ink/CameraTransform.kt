@@ -524,6 +524,59 @@ class CameraState(
         settledVersion++
     }
 
+    /**
+     * Computes the fit-to-width zoom factor for the current viewport and page width.
+     */
+    fun computeFitZoom(
+        viewportWidth: Float,
+        pageWidthUnits: Float = WorldUnits.A4_WIDTH_UNITS,
+        horizontalPaddingPx: Float = 48f,
+    ): Float {
+        if (viewportWidth <= 0f || pageWidthUnits <= 0f) return 1.0f
+        val safePxPerUnit = pxPerUnit.coerceAtLeast(PageViewportTransform.MIN_SCALE)
+        val availableWidth = (viewportWidth - horizontalPaddingPx * 2f).coerceAtLeast(100f)
+        return (availableWidth / (pageWidthUnits * safePxPerUnit)).coerceIn(MIN_ZOOM, MAX_ZOOM)
+    }
+
+    /**
+     * Returns `(atLeftBoundary, atRightBoundary)` for zoomed-in overscroll page-turn detection.
+     */
+    fun horizontalBoundaryFlags(
+        viewportWidth: Float,
+        pageWidthUnits: Float = WorldUnits.A4_WIDTH_UNITS,
+        tolerancePx: Float = 6f,
+    ): Pair<Boolean, Boolean> {
+        if (viewportWidth <= 0f || pageWidthUnits <= 0f) return true to true
+        val pageScreenW = pageWidthUnits * worldToScreenScale
+        if (pageScreenW <= viewportWidth) return true to true
+        val padX = PageViewportTransform.DEFAULT_ZOOMED_EDGE_PADDING_PX.coerceIn(0f, viewportWidth * 0.08f)
+        val maxPanX = padX
+        val minPanX = viewportWidth - pageScreenW - padX
+        val atLeft = panX >= maxPanX - tolerancePx
+        val atRight = panX <= minPanX + tolerancePx
+        return atLeft to atRight
+    }
+
+    /**
+     * Restores an explicit camera pose (e.g. when switching between open notebook tabs).
+     */
+    fun restorePose(
+        pageId: String,
+        targetZoom: Float,
+        targetPanX: Float,
+        targetPanY: Float,
+    ) {
+        val clampedZoom = targetZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        zoom = clampedZoom
+        panX = targetPanX
+        panY = targetPanY
+        if (pageId.isNotEmpty()) {
+            lastInitializedPageKey = pageId
+            posesByPageId[pageId] = SavedPose(clampedZoom, targetPanX, targetPanY)
+        }
+        settledVersion++
+    }
+
     fun toggleFitWidth(
         viewportWidth: Float,
         viewportHeight: Float,
