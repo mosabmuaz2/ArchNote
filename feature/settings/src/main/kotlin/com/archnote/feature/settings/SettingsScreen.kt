@@ -513,9 +513,9 @@ fun SettingsScreen(
                 }
 
                 val modelStatusLabel = when (mathModelStatus) {
-                    MathModelStatus.NotDownloaded -> "Not Downloaded (~20 MB Wi-Fi download)"
-                    MathModelStatus.Downloading -> "Downloading en-US model…"
-                    MathModelStatus.Ready -> "Ready Offline"
+                    MathModelStatus.NotDownloaded -> "Not Downloaded"
+                    MathModelStatus.Downloading -> "Downloading..."
+                    MathModelStatus.Ready -> "Ready"
                     is MathModelStatus.Error -> (mathModelStatus as MathModelStatus.Error).message
                 }
                 Row(
@@ -525,7 +525,7 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Offline Math Model (en-US)",
+                            text = "Offline Math & Handwriting Model",
                             style = ArchNoteTypography.bodyLarge,
                             color = colors.onSurface,
                         )
@@ -535,34 +535,38 @@ fun SettingsScreen(
                             color = if (mathModelStatus == MathModelStatus.Ready) colors.primary else colors.onSurfaceVariant,
                         )
                     }
-                    if (mathModelStatus != MathModelStatus.Ready) {
-                        Spacer(Modifier.size(12.dp))
-                        val isDownloading = mathModelStatus == MathModelStatus.Downloading
-                        val btnShape = RoundedCornerShape(ArchNoteRadius.radiusSm)
-                        Box(
-                            modifier = Modifier
-                                .height(48.dp)
-                                .clip(btnShape)
-                                .background(if (isDownloading) colors.desk else colors.primaryContainer)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (isDownloading) colors.outlineHairline else colors.primary,
-                                    shape = btnShape,
-                                )
-                                .clickable(enabled = !isDownloading) { viewModel.downloadMathModel() }
-                                .padding(horizontal = 16.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = when {
-                                    isDownloading -> "Downloading…"
-                                    mathModelStatus is MathModelStatus.Error -> "Retry"
-                                    else -> "Download"
-                                },
-                                style = ArchNoteTypography.labelMedium,
-                                color = if (isDownloading) colors.onSurfaceVariant else colors.onPrimaryContainer,
+                    Spacer(Modifier.size(12.dp))
+                    val isDownloading = mathModelStatus == MathModelStatus.Downloading
+                    val isReady = mathModelStatus == MathModelStatus.Ready
+                    val btnShape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+                    Box(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(btnShape)
+                            .background(if (isDownloading || isReady) colors.desk else colors.primaryContainer)
+                            .border(
+                                width = 1.dp,
+                                color = if (isDownloading || isReady) colors.outlineHairline else colors.primary,
+                                shape = btnShape,
                             )
-                        }
+                            .clickable(enabled = !isDownloading) { viewModel.downloadMathModel() }
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = when {
+                                isDownloading -> "Downloading..."
+                                isReady -> "Redownload"
+                                mathModelStatus is MathModelStatus.Error -> "Retry"
+                                else -> "Download"
+                            },
+                            style = ArchNoteTypography.labelMedium,
+                            color = when {
+                                isDownloading -> colors.onSurfaceVariant
+                                isReady -> colors.onSurface
+                                else -> colors.onPrimaryContainer
+                            },
+                        )
                     }
                 }
             }

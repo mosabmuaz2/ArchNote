@@ -88,6 +88,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -423,11 +424,6 @@ fun EditorScreen(
                     onCopyText = copyTextToSystemClipboard,
                     onCopyPng = copySelectionAsPng,
                 )
-                OfflineMathModelBannerOverlay(
-                    viewModel = viewModel,
-                    chromeHolder = chromeHolder,
-                    chromeBoundsRegistry = chromeBoundsRegistry,
-                )
             }
 
             // Sibling 2: Paper-First Chrome Overlay (reads ONLY chromeState & ChromeStateHolder)
@@ -635,37 +631,6 @@ fun EditorScreen(
                             .widthIn(max = slotWidthDp)
                             .heightIn(max = slotHeightDp)
                             .registerChromeBounds(chromeBoundsRegistry, "text_format_bar"),
-                    )
-                }
-            }
-
-            // Sibling 3: Transient Zoom Percentage Pill (isolated via derivedStateOf, auto-fades after 1.5s)
-            ZoomIndicatorPill(
-                cameraState = cameraState,
-                chromeBoundsRegistry = chromeBoundsRegistry,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(top = ArchNoteSpacing.topBarHeight + ArchNoteSpacing.space3),
-            )
-
-            // Sibling 4: Brief status message pill (e.g. "No image found in clipboard")
-            val msg = chromeStateForOverlay.transientMessage
-            if (msg != null) {
-                val colors = LocalArchNoteColors.current
-                ArchNoteGlassSurface(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(top = ArchNoteSpacing.topBarHeight + 52.dp),
-                    shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
-                    surfaceColor = colors.surfacePopover,
-                ) {
-                    Text(
-                        text = msg,
-                        style = ArchNoteTypography.labelMedium,
-                        color = colors.onSurface,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                 }
             }
@@ -1244,109 +1209,149 @@ private fun EditorChromeOverlay(
     val topBarRetreatPx = with(density) { (combinedTopChromeHeight + 24.dp).toPx() }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Floating Top Chrome: Multi-Tab Bar + Top Bar (retreats & recalls together with the dock per §4.7)
+        // Flow-Stacked Top Chrome: Multi-Tab Bar + Top Action Bar + Transient Banners (Zero Overlap Guaranteed)
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .zIndex(10f)
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(top = ArchNoteSpacing.space2, start = ArchNoteSpacing.space4, end = ArchNoteSpacing.space4)
-                .graphicsLayer {
-                    translationY = -(1f - dockProgress) * topBarRetreatPx
-                    alpha = dockAlpha.coerceIn(0f, 1f)
-                }
-                .then(
-                    if (!isRetreated) Modifier.registerChromeBounds(chromeBoundsRegistry, "top_bar") else Modifier,
-                ),
+                .padding(top = ArchNoteSpacing.space2, start = ArchNoteSpacing.space4, end = ArchNoteSpacing.space4),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (showTabBar) {
-                NotebookTabBar(
-                    tabsState = tabsState,
-                    onSelectTab = { nbId ->
-                        chromeHolder.onChromeInteraction()
-                        chromeHolder.dismissSurface()
-                        viewModel.selectTab(nbId)
-                    },
-                    onCloseTab = { nbId ->
-                        chromeHolder.onChromeInteraction()
-                        chromeHolder.dismissSurface()
-                        if (viewModel.closeTab(nbId)) {
+            Column(
+                modifier = Modifier
+                    .graphicsLayer {
+                        translationY = -(1f - dockProgress) * topBarRetreatPx
+                        alpha = dockAlpha.coerceIn(0f, 1f)
+                    }
+                    .then(
+                        if (!isRetreated) Modifier.registerChromeBounds(chromeBoundsRegistry, "top_bar") else Modifier,
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (showTabBar) {
+                    NotebookTabBar(
+                        tabsState = tabsState,
+                        onSelectTab = { nbId ->
+                            chromeHolder.onChromeInteraction()
+                            chromeHolder.dismissSurface()
+                            viewModel.selectTab(nbId)
+                        },
+                        onCloseTab = { nbId ->
+                            chromeHolder.onChromeInteraction()
+                            chromeHolder.dismissSurface()
+                            if (viewModel.closeTab(nbId)) {
+                                onNavigateBack()
+                            }
+                        },
+                        onOpenTabPicker = {
+                            chromeHolder.toggleSurface(TransientSurface.TabPicker)
+                        },
+                        onNavigateHome = {
+                            chromeHolder.onChromeInteraction()
                             onNavigateBack()
-                        }
-                    },
-                    onOpenTabPicker = {
-                        chromeHolder.toggleSurface(TransientSurface.TabPicker)
-                    },
-                    onNavigateHome = {
+                        },
+                    )
+                }
+
+                EditorTopBar(
+                    state = state,
+                    isCompact = isCompact,
+                    onBack = {
                         chromeHolder.onChromeInteraction()
                         onNavigateBack()
+                    },
+                    onUndo = {
+                        chromeHolder.onChromeInteraction()
+                        viewModel.undo()
+                    },
+                    onRedo = {
+                        chromeHolder.onChromeInteraction()
+                        viewModel.redo()
+                    },
+                    onPaste = {
+                        chromeHolder.onChromeInteraction()
+                        onUniversalPaste()
+                    },
+                    onPaperClick = { chromeHolder.toggleSurface(TransientSurface.PaperAndTemplate) },
+                    onPageIndicatorClick = { chromeHolder.toggleSurface(TransientSurface.PageMenu) },
+                    onOpenPageManager = {
+                        chromeHolder.onChromeInteraction()
+                        chromeHolder.dismissSurface()
+                        showPageManagerGrid = true
+                    },
+                    onPrevPage = {
+                        chromeHolder.onChromeInteraction()
+                        viewModel.goToPage(state.pageIndex - 1)
+                    },
+                    onNextPage = {
+                        chromeHolder.onChromeInteraction()
+                        viewModel.goToPage(state.pageIndex + 1)
+                    },
+                    onAddPage = {
+                        chromeHolder.onChromeInteraction()
+                        viewModel.addNewPage()
+                    },
+                    onExportPdf = {
+                        chromeHolder.onChromeInteraction()
+                        onExportPdf()
+                    },
+                    onOpenBookmarksOutline = {
+                        chromeHolder.toggleSurface(TransientSurface.BookmarksOutline)
+                    },
+                    onToggleDocumentSearch = {
+                        chromeHolder.onChromeInteraction()
+                        chromeHolder.dismissSurface()
+                        viewModel.toggleDocumentSearch()
+                    },
+                    onToggleWritingLock = {
+                        chromeHolder.onChromeInteraction()
+                        chromeHolder.dismissSurface()
+                        viewModel.setWritingLockActive(true)
+                    },
+                    onMoreMenuClick = {
+                        chromeHolder.toggleSurface(TransientSurface.MoreMenu)
+                    },
+                    onOpenSettings = {
+                        chromeHolder.onChromeInteraction()
+                        onOpenSettings()
                     },
                 )
             }
 
-            EditorTopBar(
+            // Flow-stacked Offline Math Solver Model banner (zero overlap, proper click priority)
+            OfflineMathModelBanner(
                 state = state,
-                isCompact = isCompact,
-                onBack = {
-                    chromeHolder.onChromeInteraction()
-                    onNavigateBack()
-                },
-                onUndo = {
-                    chromeHolder.onChromeInteraction()
-                    viewModel.undo()
-                },
-                onRedo = {
-                    chromeHolder.onChromeInteraction()
-                    viewModel.redo()
-                },
-                onPaste = {
-                    chromeHolder.onChromeInteraction()
-                    onUniversalPaste()
-                },
-                onPaperClick = { chromeHolder.toggleSurface(TransientSurface.PaperAndTemplate) },
-                onPageIndicatorClick = { chromeHolder.toggleSurface(TransientSurface.PageMenu) },
-                onOpenPageManager = {
-                    chromeHolder.onChromeInteraction()
-                    chromeHolder.dismissSurface()
-                    showPageManagerGrid = true
-                },
-                onPrevPage = {
-                    chromeHolder.onChromeInteraction()
-                    viewModel.goToPage(state.pageIndex - 1)
-                },
-                onNextPage = {
-                    chromeHolder.onChromeInteraction()
-                    viewModel.goToPage(state.pageIndex + 1)
-                },
-                onAddPage = {
-                    chromeHolder.onChromeInteraction()
-                    viewModel.addNewPage()
-                },
-                onExportPdf = {
-                    chromeHolder.onChromeInteraction()
-                    onExportPdf()
-                },
-                onOpenBookmarksOutline = {
-                    chromeHolder.toggleSurface(TransientSurface.BookmarksOutline)
-                },
-                onToggleDocumentSearch = {
-                    chromeHolder.onChromeInteraction()
-                    chromeHolder.dismissSurface()
-                    viewModel.toggleDocumentSearch()
-                },
-                onToggleWritingLock = {
-                    chromeHolder.onChromeInteraction()
-                    chromeHolder.dismissSurface()
-                    viewModel.setWritingLockActive(true)
-                },
-                onMoreMenuClick = {
-                    chromeHolder.toggleSurface(TransientSurface.MoreMenu)
-                },
-                onOpenSettings = {
-                    chromeHolder.onChromeInteraction()
-                    onOpenSettings()
-                },
+                chromeHolder = chromeHolder,
+                chromeBoundsRegistry = chromeBoundsRegistry,
+                onDownload = viewModel::downloadMathModel,
+                onDismiss = viewModel::dismissMathModelBanner,
+            )
+
+            // Flow-stacked transient status message pill (e.g. "No image found in clipboard")
+            val transientMsg = state.transientMessage
+            if (transientMsg != null) {
+                val colors = LocalArchNoteColors.current
+                ArchNoteGlassSurface(
+                    modifier = Modifier.zIndex(12f),
+                    shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+                    surfaceColor = colors.surfacePopover,
+                ) {
+                    Text(
+                        text = transientMsg,
+                        style = ArchNoteTypography.labelMedium,
+                        color = colors.onSurface,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+            }
+
+            // Flow-stacked transient zoom percentage pill (isolated via derivedStateOf, auto-fades after 1.5s)
+            ZoomIndicatorPill(
+                cameraState = cameraState,
+                chromeBoundsRegistry = chromeBoundsRegistry,
             )
         }
 
@@ -2663,101 +2668,100 @@ private class ViewportSizeHolder {
 }
 
 @Composable
-private fun OfflineMathModelBannerOverlay(
-    viewModel: EditorViewModel,
+private fun OfflineMathModelBanner(
+    state: EditorChromeUiState,
     chromeHolder: ChromeStateHolder,
     chromeBoundsRegistry: ChromeBoundsRegistry,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
-    val status = chromeState.mathModelStatus
-    val visible = chromeState.workspaceMode == WorkspaceMode.ENGINEERING &&
-        chromeState.settings.autoMathSolverEnabled &&
+    val status = state.mathModelStatus
+    val visible = state.workspaceMode == WorkspaceMode.ENGINEERING &&
+        state.settings.autoMathSolverEnabled &&
         status != MathModelStatus.Ready &&
-        !chromeState.isMathBannerDismissedForSession &&
+        !state.isMathBannerDismissedForSession &&
         chromeHolder.activeSurface == null &&
         chromeHolder.dockVisibility == DockVisibility.VISIBLE &&
-        chromeState.editingTextBox == null &&
-        chromeState.croppingImage == null &&
-        chromeState.mathSuggestion == null &&
-        chromeState.transientMessage == null
+        state.editingTextBox == null &&
+        state.croppingImage == null &&
+        state.mathSuggestion == null &&
+        state.transientMessage == null
 
     if (!visible) return
 
     val colors = LocalArchNoteColors.current
     val isDownloading = status == MathModelStatus.Downloading
     val statusLabel = when (status) {
-        MathModelStatus.NotDownloaded -> "Offline Math Solver (en-US, ~20 MB)"
+        MathModelStatus.NotDownloaded -> "Offline Math Solver Model (~20 MB)"
         MathModelStatus.Downloading -> "Downloading offline math model…"
         is MathModelStatus.Error -> status.message
         MathModelStatus.Ready -> ""
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        ArchNoteGlassSurface(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(top = ArchNoteSpacing.topBarHeight + ArchNoteSpacing.space3, start = 16.dp, end = 16.dp)
-                .registerChromeBounds(chromeBoundsRegistry, "math_model_banner"),
-            shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
-            surfaceColor = colors.surfacePopover,
-            elevation = 8.dp,
+    ArchNoteGlassSurface(
+        modifier = Modifier
+            .zIndex(12f)
+            .registerChromeBounds(chromeBoundsRegistry, "math_model_banner"),
+        shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+        surfaceColor = colors.surfacePopover,
+        elevation = 8.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    imageVector = ArchNoteIcons.MathEquals,
-                    contentDescription = null,
-                    tint = colors.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = statusLabel,
-                    style = ArchNoteTypography.labelMedium,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                )
-                if (!isDownloading) {
-                    val actionShape = RoundedCornerShape(ArchNoteRadius.radiusSm)
-                    Row(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .background(colors.primaryContainer, actionShape)
-                            .border(1.dp, colors.primary, actionShape)
-                            .clickable { viewModel.downloadMathModel() }
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = ArchNoteIcons.Download,
-                            contentDescription = null,
-                            tint = colors.onPrimaryContainer,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = if (status is MathModelStatus.Error) "Retry" else "Download",
-                            style = ArchNoteTypography.labelSmall,
-                            color = colors.onPrimaryContainer,
-                        )
-                    }
-                }
-                Box(
+            Icon(
+                imageVector = ArchNoteIcons.MathEquals,
+                contentDescription = null,
+                tint = colors.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = statusLabel,
+                style = ArchNoteTypography.labelMedium,
+                color = colors.onSurface,
+                maxLines = 1,
+            )
+            if (!isDownloading) {
+                val actionShape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+                Row(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clickable { viewModel.dismissMathModelBanner() },
-                    contentAlignment = Alignment.Center,
+                        .height(34.dp)
+                        .clip(actionShape)
+                        .background(colors.primaryContainer, actionShape)
+                        .border(1.dp, colors.primary, actionShape)
+                        .clickable(onClick = onDownload)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Icon(
-                        imageVector = ArchNoteIcons.Close,
-                        contentDescription = "Dismiss offline math banner",
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
+                        imageVector = ArchNoteIcons.Download,
+                        contentDescription = null,
+                        tint = colors.onPrimaryContainer,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = if (status is MathModelStatus.Error) "Retry" else "Download",
+                        style = ArchNoteTypography.labelSmall,
+                        color = colors.onPrimaryContainer,
                     )
                 }
+            }
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = ArchNoteIcons.Close,
+                    contentDescription = "Dismiss offline math banner",
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
     }
