@@ -26,6 +26,7 @@ espresso = "3.6.1"
 robolectric = "4.14.1"
 mlkitDigitalInk = "19.0.0"
 mxparser = "6.1.0"
+pdfboxAndroid = "2.0.27.0"
 
 [libraries]
 # Core Android / Kotlin
@@ -104,6 +105,9 @@ androidx-test-espresso-core = { module = "androidx.test.espresso:espresso-core",
 # Offline Math & Handwriting Recognition (Phase 4A)
 mlkit-digital-ink = { module = "com.google.mlkit:digital-ink-recognition", version.ref = "mlkitDigitalInk" }
 mxparser = { module = "org.mariuszgromada.math:MathParser.org-mXparser", version.ref = "mxparser" }
+
+# Non-Flattening Vector PDF Export (Phase 5B, ADR-08)
+pdfbox-android = { module = "com.tom-roush:pdfbox-android", version.ref = "pdfboxAndroid" }
 
 [bundles]
 ink-runtime = [

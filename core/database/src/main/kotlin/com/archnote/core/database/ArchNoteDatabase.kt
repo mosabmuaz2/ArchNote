@@ -6,11 +6,14 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.archnote.core.database.dao.MediaDao
 import com.archnote.core.database.dao.NotebookDao
 import com.archnote.core.database.dao.OpenTabDao
 import com.archnote.core.database.dao.PageContentDao
 import com.archnote.core.database.dao.PageDao
+import com.archnote.core.database.dao.PdfDocumentDao
 import com.archnote.core.database.dao.PenSlotDao
 import com.archnote.core.database.dao.SubjectDao
 import com.archnote.core.database.entity.ImageEntity
@@ -86,7 +89,7 @@ class FloatArrayConverter {
         OrganizerKeywordEntity::class,
         OrganizerEventEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 @TypeConverters(FloatArrayConverter::class)
@@ -98,6 +101,15 @@ abstract class ArchNoteDatabase : RoomDatabase() {
     abstract fun penSlotDao(): PenSlotDao
     abstract fun mediaDao(): MediaDao
     abstract fun openTabDao(): OpenTabDao
+    abstract fun pdfDocumentDao(): PdfDocumentDao
+
+    companion object {
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pages ADD COLUMN pdf_asset_path TEXT DEFAULT NULL")
+            }
+        }
+    }
 }
 
 object DatabaseSeedFactory {
@@ -299,6 +311,7 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): ArchNoteDatabase =
         Room.databaseBuilder(context, ArchNoteDatabase::class.java, "archnote.db")
+            .addMigrations(ArchNoteDatabase.MIGRATION_1_2)
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .build()
 
@@ -309,4 +322,5 @@ object DatabaseModule {
     @Provides fun providePenSlotDao(db: ArchNoteDatabase): PenSlotDao = db.penSlotDao()
     @Provides fun provideMediaDao(db: ArchNoteDatabase): MediaDao = db.mediaDao()
     @Provides fun provideOpenTabDao(db: ArchNoteDatabase): OpenTabDao = db.openTabDao()
+    @Provides fun providePdfDocumentDao(db: ArchNoteDatabase): PdfDocumentDao = db.pdfDocumentDao()
 }

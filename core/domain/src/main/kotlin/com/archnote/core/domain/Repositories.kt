@@ -11,6 +11,12 @@ import com.archnote.core.model.TriangleLabelOutputMode
 import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
 import com.archnote.core.model.PaperType
+import com.archnote.core.model.PdfExportProgress
+import com.archnote.core.model.PdfImportPreview
+import com.archnote.core.model.PdfImportRequest
+import com.archnote.core.model.PdfImportResult
+import com.archnote.core.model.PdfMarginExpansionMode
+import com.archnote.core.model.PdfMarginPattern
 import com.archnote.core.model.PenSlot
 import com.archnote.core.model.PersistedOpenTab
 import com.archnote.core.model.PressureSensitivity
@@ -45,6 +51,12 @@ interface NotebookRepository {
     suspend fun deletePage(pageId: String)
     suspend fun updatePageTemplate(pageId: String, template: TemplateType)
     suspend fun updatePagePaperOverride(pageId: String, paperType: PaperType?)
+    suspend fun updatePageMargins(
+        pageId: String,
+        marginRightUnits: Float,
+        marginBottomUnits: Float,
+        template: TemplateType,
+    )
     suspend fun ensureSeeded(): String
 }
 
@@ -120,4 +132,18 @@ interface AppClipboardStore {
     fun set(entry: InternalClipboardEntry)
     fun clear()
     fun current(): InternalClipboardEntry?
+}
+
+interface PdfRepository {
+    suspend fun inspectPdfUri(uriString: String): Result<PdfImportPreview>
+    suspend fun importPdf(
+        request: PdfImportRequest,
+        onProgress: (String) -> Unit = {},
+    ): Result<PdfImportResult>
+    suspend fun exportNotebookToPdf(
+        notebookId: String,
+        destinationUriString: String,
+        onProgress: (PdfExportProgress) -> Unit = {},
+    ): Result<Int>
+    fun resolvePdfAbsolutePath(pdfAssetPath: String?): String?
 }

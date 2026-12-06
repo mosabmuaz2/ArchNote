@@ -312,6 +312,7 @@ data class Notebook(
     val alwaysLight: Boolean,
     val defaultTemplate: TemplateType,
     val workspaceMode: WorkspaceMode,
+    val sourcePdfId: String? = null,
     val isQuickNote: Boolean,
     val isArchived: Boolean,
     val createdAt: Long,
@@ -327,11 +328,35 @@ data class Page(
     val paperOverride: PaperType?,
     val widthUnits: Float = WorldUnits.A4_WIDTH_UNITS,
     val heightUnits: Float = WorldUnits.A4_HEIGHT_UNITS,
+    val pdfId: String? = null,
+    val pdfAssetPath: String? = null,
+    val pdfPageIndex: Int? = null,
+    val marginRightUnits: Float = 0f,
+    val marginBottomUnits: Float = 0f,
     val nextZIndex: Long = 1L,
     val contentVersion: Long = 0L,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
-)
+) {
+    val isPdfBacked: Boolean
+        get() = !pdfAssetPath.isNullOrBlank() && pdfPageIndex != null
+
+    val logicalWidthUnits: Float
+        get() = widthUnits + marginRightUnits.coerceAtLeast(0f)
+
+    val logicalHeightUnits: Float
+        get() = heightUnits + marginBottomUnits.coerceAtLeast(0f)
+
+    val marginExpansionMode: PdfMarginExpansionMode
+        get() = PdfPageLayoutMath.detectMode(marginRightUnits, marginBottomUnits)
+
+    fun pdfLayout(): PdfPageLayout = PdfPageLayoutMath.fromBaseAndMargins(
+        slideWidthUnits = widthUnits,
+        slideHeightUnits = heightUnits,
+        marginRightUnits = marginRightUnits,
+        marginBottomUnits = marginBottomUnits,
+    )
+}
 
 data class PersistedOpenTab(
     val notebookId: String,

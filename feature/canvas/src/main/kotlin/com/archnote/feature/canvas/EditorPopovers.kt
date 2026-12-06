@@ -73,6 +73,8 @@ import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.PaperType
+import com.archnote.core.model.PdfMarginExpansionMode
+import com.archnote.core.model.PdfMarginPattern
 import com.archnote.core.model.PenSlot
 import com.archnote.core.model.PressureSensitivity
 import com.archnote.core.model.TemplateType
@@ -470,6 +472,9 @@ fun PaperAndTemplatePopover(
     currentTemplate: TemplateType,
     onSelectPaper: (PaperType) -> Unit,
     onSelectTemplate: (TemplateType) -> Unit,
+    isPdfPage: Boolean = false,
+    pdfMarginMode: PdfMarginExpansionMode = PdfMarginExpansionMode.ORIGINAL,
+    onSelectPdfMargin: (PdfMarginExpansionMode, PdfMarginPattern) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
@@ -524,6 +529,38 @@ fun PaperAndTemplatePopover(
                             maxLines = 1,
                             softWrap = false,
                         )
+                    }
+                }
+            }
+
+            if (isPdfPage) {
+                val currentPattern = PdfMarginPattern.fromTemplate(currentTemplate)
+                Text("PDF Margin Expansion", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PdfMarginExpansionMode.entries.forEach { mode ->
+                        CompactChip(
+                            label = mode.shortLabel,
+                            selected = mode == pdfMarginMode,
+                            onClick = { onSelectPdfMargin(mode, currentPattern) },
+                        )
+                    }
+                }
+                if (pdfMarginMode != PdfMarginExpansionMode.ORIGINAL) {
+                    Text("Margin Pattern", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PdfMarginPattern.entries.forEach { pattern ->
+                            CompactChip(
+                                label = pattern.displayName,
+                                selected = pattern == currentPattern,
+                                onClick = { onSelectPdfMargin(pdfMarginMode, pattern) },
+                            )
+                        }
                     }
                 }
             }

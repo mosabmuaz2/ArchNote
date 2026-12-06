@@ -1,5 +1,7 @@
 package com.archnote.feature.library
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,13 +30,17 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -57,9 +64,16 @@ import com.archnote.core.designsystem.ArchNoteSpacing
 import com.archnote.core.designsystem.ArchNoteTypography
 import com.archnote.core.designsystem.LocalArchNoteColors
 import com.archnote.core.designsystem.PaperPalettes
+import com.archnote.core.designsystem.PdfExportCompletedDialog
+import com.archnote.core.designsystem.PdfExportProgressDialog
+import com.archnote.core.designsystem.PdfImportConfigDialog
 import com.archnote.core.domain.NotebookRepository
+import com.archnote.core.domain.PdfRepository
 import com.archnote.core.model.Notebook
 import com.archnote.core.model.PaperType
+import com.archnote.core.model.PdfExportProgress
+import com.archnote.core.model.PdfImportPreview
+import com.archnote.core.model.PdfImportRequest
 import com.archnote.core.model.SeedIds
 import com.archnote.core.model.Subject
 import com.archnote.core.model.TemplateType
@@ -92,11 +106,18 @@ data class LibraryUiState(
     val subjects: ImmutableList<Subject> = persistentListOf(),
     val selectedSubjectId: String? = null,
     val notebooks: ImmutableList<Notebook> = persistentListOf(),
+    val pdfImportPreview: PdfImportPreview? = null,
+    val isImportingPdf: Boolean = false,
+    val pdfImportStatusText: String? = null,
+    val pdfExportProgress: PdfExportProgress? = null,
+    val completedPdfExportUri: String? = null,
+    val statusMessage: String? = null,
 )
 
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val notebookRepository: NotebookRepository,
+    private val pdfRepository: PdfRepository,
 ) : ViewModel() {
 
     private val _selectedSubjectId = MutableStateFlow<String?>(null)
@@ -175,6 +196,100 @@ class LibraryViewModel @Inject constructor(
     fun deleteNotebook(notebookId: String) {
         viewModelScope.launch { notebookRepository.deleteNotebook(notebookId) }
     }
+
+    fun inspectPdfForImport(uriString: String) {
+        viewModelScope.launch {
+            val result = pdfRepository.inspectPdfUri(uriString)
+            result.onSuccess { preview ->
+                _uiState.update { it.copy(pdfImportPreview = preview) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = err.message ?: "Could not open PDF.") }
+            }
+        }
+    }
+
+    fun dismissPdfImportDialog() {
+        _uiState.update {
+            it.copy(
+                pdfImportPreview = null,
+                isImportingPdf = false,
+                pdfImportStatusText = null,
+            )
+        }
+    }
+
+    fun confirmPdfImport(request: PdfImportRequest, onImported: (String) -> Unit) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isImportingPdf = true,
+                    pdfImportStatusText = "Importing PDF…",
+                )
+            }
+            val result = pdfRepository.importPdf(request) { status ->
+                _uiState.update { it.copy(pdfImportStatusText = status) }
+            }
+            result.onSuccess { imported ->
+                _uiState.update {
+                    it.copy(
+                        pdfImportPreview = null,
+                        isImportingPdf = false,
+                        pdfImportStatusText = null,
+                    )
+                }
+                onImported(imported.notebookId)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isImportingPdf = false,
+                        pdfImportStatusText = null,
+                        statusMessage = err.message ?: "PDF import failed.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportNotebookToPdf(notebookId: String, destinationUriString: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    pdfExportProgress = PdfExportProgress(0, 1, "Preparing PDF export…"),
+                    completedPdfExportUri = null,
+                )
+            }
+            val result = pdfRepository.exportNotebookToPdf(
+                notebookId = notebookId,
+                destinationUriString = destinationUriString,
+            ) { progress ->
+                _uiState.update { it.copy(pdfExportProgress = progress) }
+            }
+            result.onSuccess { count ->
+                _uiState.update {
+                    it.copy(
+                        pdfExportProgress = null,
+                        completedPdfExportUri = destinationUriString,
+                        statusMessage = "Exported $count pages as vector PDF",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        pdfExportProgress = null,
+                        statusMessage = err.message ?: "PDF export failed.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissPdfExportCompleted() {
+        _uiState.update { it.copy(completedPdfExportUri = null) }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
 }
 
 /**
@@ -189,16 +304,44 @@ fun LibraryScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = LocalArchNoteColors.current
+    val context = LocalContext.current
     val widthClass = currentWindowAdaptiveInfo().windowSizeClass.windowWidthSizeClass
     val showSidePane = widthClass != WindowWidthSizeClass.COMPACT
 
     var renamingNotebook by remember { mutableStateOf<Notebook?>(null) }
     var deletingNotebook by remember { mutableStateOf<Notebook?>(null) }
+    var pendingExportNotebookId by remember { mutableStateOf<String?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.statusMessage) {
+        val msg = state.statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearStatusMessage()
+    }
+
+    val pdfImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.inspectPdfForImport(uri.toString())
+        }
+    }
+
+    val pdfExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri ->
+        val nbId = pendingExportNotebookId
+        pendingExportNotebookId = null
+        if (uri != null && nbId != null) {
+            viewModel.exportNotebookToPdf(nbId, uri.toString())
+        }
+    }
 
     val subjectsById = remember(state.subjects) { state.subjects.associateBy { it.id } }
 
     Scaffold(
         containerColor = colors.desk,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         floatingActionButton = {
             // The ONLY FAB in ArchNote (DESIGN_SYSTEM §4.9)
             FloatingActionButton(
@@ -252,13 +395,30 @@ fun LibraryScreen(
                         style = ArchNoteTypography.titleLarge,
                         color = colors.onSurface,
                     )
-                    if (!showSidePane) {
-                        IconButton(onClick = onOpenSettings) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { pdfImportLauncher.launch(arrayOf("application/pdf")) },
+                            shape = RoundedCornerShape(ArchNoteRadius.radiusSm),
+                        ) {
                             Icon(
-                                imageVector = ArchNoteIcons.Settings,
-                                contentDescription = "Settings",
-                                tint = colors.onSurface,
+                                imageVector = ArchNoteIcons.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
                             )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Import PDF", style = ArchNoteTypography.labelMedium)
+                        }
+                        if (!showSidePane) {
+                            IconButton(onClick = onOpenSettings) {
+                                Icon(
+                                    imageVector = ArchNoteIcons.Settings,
+                                    contentDescription = "Settings",
+                                    tint = colors.onSurface,
+                                )
+                            }
                         }
                     }
                 }
@@ -277,6 +437,14 @@ fun LibraryScreen(
                             notebook = nb,
                             spineColor = spineColor,
                             onClick = { onOpenNotebook(nb.id) },
+                            onExportPdfClick = {
+                                pendingExportNotebookId = nb.id
+                                val safeName = nb.title
+                                    .trim()
+                                    .ifBlank { "ArchNote" }
+                                    .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
+                                pdfExportLauncher.launch("$safeName.pdf")
+                            },
                             onDeleteClick = { deletingNotebook = nb },
                             onRenameClick = { renamingNotebook = nb },
                         )
@@ -328,6 +496,32 @@ fun LibraryScreen(
             dismissButton = {
                 TextButton(onClick = { deletingNotebook = null }) { Text("Cancel") }
             },
+        )
+    }
+
+    state.pdfImportPreview?.let { preview ->
+        PdfImportConfigDialog(
+            preview = preview,
+            subjects = state.subjects,
+            initialSubjectId = state.selectedSubjectId,
+            isImporting = state.isImportingPdf,
+            importStatusText = state.pdfImportStatusText,
+            onDismiss = viewModel::dismissPdfImportDialog,
+            onConfirmImport = { request ->
+                viewModel.confirmPdfImport(request, onImported = onOpenNotebook)
+            },
+        )
+    }
+
+    state.pdfExportProgress?.let { progress ->
+        PdfExportProgressDialog(progress = progress)
+    }
+
+    state.completedPdfExportUri?.let { uriStr ->
+        PdfExportCompletedDialog(
+            exportedUriString = uriStr,
+            context = context,
+            onDismiss = viewModel::dismissPdfExportCompleted,
         )
     }
 }
@@ -429,6 +623,7 @@ private fun NotebookCoverCard(
     notebook: Notebook,
     spineColor: Color,
     onClick: () -> Unit,
+    onExportPdfClick: () -> Unit,
     onRenameClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
@@ -493,6 +688,19 @@ private fun NotebookCoverCard(
                     color = subTextColor,
                 )
                 Row {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clickable(onClick = onExportPdfClick),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = ArchNoteIcons.Download,
+                            contentDescription = "Export PDF",
+                            tint = subTextColor,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .size(32.dp)

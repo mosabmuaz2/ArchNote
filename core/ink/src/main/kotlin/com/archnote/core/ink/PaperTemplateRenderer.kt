@@ -419,4 +419,139 @@ object PaperTemplateRenderer {
             }
         }
     }
+
+    /**
+     * Draws the expanded writing margin background, crisp zoom-independent pattern (`Plain`,
+     * `5mm Grid`, `Ruled`), and subtle hairline divider for PDF-backed pages (Phase 5B).
+     */
+    fun DrawScope.drawPdfMarginPattern(
+        slideWidthUnits: Float,
+        slideHeightUnits: Float,
+        totalWidthUnits: Float,
+        totalHeightUnits: Float,
+        scale: Float,
+        panX: Float,
+        panY: Float,
+        palette: PaperPalette,
+        template: TemplateType,
+    ) {
+        val hasRight = totalWidthUnits > slideWidthUnits + 0.5f
+        val hasBottom = totalHeightUnits > slideHeightUnits + 0.5f
+        if (!hasRight && !hasBottom) return
+
+        val mWorldLeft = if (hasRight) slideWidthUnits else 0f
+        val mWorldTop = if (hasBottom) slideHeightUnits else 0f
+        val mWorldRight = totalWidthUnits
+        val mWorldBottom = totalHeightUnits
+
+        val mLeftPx = panX + mWorldLeft * scale
+        val mTopPx = panY + mWorldTop * scale
+        val mRightPx = panX + mWorldRight * scale
+        val mBottomPx = panY + mWorldBottom * scale
+
+        val clipL = mLeftPx.coerceIn(0f, size.width)
+        val clipT = mTopPx.coerceIn(0f, size.height)
+        val clipR = mRightPx.coerceIn(clipL, size.width)
+        val clipB = mBottomPx.coerceIn(clipT, size.height)
+
+        if (clipR > clipL && clipB > clipT) {
+            // Margin paper fill
+            drawRect(
+                color = palette.background,
+                topLeft = Offset(clipL, clipT),
+                size = Size(clipR - clipL, clipB - clipT),
+            )
+
+            val minorStrokePx = (0.75f * density).coerceAtLeast(1f)
+            val majorStrokePx = (1.15f * density).coerceAtLeast(1.5f)
+            val minSpacingPx = 6f * density
+
+            val visWorldLeft = ((clipL - panX) / scale).coerceIn(mWorldLeft, mWorldRight)
+            val visWorldTop = ((clipT - panY) / scale).coerceIn(mWorldTop, mWorldBottom)
+            val visWorldRight = ((clipR - panX) / scale).coerceIn(mWorldLeft, mWorldRight)
+            val visWorldBottom = ((clipB - panY) / scale).coerceIn(mWorldTop, mWorldBottom)
+
+            clipRect(clipL, clipT, clipR, clipB) {
+                when (template) {
+                    TemplateType.GRID_5MM -> {
+                        val step = 50f
+                        val drawMinor = step * scale >= minSpacingPx
+                        val startX = floor((visWorldLeft - mWorldLeft) / step).toInt().coerceAtLeast(1)
+                        val endX = ceil((visWorldRight - mWorldLeft) / step).toInt()
+                        for (i in startX..endX) {
+                            val wx = mWorldLeft + i * step
+                            if (wx <= mWorldLeft || wx >= mWorldRight) continue
+                            val isMajor = (i % 5 == 0)
+                            if (!isMajor && !drawMinor) continue
+                            val sx = wx * scale + panX
+                            drawLine(
+                                color = if (isMajor) palette.majorLine else palette.minorLine,
+                                start = Offset(sx, clipT),
+                                end = Offset(sx, clipB),
+                                strokeWidth = if (isMajor) majorStrokePx else minorStrokePx,
+                            )
+                        }
+                        val startY = floor((visWorldTop - mWorldTop) / step).toInt().coerceAtLeast(1)
+                        val endY = ceil((visWorldBottom - mWorldTop) / step).toInt()
+                        for (j in startY..endY) {
+                            val wy = mWorldTop + j * step
+                            if (wy <= mWorldTop || wy >= mWorldBottom) continue
+                            val isMajor = (j % 5 == 0)
+                            if (!isMajor && !drawMinor) continue
+                            val sy = wy * scale + panY
+                            drawLine(
+                                color = if (isMajor) palette.majorLine else palette.minorLine,
+                                start = Offset(clipL, sy),
+                                end = Offset(clipR, sy),
+                                strokeWidth = if (isMajor) majorStrokePx else minorStrokePx,
+                            )
+                        }
+                    }
+                    TemplateType.LINED_8MM -> {
+                        val step = 80f
+                        if (step * scale >= minSpacingPx) {
+                            val startY = floor((visWorldTop - mWorldTop) / step).toInt().coerceAtLeast(1)
+                            val endY = ceil((visWorldBottom - mWorldTop) / step).toInt()
+                            for (j in startY..endY) {
+                                val wy = mWorldTop + j * step
+                                if (wy <= mWorldTop || wy >= mWorldBottom) continue
+                                val sy = wy * scale + panY
+                                drawLine(
+                                    color = palette.minorLine,
+                                    start = Offset(clipL, sy),
+                                    end = Offset(clipR, sy),
+                                    strokeWidth = minorStrokePx,
+                                )
+                            }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+
+        // Subtle crisp divider separating original PDF slide from writing margin
+        val dividerStrokePx = (1.1f * density).coerceAtLeast(1.25f)
+        if (hasRight) {
+            val sx = panX + slideWidthUnits * scale
+            if (sx in 0f..size.width) {
+                drawLine(
+                    color = palette.majorLine,
+                    start = Offset(sx, panY.coerceAtLeast(0f)),
+                    end = Offset(sx, (panY + totalHeightUnits * scale).coerceAtMost(size.height)),
+                    strokeWidth = dividerStrokePx,
+                )
+            }
+        } else if (hasBottom) {
+            val sy = panY + slideHeightUnits * scale
+            if (sy in 0f..size.height) {
+                drawLine(
+                    color = palette.majorLine,
+                    start = Offset(panX.coerceAtLeast(0f), sy),
+                    end = Offset((panX + totalWidthUnits * scale).coerceAtMost(size.width), sy),
+                    strokeWidth = dividerStrokePx,
+                )
+            }
+        }
+    }
 }

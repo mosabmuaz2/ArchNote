@@ -29,6 +29,7 @@ import com.archnote.core.domain.PageContent
 import com.archnote.core.domain.PageDiff
 import com.archnote.core.domain.PageHistory
 import com.archnote.core.domain.PageRepository
+import com.archnote.core.domain.PdfRepository
 import com.archnote.core.domain.PlacedImage
 import com.archnote.core.domain.TextBox
 import com.archnote.core.domain.VectorShape
@@ -41,6 +42,7 @@ import com.archnote.core.ink.DisplayInkMapper
 import com.archnote.core.ink.GeometryStrokeFactory
 import com.archnote.core.ink.HandleVisualKind
 import com.archnote.core.ink.ImageBitmapCache
+import com.archnote.core.ink.PdfPageRenderer
 import com.archnote.core.ink.ProjectedStrokeSample
 import com.archnote.core.ink.RenderHandleItem
 import com.archnote.core.ink.RenderImageItem
@@ -104,7 +106,14 @@ import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
 import com.archnote.core.model.PaperType
+import com.archnote.core.model.PdfExportProgress
+import com.archnote.core.model.PdfImportPreview
+import com.archnote.core.model.PdfImportRequest
+import com.archnote.core.model.PdfMarginExpansionMode
+import com.archnote.core.model.PdfMarginPattern
+import com.archnote.core.model.PdfPageLayoutMath
 import com.archnote.core.model.PenSlot
+import com.archnote.core.model.Subject
 import com.archnote.core.model.ShapeKind
 import com.archnote.core.model.StampKind
 import com.archnote.core.model.StampParams
@@ -232,6 +241,10 @@ data class PageRenderState(
     val template: TemplateType = TemplateType.GRID_5MM,
     val pageWidthUnits: Float = WorldUnits.A4_WIDTH_UNITS,
     val pageHeightUnits: Float = WorldUnits.A4_HEIGHT_UNITS,
+    val pdfAbsolutePath: String? = null,
+    val pdfPageIndex: Int? = null,
+    val pdfSlideWidthUnits: Float = WorldUnits.A4_WIDTH_UNITS,
+    val pdfSlideHeightUnits: Float = WorldUnits.A4_HEIGHT_UNITS,
     val selectedStrokeIds: ImmutableSet<String> = persistentSetOf(),
     val selectionBoundsWorld: Rect2D? = null,
     val lassoDragOffsetWorld: Point2D = Point2D(0f, 0f),
@@ -283,6 +296,13 @@ data class EditorChromeUiState(
     val mathModelStatus: MathModelStatus = MathModelStatus.NotDownloaded,
     val mathSuggestion: MathSuggestionUiState? = null,
     val isMathBannerDismissedForSession: Boolean = false,
+    val isPdfPage: Boolean = false,
+    val pdfMarginMode: PdfMarginExpansionMode = PdfMarginExpansionMode.ORIGINAL,
+    val pdfImportPreview: PdfImportPreview? = null,
+    val isImportingPdf: Boolean = false,
+    val pdfImportStatusText: String? = null,
+    val pdfExportProgress: PdfExportProgress? = null,
+    val completedPdfExportUri: String? = null,
 ) {
     val activePenSlot: PenSlot?
         get() = when (activeTool) {
@@ -311,11 +331,13 @@ class EditorViewModel @Inject constructor(
     private val notebookRepository: NotebookRepository,
     private val openTabRepository: OpenTabRepository,
     private val pageRepository: PageRepository,
+    private val pdfRepository: PdfRepository,
     private val penSlotRepository: PenSlotRepository,
     private val settingsRepository: SettingsRepository,
     private val mediaRepository: MediaRepository,
     private val appClipboardStore: AppClipboardStore,
     val imageBitmapCache: ImageBitmapCache,
+    val pdfPageRenderer: PdfPageRenderer,
     val textureStore: AppTextureBitmapStore,
     val brushRegistry: BrushRegistry,
     val displayInkMapper: DisplayInkMapper,
@@ -339,6 +361,9 @@ class EditorViewModel @Inject constructor(
 
     private val _allNotebooks = MutableStateFlow<ImmutableList<Notebook>>(persistentListOf())
     val allNotebooks: StateFlow<ImmutableList<Notebook>> = _allNotebooks.asStateFlow()
+
+    private val _allSubjects = MutableStateFlow<ImmutableList<Subject>>(persistentListOf())
+    val allSubjects: StateFlow<ImmutableList<Subject>> = _allSubjects.asStateFlow()
 
     private val _subjectColorsById = MutableStateFlow<Map<String, Int>>(emptyMap())
     val subjectColorsById: StateFlow<Map<String, Int>> = _subjectColorsById.asStateFlow()
@@ -420,6 +445,7 @@ class EditorViewModel @Inject constructor(
         }
         viewModelScope.launch {
             notebookRepository.observeSubjects().collectLatest { subjects ->
+                _allSubjects.value = subjects.toImmutableList()
                 _subjectColorsById.value = subjects.associate { it.id to it.colorArgb }
             }
         }
@@ -712,6 +738,8 @@ class EditorViewModel @Inject constructor(
                 canUndo = history.canUndo,
                 canRedo = history.canRedo,
                 isRulerVisible = false,
+                isPdfPage = page.isPdfBacked,
+                pdfMarginMode = page.marginExpansionMode,
             )
         }
         publishRenderState(content, effectivePaper)
@@ -889,8 +917,12 @@ class EditorViewModel @Inject constructor(
                 rotationHandleWorld = rotationHandleFor(content, current.selectedStrokeIds),
                 effectivePaper = paper,
                 template = page?.template ?: current.template,
-                pageWidthUnits = page?.widthUnits ?: WorldUnits.A4_WIDTH_UNITS,
-                pageHeightUnits = page?.heightUnits ?: WorldUnits.A4_HEIGHT_UNITS,
+                pageWidthUnits = page?.logicalWidthUnits ?: WorldUnits.A4_WIDTH_UNITS,
+                pageHeightUnits = page?.logicalHeightUnits ?: WorldUnits.A4_HEIGHT_UNITS,
+                pdfAbsolutePath = pdfRepository.resolvePdfAbsolutePath(page?.pdfAssetPath),
+                pdfPageIndex = page?.pdfPageIndex,
+                pdfSlideWidthUnits = page?.widthUnits ?: WorldUnits.A4_WIDTH_UNITS,
+                pdfSlideHeightUnits = page?.heightUnits ?: WorldUnits.A4_HEIGHT_UNITS,
                 selectionBoundsWorld = if (updateSelectionBounds) updatedSelectionBounds else current.selectionBoundsWorld,
                 lassoDragOffsetWorld = if (resetLassoDragOffset) Point2D(0f, 0f) else current.lassoDragOffsetWorld,
             )
@@ -1095,6 +1127,137 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    fun setPdfMarginExpansion(
+        mode: PdfMarginExpansionMode,
+        pattern: PdfMarginPattern = PdfMarginPattern.fromTemplate(_chromeState.value.template),
+    ) {
+        val page = activePage ?: return
+        if (!page.isPdfBacked) return
+        val layout = PdfPageLayoutMath.computeLayout(
+            slideWidthUnits = page.widthUnits,
+            slideHeightUnits = page.heightUnits,
+            mode = mode,
+        )
+        val updated = page.copy(
+            marginRightUnits = layout.marginRightUnits,
+            marginBottomUnits = layout.marginBottomUnits,
+            template = pattern.templateType,
+        )
+        activePage = updated
+        pages = pages.map { if (it.id == updated.id) updated else it }
+        _chromeState.update {
+            it.copy(
+                template = updated.template,
+                pdfMarginMode = mode,
+            )
+        }
+        _pageRenderState.update {
+            it.copy(
+                template = updated.template,
+                pageWidthUnits = updated.logicalWidthUnits,
+                pageHeightUnits = updated.logicalHeightUnits,
+                pdfSlideWidthUnits = updated.widthUnits,
+                pdfSlideHeightUnits = updated.heightUnits,
+            )
+        }
+        viewModelScope.launch {
+            notebookRepository.updatePageMargins(
+                pageId = updated.id,
+                marginRightUnits = updated.marginRightUnits,
+                marginBottomUnits = updated.marginBottomUnits,
+                template = updated.template,
+            )
+        }
+    }
+
+    fun inspectPdfForImport(uriString: String) {
+        viewModelScope.launch {
+            val res = pdfRepository.inspectPdfUri(uriString)
+            res.onSuccess { preview ->
+                _chromeState.update { it.copy(pdfImportPreview = preview) }
+            }.onFailure { err ->
+                showTransientMessage(err.message ?: "Could not read selected PDF.")
+            }
+        }
+    }
+
+    fun dismissPdfImportDialog() {
+        _chromeState.update {
+            it.copy(
+                pdfImportPreview = null,
+                isImportingPdf = false,
+                pdfImportStatusText = null,
+            )
+        }
+    }
+
+    fun confirmPdfImport(request: PdfImportRequest) {
+        viewModelScope.launch {
+            _chromeState.update {
+                it.copy(
+                    isImportingPdf = true,
+                    pdfImportStatusText = "Importing PDF…",
+                )
+            }
+            val result = pdfRepository.importPdf(request) { status ->
+                _chromeState.update { it.copy(pdfImportStatusText = status) }
+            }
+            result.onSuccess { imported ->
+                _chromeState.update {
+                    it.copy(
+                        pdfImportPreview = null,
+                        isImportingPdf = false,
+                        pdfImportStatusText = null,
+                    )
+                }
+                showTransientMessage("Imported ${imported.pageCount} PDF pages")
+                openNotebookInTab(imported.notebookId)
+            }.onFailure { err ->
+                _chromeState.update {
+                    it.copy(
+                        isImportingPdf = false,
+                        pdfImportStatusText = null,
+                    )
+                }
+                showTransientMessage(err.message ?: "PDF import failed.")
+            }
+        }
+    }
+
+    fun exportActiveNotebookToPdf(destinationUriString: String) {
+        val nb = activeNotebook ?: return
+        viewModelScope.launch {
+            _chromeState.update {
+                it.copy(
+                    pdfExportProgress = PdfExportProgress(0, pages.size.coerceAtLeast(1), "Preparing PDF export…"),
+                    completedPdfExportUri = null,
+                )
+            }
+            val result = pdfRepository.exportNotebookToPdf(
+                notebookId = nb.id,
+                destinationUriString = destinationUriString,
+            ) { progress ->
+                _chromeState.update { it.copy(pdfExportProgress = progress) }
+            }
+            result.onSuccess { exportedCount ->
+                _chromeState.update {
+                    it.copy(
+                        pdfExportProgress = null,
+                        completedPdfExportUri = destinationUriString,
+                    )
+                }
+                showTransientMessage("Exported $exportedCount pages as vector PDF")
+            }.onFailure { err ->
+                _chromeState.update { it.copy(pdfExportProgress = null) }
+                showTransientMessage(err.message ?: "PDF export failed.")
+            }
+        }
+    }
+
+    fun dismissPdfExportCompleted() {
+        _chromeState.update { it.copy(completedPdfExportUri = null) }
+    }
+
     fun addNewPage() {
         commitEditingTextBox()
         val nb = activeNotebook ?: return
@@ -1147,8 +1310,12 @@ class EditorViewModel @Inject constructor(
                 stampLabels = persistentListOf(),
                 effectivePaper = effectivePaper,
                 template = newPage.template,
-                pageWidthUnits = newPage.widthUnits,
-                pageHeightUnits = newPage.heightUnits,
+                pageWidthUnits = newPage.logicalWidthUnits,
+                pageHeightUnits = newPage.logicalHeightUnits,
+                pdfAbsolutePath = null,
+                pdfPageIndex = null,
+                pdfSlideWidthUnits = newPage.widthUnits,
+                pdfSlideHeightUnits = newPage.heightUnits,
                 selectedStrokeIds = persistentSetOf(),
                 selectionBoundsWorld = null,
                 lassoDragOffsetWorld = Point2D(0f, 0f),
@@ -3801,8 +3968,8 @@ class EditorViewModel @Inject constructor(
                 payload = payload,
                 samePage = true,
                 targetCenterWorld = Point2D(page.widthUnits * 0.5f, page.heightUnits * 0.5f),
-                pageWidthUnits = page.widthUnits,
-                pageHeightUnits = page.heightUnits,
+                pageWidthUnits = page.logicalWidthUnits,
+                pageHeightUnits = page.logicalHeightUnits,
                 samePageOffsetUnits = 50f,
             )
             val now = clock.nowMillis()
@@ -3836,8 +4003,8 @@ class EditorViewModel @Inject constructor(
                 payload = payload,
                 samePage = samePage,
                 targetCenterWorld = viewportCenterWorld,
-                pageWidthUnits = page.widthUnits,
-                pageHeightUnits = page.heightUnits,
+                pageWidthUnits = page.logicalWidthUnits,
+                pageHeightUnits = page.logicalHeightUnits,
                 samePageOffsetUnits = 50f,
             )
             val now = clock.nowMillis()

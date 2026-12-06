@@ -84,6 +84,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.archnote.core.designsystem.LocalArchNoteColors
 import com.archnote.core.designsystem.PaperPalettes
 import com.archnote.core.ink.PaperTemplateRenderer.drawPageAndTemplate
+import com.archnote.core.ink.PaperTemplateRenderer.drawPdfMarginPattern
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.TemplateType
@@ -223,6 +224,11 @@ fun DrawingSurface(
     templateType: TemplateType,
     pageWidthUnits: Float,
     pageHeightUnits: Float,
+    pdfAbsolutePath: String? = null,
+    pdfPageIndex: Int? = null,
+    pdfSlideWidthUnits: Float = pageWidthUnits,
+    pdfSlideHeightUnits: Float = pageHeightUnits,
+    pdfPageRenderer: PdfPageRenderer? = null,
     cameraState: CameraState,
     textureStore: AppTextureBitmapStore,
     currentWetBrush: Brush,
@@ -277,6 +283,18 @@ fun DrawingSurface(
     val cacheGen by textureStore.generation.collectAsStateWithLifecycle()
     val imageCacheGenState = imageBitmapCache?.generation?.collectAsStateWithLifecycle()
     val imageCacheGen = imageCacheGenState?.value ?: 0
+    val pdfCacheGenState = pdfPageRenderer?.version?.collectAsStateWithLifecycle()
+    val pdfCacheGen = pdfCacheGenState?.value ?: 0L
+    val pdfBitmapPaint = remember {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
+    }
+    val pdfDestRect = remember { AndroidRectF() }
+
+    LaunchedEffect(pdfAbsolutePath, pdfPageIndex, pdfPageRenderer) {
+        if (!pdfAbsolutePath.isNullOrBlank() && pdfPageIndex != null && pdfPageRenderer != null) {
+            pdfPageRenderer.requestBasePage(pdfAbsolutePath, pdfPageIndex)
+        }
+    }
 
     LaunchedEffect(images, imageBitmapCache) {
         if (imageBitmapCache != null && images.isNotEmpty()) {
@@ -453,6 +471,42 @@ fun DrawingSurface(
         val viewportHeightPx = constraints.maxHeight.toFloat()
         val latestViewportSize by rememberUpdatedState(IntSize(constraints.maxWidth, constraints.maxHeight))
 
+        LaunchedEffect(
+            pdfAbsolutePath,
+            pdfPageIndex,
+            pdfPageRenderer,
+            cameraState.settledVersion,
+            pdfSlideWidthUnits,
+            pdfSlideHeightUnits,
+            viewportWidthPx,
+            viewportHeightPx,
+        ) {
+            if (!pdfAbsolutePath.isNullOrBlank() &&
+                pdfPageIndex != null &&
+                pdfPageRenderer != null &&
+                viewportWidthPx > 0f &&
+                viewportHeightPx > 0f
+            ) {
+                val scale = cameraState.worldToScreenScale
+                val visLeft = (0f - cameraState.panX) / scale
+                val visTop = (0f - cameraState.panY) / scale
+                val visRight = (viewportWidthPx - cameraState.panX) / scale
+                val visBottom = (viewportHeightPx - cameraState.panY) / scale
+                pdfPageRenderer.requestHighDpiTile(
+                    pdfPath = pdfAbsolutePath,
+                    pageIndex = pdfPageIndex,
+                    slideWidthUnits = pdfSlideWidthUnits,
+                    slideHeightUnits = pdfSlideHeightUnits,
+                    visWorldLeft = visLeft,
+                    visWorldTop = visTop,
+                    visWorldRight = visRight,
+                    visWorldBottom = visBottom,
+                    zoom = cameraState.zoom,
+                    scalePxPerUnit = scale,
+                )
+            }
+        }
+
         // Synchronously initialize centered page viewport bounds BEFORE first draw (zero flicker!)
         if (viewportWidthPx > 0f && viewportHeightPx > 0f) {
             cameraState.ensureInitializedForPage(
@@ -482,16 +536,77 @@ fun DrawingSurface(
             val panX = cameraState.panX
             val panY = cameraState.panY
 
-            // Layers 1 & 2: Paper + Crisp zoom-independent template with LOD
-            drawPageAndTemplate(
-                pageWidthUnits = pageWidthUnits,
-                pageHeightUnits = pageHeightUnits,
-                scale = scale,
-                panX = panX,
-                panY = panY,
-                palette = paperPalette,
-                template = templateType,
-            )
+            // Layers 1 & 2: Paper + Crisp zoom-independent template (or Zoom-Adaptive PDF Slide + Expanded Margin)
+            val isPdfPage = !pdfAbsolutePath.isNullOrBlank() && pdfPageIndex != null && pdfPageRenderer != null
+            if (isPdfPage && pdfAbsolutePath != null && pdfPageIndex != null && pdfPageRenderer != null) {
+                @Suppress("UNUSED_VARIABLE")
+                val pdfTick = pdfCacheGen
+
+                val fullWidthPx = pageWidthUnits * scale
+                val fullHeightPx = pageHeightUnits * scale
+                val pxDensity = density.density
+                val cornerPx = 2f * pxDensity
+
+                // Page edge shadow
+                drawRoundRect(
+                    color = paperPalette.pageShadowColor,
+                    topLeft = Offset(panX - 1f * pxDensity, panY + 2f * pxDensity),
+                    size = Size(fullWidthPx + 2f * pxDensity, fullHeightPx + 2f * pxDensity),
+                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                )
+                // Crisp white slide backdrop
+                val slideWPx = pdfSlideWidthUnits * scale
+                val slideHPx = pdfSlideHeightUnits * scale
+                drawRect(
+                    color = Color.White,
+                    topLeft = Offset(panX, panY),
+                    size = Size(slideWPx, slideHPx),
+                )
+
+                val nativePdfCanvas = drawContext.canvas.nativeCanvas
+                val baseBmp = pdfPageRenderer.getCachedBaseBitmap(pdfAbsolutePath, pdfPageIndex)
+                if (baseBmp != null) {
+                    pdfDestRect.set(panX, panY, panX + slideWPx, panY + slideHPx)
+                    nativePdfCanvas.drawBitmap(baseBmp, null, pdfDestRect, pdfBitmapPaint)
+                }
+
+                // Zero-blur high-DPI viewport tile overlay when zoomed past 1.35x
+                if (cameraState.zoom > PdfPageRenderer.HIGH_DPI_ZOOM_THRESHOLD) {
+                    val tile = pdfPageRenderer.getActiveHighDpiTile(pdfAbsolutePath, pdfPageIndex)
+                    if (tile != null) {
+                        pdfDestRect.set(
+                            panX + tile.worldLeft * scale,
+                            panY + tile.worldTop * scale,
+                            panX + tile.worldRight * scale,
+                            panY + tile.worldBottom * scale,
+                        )
+                        nativePdfCanvas.drawBitmap(tile.bitmap, null, pdfDestRect, pdfBitmapPaint)
+                    }
+                }
+
+                // Expanded writing margin (Right +50% or Bottom +50%) with Plain / 5mm Grid / Ruled pattern
+                drawPdfMarginPattern(
+                    slideWidthUnits = pdfSlideWidthUnits,
+                    slideHeightUnits = pdfSlideHeightUnits,
+                    totalWidthUnits = pageWidthUnits,
+                    totalHeightUnits = pageHeightUnits,
+                    scale = scale,
+                    panX = panX,
+                    panY = panY,
+                    palette = paperPalette,
+                    template = templateType,
+                )
+            } else {
+                drawPageAndTemplate(
+                    pageWidthUnits = pageWidthUnits,
+                    pageHeightUnits = pageHeightUnits,
+                    scale = scale,
+                    panX = panX,
+                    panY = panY,
+                    palette = paperPalette,
+                    template = templateType,
+                )
+            }
 
             // Exact screen-space page bounds for strict paper clipping (ink never bleeds onto desk)
             val pageLeftPx = panX

@@ -158,6 +158,6 @@ class BackupRepositoryImpl @Inject constructor(
 
     companion object {
         private const val DB_NAME = "archnote.db"
-        const val CURRENT_DB_SCHEMA_VERSION = 1
+        const val CURRENT_DB_SCHEMA_VERSION = 2
     }
 }

@@ -167,6 +167,7 @@ fun TabPickerPopover(
     subjectColorsById: Map<String, Int>,
     onOpenExistingNotebook: (String) -> Unit,
     onCreateNewNotebook: () -> Unit,
+    onImportPdf: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
@@ -191,19 +192,35 @@ fun TabPickerPopover(
                     style = ArchNoteTypography.labelLarge,
                     color = colors.onSurface,
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.primaryContainer)
-                        .border(1.dp, colors.primary, RoundedCornerShape(10.dp))
-                        .clickable(role = Role.Button, onClick = onCreateNewNotebook)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = "+ New Note",
-                        style = ArchNoteTypography.labelMedium,
-                        color = colors.onPrimaryContainer,
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.surface)
+                            .border(1.dp, colors.outlineHairline, RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button, onClick = onImportPdf)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "Import PDF",
+                            style = ArchNoteTypography.labelMedium,
+                            color = colors.onSurface,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.primaryContainer)
+                            .border(1.dp, colors.primary, RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button, onClick = onCreateNewNotebook)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "+ New Note",
+                            style = ArchNoteTypography.labelMedium,
+                            color = colors.onPrimaryContainer,
+                        )
+                    }
                 }
             }
 

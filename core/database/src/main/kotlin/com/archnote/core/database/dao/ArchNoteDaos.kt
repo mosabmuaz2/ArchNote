@@ -11,6 +11,7 @@ import com.archnote.core.database.entity.MediaEntity
 import com.archnote.core.database.entity.NotebookEntity
 import com.archnote.core.database.entity.OpenTabEntity
 import com.archnote.core.database.entity.PageEntity
+import com.archnote.core.database.entity.PdfDocumentEntity
 import com.archnote.core.database.entity.PenSlotEntity
 import com.archnote.core.database.entity.ShapeEntity
 import com.archnote.core.database.entity.StampEntity
@@ -81,11 +82,26 @@ interface PageDao {
     @Upsert
     suspend fun upsert(page: PageEntity)
 
+    @Upsert
+    suspend fun upsertAll(pages: List<PageEntity>)
+
     @Query("UPDATE pages SET template = :template, updated_at = :now WHERE id = :pageId")
     suspend fun updateTemplate(pageId: String, template: String, now: Long)
 
     @Query("UPDATE pages SET paper_override = :paperOverride, updated_at = :now WHERE id = :pageId")
     suspend fun updatePaperOverride(pageId: String, paperOverride: String?, now: Long)
+
+    @Query(
+        "UPDATE pages SET margin_right_units = :marginRightUnits, margin_bottom_units = :marginBottomUnits, " +
+            "template = :template, updated_at = :now WHERE id = :pageId",
+    )
+    suspend fun updateMarginsAndTemplate(
+        pageId: String,
+        marginRightUnits: Float,
+        marginBottomUnits: Float,
+        template: String,
+        now: Long,
+    )
 
     @Query("UPDATE pages SET next_z_index = :nextZIndex, content_version = content_version + 1, updated_at = :now WHERE id = :pageId")
     suspend fun bumpVersion(pageId: String, nextZIndex: Long, now: Long)
@@ -243,4 +259,13 @@ interface OpenTabDao {
         clearAll()
         if (tabs.isNotEmpty()) upsertAll(tabs)
     }
+}
+
+@Dao
+interface PdfDocumentDao {
+    @Upsert
+    suspend fun upsert(pdf: PdfDocumentEntity)
+
+    @Query("SELECT * FROM pdf_documents WHERE id = :pdfId")
+    suspend fun getById(pdfId: String): PdfDocumentEntity?
 }

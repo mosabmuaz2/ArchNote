@@ -88,6 +88,7 @@ data class PageEntity(
     @ColumnInfo(name = "width_units") val widthUnits: Float,
     @ColumnInfo(name = "height_units") val heightUnits: Float,
     @ColumnInfo(name = "pdf_id") val pdfId: String?,
+    @ColumnInfo(name = "pdf_asset_path", defaultValue = "NULL") val pdfAssetPath: String? = null,
     @ColumnInfo(name = "pdf_page_index") val pdfPageIndex: Int?,
     @ColumnInfo(name = "margin_right_units") val marginRightUnits: Float,
     @ColumnInfo(name = "margin_bottom_units") val marginBottomUnits: Float,

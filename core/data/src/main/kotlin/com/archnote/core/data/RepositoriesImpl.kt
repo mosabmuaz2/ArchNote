@@ -218,10 +218,11 @@ class NotebookRepositoryImpl @Inject constructor(
                 paperOverride = page.paperOverride?.name,
                 widthUnits = page.widthUnits,
                 heightUnits = page.heightUnits,
-                pdfId = null,
-                pdfPageIndex = null,
-                marginRightUnits = 0f,
-                marginBottomUnits = 0f,
+                pdfId = page.pdfId,
+                pdfAssetPath = page.pdfAssetPath,
+                pdfPageIndex = page.pdfPageIndex,
+                marginRightUnits = page.marginRightUnits,
+                marginBottomUnits = page.marginBottomUnits,
                 nextZIndex = page.nextZIndex,
                 contentVersion = page.contentVersion,
                 indexedVersion = 0L,
@@ -247,6 +248,21 @@ class NotebookRepositoryImpl @Inject constructor(
 
     override suspend fun updatePagePaperOverride(pageId: String, paperType: PaperType?) = withContext(ioDispatcher) {
         pageDao.updatePaperOverride(pageId, paperType?.name, clock.nowMillis())
+    }
+
+    override suspend fun updatePageMargins(
+        pageId: String,
+        marginRightUnits: Float,
+        marginBottomUnits: Float,
+        template: TemplateType,
+    ) = withContext(ioDispatcher) {
+        pageDao.updateMarginsAndTemplate(
+            pageId = pageId,
+            marginRightUnits = marginRightUnits.coerceAtLeast(0f),
+            marginBottomUnits = marginBottomUnits.coerceAtLeast(0f),
+            template = template.name,
+            now = clock.nowMillis(),
+        )
     }
 
     override suspend fun ensureSeeded(): String = seedMutex.withLock {
@@ -591,6 +607,7 @@ private fun NotebookEntity.toDomain() = Notebook(
     alwaysLight = alwaysLight,
     defaultTemplate = enumOrDefault(defaultTemplate, TemplateType.GRID_5MM),
     workspaceMode = enumOrDefault(workspaceMode, WorkspaceMode.STUDY),
+    sourcePdfId = sourcePdfId,
     isQuickNote = isQuickNote,
     isArchived = isArchived,
     createdAt = createdAt,
@@ -606,6 +623,11 @@ private fun PageEntity.toDomain() = Page(
     paperOverride = paperOverride?.let { enumOrDefault(it, PaperType.WARM_IVORY) },
     widthUnits = widthUnits,
     heightUnits = heightUnits,
+    pdfId = pdfId,
+    pdfAssetPath = pdfAssetPath,
+    pdfPageIndex = pdfPageIndex,
+    marginRightUnits = marginRightUnits,
+    marginBottomUnits = marginBottomUnits,
     nextZIndex = nextZIndex,
     contentVersion = contentVersion,
     createdAt = createdAt,

@@ -91,6 +91,9 @@ import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.ArchNoteSpacing
 import com.archnote.core.designsystem.ArchNoteTypography
 import com.archnote.core.designsystem.LocalArchNoteColors
+import com.archnote.core.designsystem.PdfExportCompletedDialog
+import com.archnote.core.designsystem.PdfExportProgressDialog
+import com.archnote.core.designsystem.PdfImportConfigDialog
 import com.archnote.core.ink.CameraState
 import com.archnote.core.ink.DrawingSurface
 import com.archnote.core.ink.LocalTextureStore
@@ -178,6 +181,22 @@ fun EditorScreen(
                 viewportCenterWorld = getViewportCenterWorld(),
                 visiblePageWidthWorld = getVisiblePageWidthWorld(),
             )
+        }
+    }
+
+    val pdfImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.inspectPdfForImport(uri.toString())
+        }
+    }
+
+    val pdfExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportActiveNotebookToPdf(uri.toString())
         }
     }
 
@@ -378,6 +397,19 @@ fun EditorScreen(
                     viewModel.commitEditingTextBox()
                     onOpenSettings()
                 },
+                onImportPdf = {
+                    chromeHolder.dismissSurface()
+                    pdfImportLauncher.launch(arrayOf("application/pdf"))
+                },
+                onExportPdf = {
+                    chromeHolder.dismissSurface()
+                    viewModel.commitEditingTextBox()
+                    val safeName = chromeStateForOverlay.notebookTitle
+                        .trim()
+                        .ifBlank { "ArchNote" }
+                        .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
+                    pdfExportLauncher.launch("$safeName.pdf")
+                },
             )
 
             // Sibling 2a: Top-most focusable inline bilingual RTL/LTR text editor (above canvas & dock chrome)
@@ -569,6 +601,28 @@ fun EditorScreen(
             }
         }
     }
+    val allSubjectsForDialogs by viewModel.allSubjects.collectAsStateWithLifecycle()
+    chromeStateForOverlay.pdfImportPreview?.let { preview ->
+        PdfImportConfigDialog(
+            preview = preview,
+            subjects = allSubjectsForDialogs,
+            initialSubjectId = null,
+            isImporting = chromeStateForOverlay.isImportingPdf,
+            importStatusText = chromeStateForOverlay.pdfImportStatusText,
+            onDismiss = viewModel::dismissPdfImportDialog,
+            onConfirmImport = viewModel::confirmPdfImport,
+        )
+    }
+    chromeStateForOverlay.pdfExportProgress?.let { progress ->
+        PdfExportProgressDialog(progress = progress)
+    }
+    chromeStateForOverlay.completedPdfExportUri?.let { uriStr ->
+        PdfExportCompletedDialog(
+            exportedUriString = uriStr,
+            context = context,
+            onDismiss = viewModel::dismissPdfExportCompleted,
+        )
+    }
 }
 
 @Composable
@@ -691,6 +745,11 @@ private fun EditorCanvasLayer(
         templateType = pageState.template,
         pageWidthUnits = pageState.pageWidthUnits,
         pageHeightUnits = pageState.pageHeightUnits,
+        pdfAbsolutePath = pageState.pdfAbsolutePath,
+        pdfPageIndex = pageState.pdfPageIndex,
+        pdfSlideWidthUnits = pageState.pdfSlideWidthUnits,
+        pdfSlideHeightUnits = pageState.pdfSlideHeightUnits,
+        pdfPageRenderer = viewModel.pdfPageRenderer,
         cameraState = cameraState,
         textureStore = viewModel.textureStore,
         currentWetBrush = wetBrush,
@@ -984,6 +1043,8 @@ private fun EditorChromeOverlay(
     onCopyText: (String) -> Unit,
     onNavigateBack: () -> Unit,
     onOpenSettings: () -> Unit,
+    onImportPdf: () -> Unit,
+    onExportPdf: () -> Unit,
 ) {
     val state by viewModel.chromeState.collectAsStateWithLifecycle()
     val classWizState by viewModel.classWizState.collectAsStateWithLifecycle()
@@ -1098,6 +1159,10 @@ private fun EditorChromeOverlay(
                 onAddPage = {
                     chromeHolder.onChromeInteraction()
                     viewModel.addNewPage()
+                },
+                onExportPdf = {
+                    chromeHolder.onChromeInteraction()
+                    onExportPdf()
                 },
                 onOpenSettings = {
                     chromeHolder.onChromeInteraction()
@@ -1271,6 +1336,12 @@ private fun EditorChromeOverlay(
                             onSelectTemplate = { tpl ->
                                 chromeHolder.onChromeInteraction()
                                 viewModel.setTemplateType(tpl)
+                            },
+                            isPdfPage = state.isPdfPage,
+                            pdfMarginMode = state.pdfMarginMode,
+                            onSelectPdfMargin = { mode, pattern ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setPdfMarginExpansion(mode, pattern)
                             },
                         )
                     }
@@ -1455,6 +1526,10 @@ private fun EditorChromeOverlay(
                                 chromeHolder.onChromeInteraction()
                                 chromeHolder.dismissSurface()
                                 viewModel.createNewNotebookInTab()
+                            },
+                            onImportPdf = {
+                                chromeHolder.onChromeInteraction()
+                                onImportPdf()
                             },
                         )
                     }

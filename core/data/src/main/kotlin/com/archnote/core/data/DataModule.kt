@@ -12,12 +12,14 @@ import com.archnote.core.domain.MediaRepository
 import com.archnote.core.domain.NotebookRepository
 import com.archnote.core.domain.OpenTabRepository
 import com.archnote.core.domain.PageRepository
+import com.archnote.core.domain.PdfRepository
 import com.archnote.core.domain.PenSlotRepository
 import com.archnote.core.domain.SettingsRepository
 import com.archnote.core.ink.AppTextureBitmapStore
 import com.archnote.core.ink.BrushRegistry
 import com.archnote.core.ink.DisplayInkMapper
 import com.archnote.core.ink.ImageBitmapCache
+import com.archnote.core.ink.PdfPageRenderer
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -62,6 +64,10 @@ abstract class DataBindingsModule {
     @Binds
     @Singleton
     abstract fun bindBackupRepository(impl: BackupRepositoryImpl): BackupRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindPdfRepository(impl: PdfRepositoryImpl): PdfRepository
 }
 
 @Module
@@ -102,4 +108,8 @@ object CoreProvidesModule {
     @Provides
     @Singleton
     fun provideImageBitmapCache(): ImageBitmapCache = ImageBitmapCache()
+
+    @Provides
+    @Singleton
+    fun providePdfPageRenderer(): PdfPageRenderer = PdfPageRenderer()
 }

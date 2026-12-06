@@ -886,6 +886,7 @@ fun EditorTopBar(
     onPrevPage: () -> Unit = {},
     onNextPage: () -> Unit = {},
     onAddPage: () -> Unit,
+    onExportPdf: () -> Unit = {},
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -979,6 +980,12 @@ fun EditorTopBar(
                 contentDesc = "Paper and template",
                 enabled = true,
                 onClick = onPaperClick,
+            )
+            TopBarIconButton(
+                icon = ArchNoteIcons.Download,
+                contentDesc = "Export PDF",
+                enabled = true,
+                onClick = onExportPdf,
             )
             TopBarIconButton(
                 icon = ArchNoteIcons.Settings,
