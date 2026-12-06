@@ -203,7 +203,7 @@ interface PageDao {
     @Query(
         "UPDATE pages SET width_units = :widthUnits, height_units = :heightUnits, " +
             "template = :template, paper_override = :paperOverride, spacing_mm = :spacingMm, " +
-            "updated_at = :now WHERE id = :pageId",
+            "rotation_degrees = 0, updated_at = :now WHERE id = :pageId",
     )
     suspend fun updatePaperConfig(
         pageId: String,
@@ -218,7 +218,7 @@ interface PageDao {
     @Query(
         "UPDATE pages SET width_units = :widthUnits, height_units = :heightUnits, " +
             "template = :template, paper_override = :paperOverride, spacing_mm = :spacingMm, " +
-            "updated_at = :now WHERE notebook_id = :notebookId AND pdf_asset_path IS NULL",
+            "rotation_degrees = 0, updated_at = :now WHERE notebook_id = :notebookId AND pdf_asset_path IS NULL",
     )
     suspend fun updatePaperConfigForAllNonPdfPages(
         notebookId: String,

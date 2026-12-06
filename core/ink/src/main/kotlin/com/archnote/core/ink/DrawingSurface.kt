@@ -247,6 +247,7 @@ fun DrawingSurface(
     mathFormulaCards: ImmutableList<RenderMathFormulaCardItem> = kotlinx.collections.immutable.persistentListOf(),
     alignmentGuidesWorld: ImmutableList<AlignmentGuideLine> = kotlinx.collections.immutable.persistentListOf(),
     editingTextBoxId: String? = null,
+    editingStickyNoteId: String? = null,
     imageBitmapCache: ImageBitmapCache? = null,
     selectedStrokeIds: ImmutableSet<String>,
     selectionBoundsWorld: Rect2D?,
@@ -258,6 +259,7 @@ fun DrawingSurface(
     isSingleStampSelected: Boolean = false,
     isSingleImageSelected: Boolean = false,
     isSingleTextBoxSelected: Boolean = false,
+    isSingleStickyNoteSelected: Boolean = false,
     rotationHandleWorld: Point2D? = null,
     transformBadgeText: String? = null,
     mathAnswerAnimation: RenderMathAnswerAnimation? = null,
@@ -308,11 +310,14 @@ fun DrawingSurface(
     onRulerStrokeFinished: (List<ProjectedStrokeSample>) -> Stroke?,
     onInkOrEraseDown: () -> Unit = {},
     onStylusDown: () -> Unit,
+    onStylusWritingStart: () -> Unit = {},
     isPointInChromeOverlay: (Offset) -> Boolean = { false },
     getExclusionRectsInCanvas: () -> List<Rect> = { emptyList() },
     onExternalMoveHandleDown: (Point2D) -> Unit = {},
     onExternalMoveHandleMove: (Point2D) -> Unit = {},
     onExternalMoveHandleUp: () -> Unit = {},
+    onSelectStickyNoteForHeaderDrag: (String) -> Unit = {},
+    onDoubleTapSelectedBody: () -> Unit = {},
     onExternalRotateHandleDown: (Point2D) -> Unit = {},
     onExternalRotateHandleMove: (Point2D) -> Unit = {},
     onExternalRotateHandleUp: () -> Unit = {},
@@ -515,6 +520,7 @@ fun DrawingSurface(
     val latestOnFinishedForPage by rememberUpdatedState(onStrokesFinishedForPage)
     val latestOnInkOrEraseDown by rememberUpdatedState(onInkOrEraseDown)
     val latestOnStylusDown by rememberUpdatedState(onStylusDown)
+    val latestOnStylusWritingStart by rememberUpdatedState(onStylusWritingStart)
     val latestOnEraseStart by rememberUpdatedState(onEraseStart)
     val latestOnEraseMove by rememberUpdatedState(onEraseMove)
     val latestOnEraseEnd by rememberUpdatedState(onEraseEnd)
@@ -550,12 +556,17 @@ fun DrawingSurface(
     val latestIsSingleStampSelected by rememberUpdatedState(isSingleStampSelected)
     val latestIsSingleImageSelected by rememberUpdatedState(isSingleImageSelected)
     val latestIsSingleTextBoxSelected by rememberUpdatedState(isSingleTextBoxSelected)
+    val latestIsSingleStickyNoteSelected by rememberUpdatedState(isSingleStickyNoteSelected)
+    val latestStickyNotes by rememberUpdatedState(stickyNotes)
+    val latestEditingStickyNoteId by rememberUpdatedState(editingStickyNoteId)
     val latestShapeHandles by rememberUpdatedState(shapeHandlesWorld)
     val latestHandleItems by rememberUpdatedState(handleItemsWorld)
     val latestStampLabels by rememberUpdatedState(stampLabels)
     val latestOnExternalMoveDown by rememberUpdatedState(onExternalMoveHandleDown)
     val latestOnExternalMoveMove by rememberUpdatedState(onExternalMoveHandleMove)
     val latestOnExternalMoveUp by rememberUpdatedState(onExternalMoveHandleUp)
+    val latestOnSelectStickyNoteForHeaderDrag by rememberUpdatedState(onSelectStickyNoteForHeaderDrag)
+    val latestOnDoubleTapSelectedBody by rememberUpdatedState(onDoubleTapSelectedBody)
     val latestOnExternalRotateDown by rememberUpdatedState(onExternalRotateHandleDown)
     val latestOnExternalRotateMove by rememberUpdatedState(onExternalRotateHandleMove)
     val latestOnExternalRotateUp by rememberUpdatedState(onExternalRotateHandleUp)
@@ -1433,6 +1444,7 @@ fun DrawingSurface(
                     // Layer 4c-2: Pastel Engineering Sticky Notes (smart dark-paper friendly)
                     if (stickyNotes.isNotEmpty()) {
                         stickyNotes.fastForEach { note ->
+                            if (note.id == editingStickyNoteId) return@fastForEach
                             val isSel = note.id in selectedStrokeIds
                             if (isSel || (note.maxX >= cullMinX && note.minX <= cullMaxX && note.maxY >= cullMinY && note.minY <= cullMaxY)) {
                                 StickyNoteCanvasRenderer.drawStickyNoteNative(
@@ -1601,7 +1613,8 @@ fun DrawingSurface(
 
                 // External Side Move Handle + External Rotation Handle for selected stamps, images, or text boxes
                 val showExternalControls = isSingleStampSelected || isSingleImageSelected || isSingleTextBoxSelected
-                if (showExternalControls) {
+                val showSideMoveGrip = showExternalControls || isSingleStickyNoteSelected
+                if (showSideMoveGrip) {
                     val sideOffsetPx = 42f * density.density
                     val placeOnLeft = (br.x + sideOffsetPx + 24f * density.density) > size.width
                     val moveAnchorX = if (placeOnLeft) tl.x else br.x
@@ -1936,6 +1949,11 @@ fun DrawingSurface(
         // Placed AFTER InProgressStrokes so Compose hit-tests it FIRST in Initial pass.
         val activeHandleDragMode = remember { mutableStateOf(ActiveExternalHandle.NONE) }
         val activeLabelTapStampId = remember { mutableStateOf<String?>(null) }
+        val pendingHeaderStickyNoteId = remember { mutableStateOf<String?>(null) }
+        val bodyDragDownScreen = remember { mutableStateOf<Offset?>(null) }
+        val bodyDragMovedBeyondSlop = remember { mutableStateOf(false) }
+        val lastBodyTapId = remember { mutableStateOf<String?>(null) }
+        val lastBodyTapMs = remember { mutableStateOf(0L) }
 
         Box(
             modifier = Modifier
@@ -1959,10 +1977,24 @@ fun DrawingSurface(
                             }
                         }
 
-                        val bounds = latestSelectionBounds ?: return ActiveExternalHandle.NONE
+                        val bounds = latestSelectionBounds
                         val vp = latestViewportSize
 
-                        if (latestIsSingleStampSelected || latestIsSingleImageSelected || latestIsSingleTextBoxSelected) {
+                        // 1. Corner/parametric handles take priority (4 corners on Sticky Note / Image, width on TextBox, parametric on Stamp/Shape)
+                        if (bounds != null && latestSelectedIds.isNotEmpty()) {
+                            val handles = if (latestHandleItems.isNotEmpty()) {
+                                latestHandleItems.map { it.positionWorld }
+                            } else {
+                                latestShapeHandles
+                            }
+                            val hitParam = handles.any { h ->
+                                kotlin.math.hypot((h.x - worldPt.x).toDouble(), (h.y - worldPt.y).toDouble()) <= hitWorld
+                            }
+                            if (hitParam) return ActiveExternalHandle.PARAMETRIC
+                        }
+
+                        // 2. External move grip & rotation handle
+                        if (bounds != null && (latestIsSingleStampSelected || latestIsSingleImageSelected || latestIsSingleTextBoxSelected || latestIsSingleStickyNoteSelected)) {
                             val tl = activeTx.worldToScreenOffset(bounds.left, bounds.top)
                             val br = activeTx.worldToScreenOffset(bounds.right, bounds.bottom)
                             val sideOffsetPx = 42f * density.density
@@ -1974,37 +2006,38 @@ fun DrawingSurface(
                             if (kotlin.math.hypot((screenPos.x - moveScr.x).toDouble(), (screenPos.y - moveScr.y).toDouble()) <= hitPx) {
                                 return ActiveExternalHandle.MOVE
                             }
-                            val (_, rotScr) = computeRotationHandleScreen(
-                                tl = tl,
-                                br = br,
-                                handleItemsWorld = latestHandleItems,
-                                isSingleImageSelected = latestIsSingleImageSelected,
-                                dragOffsetWorld = Point2D(0f, 0f),
-                                rotationHandleWorld = null,
-                                showExternalControls = true,
-                                pageTransform = activeTx,
-                                viewportWidth = vp.width.toFloat(),
-                                viewportHeight = vp.height.toFloat(),
-                                densityPx = density.density,
-                            )
-                            if (kotlin.math.hypot((screenPos.x - rotScr.x).toDouble(), (screenPos.y - rotScr.y).toDouble()) <= hitPx) {
-                                return ActiveExternalHandle.ROTATE
+                            if (!latestIsSingleStickyNoteSelected) {
+                                val (_, rotScr) = computeRotationHandleScreen(
+                                    tl = tl,
+                                    br = br,
+                                    handleItemsWorld = latestHandleItems,
+                                    isSingleImageSelected = latestIsSingleImageSelected,
+                                    dragOffsetWorld = Point2D(0f, 0f),
+                                    rotationHandleWorld = null,
+                                    showExternalControls = true,
+                                    pageTransform = activeTx,
+                                    viewportWidth = vp.width.toFloat(),
+                                    viewportHeight = vp.height.toFloat(),
+                                    densityPx = density.density,
+                                )
+                                if (kotlin.math.hypot((screenPos.x - rotScr.x).toDouble(), (screenPos.y - rotScr.y).toDouble()) <= hitPx) {
+                                    return ActiveExternalHandle.ROTATE
+                                }
                             }
                         }
 
-                        // Check parametric / shape handles when an item is selected
-                        if (latestSelectedIds.isNotEmpty()) {
-                            val handles = if (latestHandleItems.isNotEmpty()) {
-                                latestHandleItems.map { it.positionWorld }
-                            } else {
-                                latestShapeHandles
+                        // 3. Direct drag anywhere on selected Sticky Note or Text Box body (styluses & fingers!)
+                        if (bounds != null && (latestIsSingleStickyNoteSelected || latestIsSingleTextBoxSelected)) {
+                            val bodyMargin = 12f
+                            if (worldPt.x >= bounds.left - bodyMargin && worldPt.x <= bounds.right + bodyMargin &&
+                                worldPt.y >= bounds.top - bodyMargin && worldPt.y <= bounds.bottom + bodyMargin
+                            ) {
+                                return ActiveExternalHandle.SELECTED_BODY_MOVE
                             }
-                            val hitParam = handles.any { h ->
-                                kotlin.math.hypot((h.x - worldPt.x).toDouble(), (h.y - worldPt.y).toDouble()) <= hitWorld
-                            }
-                            if (hitParam) return ActiveExternalHandle.PARAMETRIC
+                        }
 
-                            // Check tappable dimension label on selected Maßlinie
+                        // 4. Tappable dimension label on selected Maßlinie
+                        if (bounds != null && latestSelectedIds.isNotEmpty()) {
                             val hitLabel = latestStampLabels.firstOrNull { lbl ->
                                 lbl.isInteractiveLabel &&
                                     lbl.stampId in latestSelectedIds &&
@@ -2013,6 +2046,25 @@ fun DrawingSurface(
                             if (hitLabel != null) {
                                 activeLabelTapStampId.value = hitLabel.stampId
                                 return ActiveExternalHandle.LABEL_TAP
+                            }
+                        }
+
+                        // 5. Direct grab on ANY Sticky Note's top drag-header strip (even when unselected!)
+                        if (latestStickyNotes.isNotEmpty()) {
+                            val headerHit = latestStickyNotes
+                                .asReversed()
+                                .firstOrNull { sn ->
+                                    sn.id != latestEditingStickyNoteId &&
+                                        com.archnote.core.sketch.StickyNoteGeometry.isInDragHeaderStrip(
+                                            noteX = sn.x,
+                                            noteY = sn.y,
+                                            noteWidth = sn.width,
+                                            worldPoint = worldPt,
+                                        )
+                                }
+                            if (headerHit != null) {
+                                pendingHeaderStickyNoteId.value = headerHit.id
+                                return ActiveExternalHandle.STICKY_HEADER_MOVE
                             }
                         }
                         return ActiveExternalHandle.NONE
@@ -2067,8 +2119,15 @@ fun DrawingSurface(
                             val tx = activePageTransform()
                             val worldPt = tx.screenToWorld(pos.x, pos.y)
                             val hitWorld = 28f * density.density / tx.scale.coerceAtLeast(1e-4f)
+                            bodyDragDownScreen.value = pos
+                            bodyDragMovedBeyondSlop.value = false
                             when (mode) {
                                 ActiveExternalHandle.MOVE -> latestOnExternalMoveDown(worldPt)
+                                ActiveExternalHandle.SELECTED_BODY_MOVE -> latestOnExternalMoveDown(worldPt)
+                                ActiveExternalHandle.STICKY_HEADER_MOVE -> {
+                                    pendingHeaderStickyNoteId.value?.let { latestOnSelectStickyNoteForHeaderDrag(it) }
+                                    latestOnExternalMoveDown(worldPt)
+                                }
                                 ActiveExternalHandle.ROTATE -> latestOnExternalRotateDown(worldPt)
                                 ActiveExternalHandle.PARAMETRIC -> {
                                     if (!latestOnParametricDown(worldPt, hitWorld)) {
@@ -2081,8 +2140,23 @@ fun DrawingSurface(
                         },
                         onSelectionHandleMove = { pos ->
                             val worldPt = activePageTransform().screenToWorld(pos.x, pos.y)
-                            when (activeHandleDragMode.value) {
+                            val mode = activeHandleDragMode.value
+                            if (mode == ActiveExternalHandle.SELECTED_BODY_MOVE || mode == ActiveExternalHandle.STICKY_HEADER_MOVE) {
+                                val down = bodyDragDownScreen.value
+                                if (down != null) {
+                                    val dist = kotlin.math.hypot((pos.x - down.x).toDouble(), (pos.y - down.y).toDouble()).toFloat()
+                                    if (dist >= 6f * density.density) {
+                                        bodyDragMovedBeyondSlop.value = true
+                                    }
+                                }
+                            }
+                            when (mode) {
                                 ActiveExternalHandle.MOVE -> latestOnExternalMoveMove(worldPt)
+                                ActiveExternalHandle.SELECTED_BODY_MOVE, ActiveExternalHandle.STICKY_HEADER_MOVE -> {
+                                    if (bodyDragMovedBeyondSlop.value) {
+                                        latestOnExternalMoveMove(worldPt)
+                                    }
+                                }
                                 ActiveExternalHandle.ROTATE -> latestOnExternalRotateMove(worldPt)
                                 ActiveExternalHandle.PARAMETRIC -> latestOnParametricMove(worldPt)
                                 ActiveExternalHandle.LABEL_TAP, ActiveExternalHandle.MATH_PREVIEW_TAP, ActiveExternalHandle.NONE -> Unit
@@ -2091,6 +2165,26 @@ fun DrawingSurface(
                         onSelectionHandleUp = {
                             when (activeHandleDragMode.value) {
                                 ActiveExternalHandle.MOVE -> latestOnExternalMoveUp()
+                                ActiveExternalHandle.SELECTED_BODY_MOVE, ActiveExternalHandle.STICKY_HEADER_MOVE -> {
+                                    val wasDragged = bodyDragMovedBeyondSlop.value
+                                    latestOnExternalMoveUp()
+                                    if (!wasDragged) {
+                                        val nowMs = System.currentTimeMillis()
+                                        val selId = latestSelectedIds.firstOrNull()
+                                        val isSameTarget = lastBodyTapId.value == null || selId == lastBodyTapId.value
+                                        if (selId != null &&
+                                            isSameTarget &&
+                                            (nowMs - lastBodyTapMs.value) <= 380L
+                                        ) {
+                                            lastBodyTapId.value = null
+                                            lastBodyTapMs.value = 0L
+                                            latestOnDoubleTapSelectedBody()
+                                        } else {
+                                            lastBodyTapId.value = selId
+                                            lastBodyTapMs.value = nowMs
+                                        }
+                                    }
+                                }
                                 ActiveExternalHandle.ROTATE -> latestOnExternalRotateUp()
                                 ActiveExternalHandle.PARAMETRIC -> latestOnParametricUp()
                                 ActiveExternalHandle.LABEL_TAP -> {
@@ -2102,10 +2196,14 @@ fun DrawingSurface(
                                 }
                                 ActiveExternalHandle.NONE -> Unit
                             }
+                            pendingHeaderStickyNoteId.value = null
+                            bodyDragDownScreen.value = null
+                            bodyDragMovedBeyondSlop.value = false
                             activeHandleDragMode.value = ActiveExternalHandle.NONE
                         },
                         onInkOrEraseDown = { latestOnInkOrEraseDown() },
                         onStylusDown = { latestOnStylusDown() },
+                        onStylusWritingStart = { latestOnStylusWritingStart() },
                         onTextToolTap = { pos -> latestOnTextToolTap(activePageTransform().screenToWorld(pos.x, pos.y)) },
                         onEraseStart = { pos ->
                             eraserCursorScreen.value = pos
@@ -2215,7 +2313,13 @@ fun DrawingSurface(
                         },
                         onSingleFingerTap = { pos ->
                             val worldPt = activePageTransform().screenToWorld(pos.x, pos.y)
-                            if (!latestOnSingleTapAt(worldPt)) {
+                            if (latestOnSingleTapAt(worldPt)) {
+                                // Record tap time so a quick second tap (double-tap) opens text-edit mode cleanly
+                                lastBodyTapId.value = null
+                                lastBodyTapMs.value = System.currentTimeMillis()
+                            } else {
+                                lastBodyTapId.value = null
+                                lastBodyTapMs.value = 0L
                                 latestOnSingleTap()
                             }
                         },
@@ -2501,6 +2605,8 @@ private fun cancelActiveWetStrokes(view: View) {
 private enum class ActiveExternalHandle {
     NONE,
     MOVE,
+    SELECTED_BODY_MOVE,
+    STICKY_HEADER_MOVE,
     ROTATE,
     PARAMETRIC,
     LABEL_TAP,

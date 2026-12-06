@@ -955,10 +955,31 @@ object ArchNoteIcons {
         }
     }
 
+    val ChevronLeft: ImageVector by lazy {
+        icon("ChevronLeft") {
+            strokePath {
+                moveTo(15f, 6f); lineTo(9f, 12f); lineTo(15f, 18f)
+            }
+        }
+    }
+
     val ChevronRight: ImageVector by lazy {
         icon("ChevronRight") {
             strokePath {
                 moveTo(9f, 6f); lineTo(15f, 12f); lineTo(9f, 18f)
+            }
+        }
+    }
+
+    val EditPencil: ImageVector by lazy {
+        icon("EditPencil") {
+            strokePath {
+                moveTo(4f, 20f); lineTo(8.5f, 19f); lineTo(19.5f, 8f)
+                curveTo(20.3f, 7.2f, 20.3f, 5.9f, 19.5f, 5.1f)
+                lineTo(18.9f, 4.5f)
+                curveTo(18.1f, 3.7f, 16.8f, 3.7f, 16f, 4.5f)
+                lineTo(5f, 15.5f); close()
+                moveTo(14.5f, 6f); lineTo(18f, 9.5f)
             }
         }
     }

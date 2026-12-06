@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerType
 import com.archnote.core.designsystem.ArchNoteMotion
 import com.archnote.core.model.WorkspaceMode
 import kotlinx.coroutines.CoroutineScope
@@ -126,6 +127,9 @@ class ChromeStateHolder(
     var dockVisibility: DockVisibility by mutableStateOf(DockVisibility.VISIBLE)
         private set
 
+    var isTopChromeAutoHidden: Boolean by mutableStateOf(false)
+        private set
+
     var lastDismissedByStylus: Boolean by mutableStateOf(false)
         private set
 
@@ -156,14 +160,41 @@ class ChromeStateHolder(
      */
     fun openSurface(surface: TransientSurface) {
         onChromeInteraction()
+        isTopChromeAutoHidden = false
         lastDismissedByStylus = false
         activeSurface = surface
     }
 
     fun toggleSurface(surface: TransientSurface) {
         onChromeInteraction()
+        isTopChromeAutoHidden = false
         lastDismissedByStylus = false
         activeSurface = if (activeSurface == surface) null else surface
+    }
+
+    fun showTopChrome() {
+        isTopChromeAutoHidden = false
+    }
+
+    /**
+     * Palm-safe Stylus-Only Top Chrome Auto-Hide (Hotfix v1.0.3):
+     * - Triggers STRICTLY on genuine [PointerType.Stylus] writing strokes ONLY.
+     * - Strictly ignores [PointerType.Touch], palm rests, mouse, and non-writing tools (zero flicker).
+     * - Never hides while ClassWiz, Search, or inline text/note editing is open.
+     */
+    fun onCanvasPointerForTopChromeAutoHide(
+        pointerType: PointerType,
+        isWritingToolActive: Boolean,
+        autoHideEnabled: Boolean,
+        isClassWizOpen: Boolean = false,
+        isSearchOpen: Boolean = false,
+        isEditingTextOrNote: Boolean = false,
+    ) {
+        if (!autoHideEnabled) return
+        if (pointerType != PointerType.Stylus) return
+        if (!isWritingToolActive) return
+        if (isClassWizOpen || isSearchOpen || isEditingTextOrNote) return
+        isTopChromeAutoHidden = true
     }
 
     fun dismissSurface(byStylus: Boolean = false) {
@@ -204,6 +235,7 @@ class ChromeStateHolder(
         retreatJob?.cancel()
         retreatJob = null
         dockVisibility = DockVisibility.VISIBLE
+        isTopChromeAutoHidden = false
     }
 
     /**

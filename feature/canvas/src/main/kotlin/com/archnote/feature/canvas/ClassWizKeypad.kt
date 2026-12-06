@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,12 +21,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.archnote.core.designsystem.ArchNoteIcons
 import com.archnote.core.designsystem.LocalArchNoteColors
 import com.archnote.core.math.ClassWizKey
 import com.archnote.core.math.ShiftState
@@ -105,22 +109,19 @@ fun ClassWizKeypad(
             return
         }
 
-        // Zone 1: Control Row
+        // Zone 1: Control Row (clean vector arrows, single S⇔D kept in Action Strip only)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             KeypadButton(
-                label = when (shiftState) {
-                    ShiftState.OFF -> "SHIFT"
-                    ShiftState.ONCE -> "SHIFT"
-                    ShiftState.LATCHED -> "SHIFT🔒"
-                },
+                label = "SHIFT",
+                trailingIcon = if (shiftState == ShiftState.LATCHED) ArchNoteIcons.Lock else null,
                 role = if (shifted) KeyVisualRole.SHIFT_ACTIVE else KeyVisualRole.CONTROL,
                 height = 40.dp,
                 fontSize = 11.sp,
                 onClick = { onKey(ClassWizKey.SHIFT) },
-                modifier = Modifier.weight(1.2f),
+                modifier = Modifier.weight(1.25f),
             )
             KeypadButton(
                 label = angleMode.label,
@@ -128,30 +129,26 @@ fun ClassWizKeypad(
                 height = 40.dp,
                 fontSize = 11.sp,
                 onClick = { onKey(ClassWizKey.DEG_RAD) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1.05f),
             )
             KeypadButton(
-                label = "◀",
+                label = "",
+                icon = ArchNoteIcons.ChevronLeft,
+                iconContentDescription = "Cursor left",
                 role = KeyVisualRole.CONTROL,
                 height = 40.dp,
                 fontSize = 13.sp,
                 onClick = { onKey(ClassWizKey.LEFT) },
-                modifier = Modifier.weight(0.9f),
+                modifier = Modifier.weight(1f),
             )
             KeypadButton(
-                label = "▶",
+                label = "",
+                icon = ArchNoteIcons.ChevronRight,
+                iconContentDescription = "Cursor right",
                 role = KeyVisualRole.CONTROL,
                 height = 40.dp,
                 fontSize = 13.sp,
                 onClick = { onKey(ClassWizKey.RIGHT) },
-                modifier = Modifier.weight(0.9f),
-            )
-            KeypadButton(
-                label = if (showExact) "S⇔D" else "D⇔S",
-                role = KeyVisualRole.CONTROL,
-                height = 40.dp,
-                fontSize = 11.sp,
-                onClick = { onKey(ClassWizKey.S_TO_D) },
                 modifier = Modifier.weight(1f),
             )
             KeypadButton(
@@ -160,7 +157,7 @@ fun ClassWizKeypad(
                 height = 40.dp,
                 fontSize = 11.sp,
                 onClick = { onKey(ClassWizKey.HIST) },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1.05f),
             )
         }
 
@@ -403,6 +400,9 @@ private fun KeypadButton(
     fontSize: TextUnit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    iconContentDescription: String? = null,
+    trailingIcon: ImageVector? = null,
 ) {
     val colors = LocalArchNoteColors.current
     val isNumpad = role == KeyVisualRole.NUMPAD_DIGIT ||
@@ -459,18 +459,48 @@ private fun KeypadButton(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            fontSize = fontSize,
-            fontWeight = when (role) {
-                KeyVisualRole.NUMPAD_DIGIT, KeyVisualRole.EQUALS_PRIMARY -> FontWeight.Bold
-                KeyVisualRole.SHIFT_ACTIVE, KeyVisualRole.DANGER_SOFT -> FontWeight.SemiBold
-                else -> FontWeight.Medium
-            },
-            color = fg,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            softWrap = false,
-        )
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = iconContentDescription,
+                tint = fg,
+                modifier = Modifier.size(18.dp),
+            )
+        } else if (trailingIcon != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = label,
+                    fontSize = fontSize,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fg,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Icon(
+                    imageVector = trailingIcon,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+        } else {
+            Text(
+                text = label,
+                fontSize = fontSize,
+                fontWeight = when (role) {
+                    KeyVisualRole.NUMPAD_DIGIT, KeyVisualRole.EQUALS_PRIMARY -> FontWeight.Bold
+                    KeyVisualRole.SHIFT_ACTIVE, KeyVisualRole.DANGER_SOFT -> FontWeight.SemiBold
+                    else -> FontWeight.Medium
+                },
+                color = fg,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }

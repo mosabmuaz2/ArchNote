@@ -7,14 +7,17 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -31,11 +34,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -67,17 +73,20 @@ import com.archnote.core.designsystem.ArchNoteInkPalette
 import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.ArchNoteTypography
 import com.archnote.core.designsystem.LocalArchNoteColors
+import com.archnote.core.domain.StickyNoteElement
 import com.archnote.core.domain.TextBox
 import com.archnote.core.ink.CameraState
 import com.archnote.core.ink.DisplayInkMapper
 import com.archnote.core.ink.TextBoxCanvasRenderer
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.PaperType
+import com.archnote.core.model.StickyNoteColor
 import com.archnote.core.model.TextBoxAlignment
 import com.archnote.core.model.TextBoxDefaults
 import com.archnote.core.model.TextBoxDirectionMode
 import com.archnote.core.model.TextBoxFontStyle
 import com.archnote.core.sketch.BidiTextHelper
+import com.archnote.core.sketch.StickyNoteGeometry
 import kotlin.math.roundToInt
 
 /**
@@ -96,6 +105,7 @@ fun ActiveTextBoxEditorOverlay(
     chromeBoundsRegistry: ChromeBoundsRegistry,
     onFieldValueChange: (TextFieldValue) -> Unit,
     onMeasuredHeightUnits: (Float) -> Unit,
+    onDragWorldDelta: (Float, Float) -> Unit = { _, _ -> },
     pageTransformProvider: (() -> com.archnote.core.ink.PageViewportTransform)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -104,6 +114,8 @@ fun ActiveTextBoxEditorOverlay(
     val context = LocalContext.current
     val view = LocalView.current
     val scale = cameraState.worldToScreenScale.coerceAtLeast(1e-4f)
+    val latestScale by rememberUpdatedState(scale)
+    val latestOnDragWorldDelta by rememberUpdatedState(onDragWorldDelta)
     val keyboardController = LocalSoftwareKeyboardController.current
 
     fun showSoftKeyboard() {
@@ -161,9 +173,37 @@ fun ActiveTextBoxEditorOverlay(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = { showSoftKeyboard() },
-            )
-            .padding(innerPadDp),
+            ),
     ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Subtle top drag-header strip so text box stays draggable even while keyboard is focused
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(20.dp)
+                    .background(colors.primary.copy(alpha = 0.14f))
+                    .pointerInput(session.id) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            val delta = StickyNoteGeometry.screenDeltaToWorldDelta(
+                                dragAmount.x,
+                                dragAmount.y,
+                                latestScale,
+                            )
+                            latestOnDragWorldDelta(delta.x, delta.y)
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(34.dp)
+                        .height(3.5.dp)
+                        .clip(CircleShape)
+                        .background(colors.primary.copy(alpha = 0.65f)),
+                )
+            }
+            Box(modifier = Modifier.fillMaxWidth().padding(innerPadDp)) {
         BasicTextField(
             value = session.fieldValue,
             onValueChange = onFieldValueChange,
@@ -232,6 +272,366 @@ fun ActiveTextBoxEditorOverlay(
                 }
             },
         )
+            }
+        }
+    }
+}
+
+/**
+ * World-locked inline Sticky Note editor overlay (Hotfix v1.0.3).
+ *
+ * - Top tinted drag-header strip with grab pill stays draggable 1:1 (stylus & finger) EVEN WHILE TYPING,
+ *   clamped cleanly inside page bounds.
+ * - Crisp pastel / dark-adapted note surface with high-contrast text, inline color swatches, and Done button.
+ */
+@Composable
+fun ActiveStickyNoteEditorOverlay(
+    note: StickyNoteElement,
+    paperType: PaperType,
+    cameraState: CameraState,
+    focusRequester: FocusRequester,
+    chromeBoundsRegistry: ChromeBoundsRegistry,
+    onUpdateText: (String) -> Unit,
+    onUpdateColor: (StickyNoteColor) -> Unit,
+    onDragWorldDelta: (Float, Float) -> Unit,
+    onDelete: () -> Unit,
+    onDone: () -> Unit,
+    pageTransformProvider: (() -> com.archnote.core.ink.PageViewportTransform)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    val density = LocalDensity.current
+    val context = LocalContext.current
+    val view = LocalView.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val isDark = paperType == PaperType.SMART_DARK
+    val scale = cameraState.worldToScreenScale.coerceAtLeast(1e-4f)
+    val latestScale by rememberUpdatedState(scale)
+    val latestOnDragWorldDelta by rememberUpdatedState(onDragWorldDelta)
+
+    val noteBg = Color(if (isDark) note.color.darkBgArgb else note.color.lightBgArgb)
+    val noteBorder = Color(if (isDark) note.color.darkBorderArgb else note.color.lightBorderArgb)
+    val noteText = Color(if (isDark) note.color.darkTextArgb else note.color.lightTextArgb)
+    val headerBg = noteBorder.copy(alpha = if (isDark) 0.42f else 0.30f)
+
+    fun showSoftKeyboard() {
+        focusRequester.requestFocus()
+        keyboardController?.show()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    LaunchedEffect(note.id) {
+        focusRequester.requestFocus()
+        withFrameNanos { }
+        showSoftKeyboard()
+    }
+
+    val widthDp = with(density) { (note.width * scale).toDp() }.coerceAtLeast(180.dp)
+    val heightDp = with(density) { (note.height * scale).toDp() }.coerceAtLeast(150.dp)
+    val fontSizeSp = with(density) { (note.fontSizeUnits * scale).toSp() }
+    val cardShape = RoundedCornerShape(12.dp)
+
+    Box(
+        modifier = modifier
+            .absoluteOffset {
+                val tlPx = pageTransformProvider?.invoke()?.worldToScreenOffset(note.x, note.y)
+                    ?: cameraState.worldToScreen(note.x, note.y)
+                IntOffset(tlPx.x.roundToInt(), tlPx.y.roundToInt())
+            }
+            .width(widthDp)
+            .height(heightDp)
+            .registerChromeBounds(chromeBoundsRegistry, "active_sticky_editor")
+            .shadow(10.dp, cardShape)
+            .clip(cardShape)
+            .background(noteBg)
+            .border(2.dp, colors.primary, cardShape),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Tinted Top Drag-Header Strip: draggable 1:1 even while keyboard is open
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .background(headerBg)
+                    .pointerInput(note.id) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            val delta = StickyNoteGeometry.screenDeltaToWorldDelta(
+                                dragAmount.x,
+                                dragAmount.y,
+                                latestScale,
+                            )
+                            latestOnDragWorldDelta(delta.x, delta.y)
+                        }
+                    }
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                // Quick pastel color swatches
+                StickyNoteColor.entries.forEach { c ->
+                    val swatchColor = Color(if (isDark) c.darkBgArgb else c.lightBgArgb)
+                    val swatchBorder = Color(if (isDark) c.darkBorderArgb else c.lightBorderArgb)
+                    val selected = note.color == c
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(swatchColor)
+                            .border(
+                                width = if (selected) 2.dp else 1.dp,
+                                color = if (selected) colors.primary else swatchBorder,
+                                shape = CircleShape,
+                            )
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onUpdateColor(c) },
+                            ),
+                    )
+                }
+
+                // Centered subtle drag grab pill
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(34.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(noteText.copy(alpha = 0.42f)),
+                    )
+                }
+
+                // Delete button
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDelete,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = ArchNoteIcons.Delete,
+                        contentDescription = "Delete sticky note",
+                        tint = colors.destructive,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+
+                // Done button
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(colors.primary)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDone,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = ArchNoteIcons.Check,
+                        contentDescription = "Done editing sticky note",
+                        tint = colors.onPrimary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+
+            // Editable note body (RTL/LTR aware)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { showSoftKeyboard() },
+                    )
+                    .padding(10.dp),
+            ) {
+                BasicTextField(
+                    value = note.text,
+                    onValueChange = onUpdateText,
+                    textStyle = TextStyle(
+                        color = noteText,
+                        fontSize = fontSizeSp,
+                        fontFamily = FontFamily.SansSerif,
+                        textDirection = TextDirection.Content,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    ),
+                    cursorBrush = SolidColor(colors.primary),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusRequester(focusRequester)
+                        .pointerInput(note.id) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Final)
+                                    if (ev.changes.all { !it.pressed }) {
+                                        showSoftKeyboard()
+                                        break
+                                    }
+                                }
+                            }
+                        },
+                    decorationBox = { inner ->
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            if (note.text.isEmpty()) {
+                                Text(
+                                    text = "Write a note…",
+                                    style = TextStyle(
+                                        color = noteText.copy(alpha = 0.55f),
+                                        fontSize = fontSizeSp,
+                                        fontFamily = FontFamily.SansSerif,
+                                    ),
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Floating Action Pill anchored near a single selected [StickyNoteElement] (not in keyboard edit mode).
+ * Provides one-tap Edit Text, pastel color dots, Duplicate, Delete, and Done.
+ */
+@Composable
+fun StickyNoteFloatingActionPill(
+    color: StickyNoteColor,
+    paperType: PaperType,
+    onEdit: () -> Unit,
+    onSelectColor: (StickyNoteColor) -> Unit,
+    onDuplicate: () -> Unit,
+    onDelete: () -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    val isDark = paperType == PaperType.SMART_DARK
+    ArchNoteGlassSurface(
+        modifier = modifier.height(44.dp),
+        shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+        surfaceColor = colors.surfacePopover,
+        elevation = 10.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(ArchNoteRadius.radiusSm))
+                    .background(colors.primaryContainer)
+                    .border(1.dp, colors.primary, RoundedCornerShape(ArchNoteRadius.radiusSm))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onEdit,
+                    )
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = ArchNoteIcons.EditPencil,
+                    contentDescription = "Edit sticky note",
+                    tint = colors.onPrimaryContainer,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = "Edit",
+                    style = ArchNoteTypography.labelSmall,
+                    color = colors.onPrimaryContainer,
+                    maxLines = 1,
+                )
+            }
+
+            BarDivider(vertical = true)
+
+            StickyNoteColor.entries.forEach { c ->
+                val bg = Color(if (isDark) c.darkBgArgb else c.lightBgArgb)
+                val border = Color(if (isDark) c.darkBorderArgb else c.lightBorderArgb)
+                val selected = c == color
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(bg)
+                        .border(
+                            width = if (selected) 2.2.dp else 1.dp,
+                            color = if (selected) colors.primary else border,
+                            shape = CircleShape,
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelectColor(c) },
+                        ),
+                )
+            }
+
+            BarDivider(vertical = true)
+
+            FormatChip(label = "Dup", selected = false, onClick = onDuplicate)
+
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDelete,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = ArchNoteIcons.Delete,
+                    contentDescription = "Delete sticky note",
+                    tint = colors.destructive,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDone,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = ArchNoteIcons.Check,
+                    contentDescription = "Done",
+                    tint = colors.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
     }
 }
 

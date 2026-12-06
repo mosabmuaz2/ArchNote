@@ -230,6 +230,13 @@ data class SelectedTextBoxUiInfo(
 )
 
 @Immutable
+data class SelectedStickyNoteUiInfo(
+    val noteId: String,
+    val text: String,
+    val color: StickyNoteColor,
+)
+
+@Immutable
 data class SelectionSummaryUiInfo(
     val totalCount: Int,
     val hasColorableObjects: Boolean,
@@ -286,6 +293,7 @@ data class PageRenderState(
     val stickyNotes: ImmutableList<RenderStickyNoteItem> = persistentListOf(),
     val mathFormulaCards: ImmutableList<RenderMathFormulaCardItem> = persistentListOf(),
     val editingTextBoxId: String? = null,
+    val editingStickyNoteId: String? = null,
     val stampLabels: ImmutableList<RenderStampLabel> = persistentListOf(),
     val effectivePaper: PaperType = PaperType.WARM_IVORY,
     val template: TemplateType = TemplateType.GRID_5MM,
@@ -307,6 +315,7 @@ data class PageRenderState(
     val isSingleStampSelected: Boolean = false,
     val isSingleImageSelected: Boolean = false,
     val isSingleTextBoxSelected: Boolean = false,
+    val isSingleStickyNoteSelected: Boolean = false,
     val rotationHandleWorld: Point2D? = null,
     val transformBadgeText: String? = null,
     val mathAnswerAnimation: RenderMathAnswerAnimation? = null,
@@ -341,6 +350,7 @@ data class EditorChromeUiState(
     val selectedStampInfo: SelectedStampUiInfo? = null,
     val selectedImageInfo: SelectedImageUiInfo? = null,
     val selectedTextBoxInfo: SelectedTextBoxUiInfo? = null,
+    val selectedStickyNoteInfo: SelectedStickyNoteUiInfo? = null,
     val selectionSummary: SelectionSummaryUiInfo? = null,
     val editingTextBox: TextBox? = null,
     val editingTextSession: TextBoxEditorState? = null,
@@ -467,6 +477,67 @@ class EditorViewModel @Inject constructor(
         ).second,
     )
     val currentWetBrush: StateFlow<Brush> = _currentWetBrush.asStateFlow()
+
+    private val _pageThumbnailSnapshots = MutableStateFlow<Map<String, VerticalPageRenderData>>(emptyMap())
+    val pageThumbnailSnapshots: StateFlow<Map<String, VerticalPageRenderData>> = _pageThumbnailSnapshots.asStateFlow()
+    private var thumbnailPreloadJob: Job? = null
+
+    fun resolvePdfPath(assetPath: String?): String? = pdfRepository.resolvePdfAbsolutePath(assetPath)
+
+    /**
+     * Loads live miniature content snapshots for every page in the active notebook so
+     * [PageManagerGridScreen] renders actual strokes, shapes, stamps, images, math cards,
+     * text boxes, sticky notes, and PDF slides (never blank grids).
+     */
+    fun preloadPageThumbnails() {
+        val currentPages = pages.toList()
+        if (currentPages.isEmpty()) return
+        val notebookPaper = computeEffectivePaper()
+        val curActivePage = activePage
+        val curContent = history.current
+        thumbnailPreloadJob?.cancel()
+        thumbnailPreloadJob = viewModelScope.launch {
+            val result = LinkedHashMap<String, VerticalPageRenderData>(_pageThumbnailSnapshots.value)
+            val validIds = currentPages.mapTo(HashSet()) { it.id }
+            result.keys.retainAll(validIds)
+
+            // 1. Seed active page immediately from live in-memory history.current
+            if (curActivePage != null) {
+                val paper = curActivePage.paperOverride ?: notebookPaper
+                val activeSnap = buildVerticalPageSnapshot(curActivePage, curContent, paper)
+                result[curActivePage.id] = activeSnap
+                _pageThumbnailSnapshots.value = result.toMap()
+                curActivePage.pdfAssetPath?.let { p ->
+                    val abs = pdfRepository.resolvePdfAbsolutePath(p)
+                    val idx = curActivePage.pdfPageIndex
+                    if (!abs.isNullOrBlank() && idx != null) pdfPageRenderer.requestBasePage(abs, idx)
+                }
+                for (img in activeSnap.images) {
+                    imageBitmapCache.loadIfNeeded(img.mediaSha256, img.filePath, kotlinx.coroutines.Dispatchers.IO)
+                }
+            }
+
+            // 2. Load remaining pages off the main thread
+            for (p in currentPages) {
+                if (p.id == curActivePage?.id) continue
+                p.pdfAssetPath?.let { path ->
+                    val abs = pdfRepository.resolvePdfAbsolutePath(path)
+                    val idx = p.pdfPageIndex
+                    if (!abs.isNullOrBlank() && idx != null) {
+                        pdfPageRenderer.requestBasePage(abs, idx)
+                    }
+                }
+                val loaded = pageRepository.loadPageContent(p.id)
+                val paper = p.paperOverride ?: notebookPaper
+                val snap = buildVerticalPageSnapshot(p, loaded, paper)
+                for (img in snap.images) {
+                    imageBitmapCache.loadIfNeeded(img.mediaSha256, img.filePath, kotlinx.coroutines.Dispatchers.IO)
+                }
+                result[p.id] = snap
+                _pageThumbnailSnapshots.value = result.toMap()
+            }
+        }
+    }
 
     private var activeNotebook: Notebook? = null
     private var pages: List<Page> = emptyList()
@@ -1197,10 +1268,34 @@ class EditorViewModel @Inject constructor(
         val selStampInfo = selectedStampInfoFor(content, currentSel)
         val selImageInfo = selectedImageInfoFor(content, currentSel)
         val selTextBoxInfo = selectedTextBoxInfoFor(content, currentSel)
+        val selStickyInfo = selectedStickyNoteInfoFor(content, currentSel)
         val selSummary = selectionSummaryFor(content, currentSel)
+        if (page != null) {
+            val liveSnap = VerticalPageRenderData(
+                pageId = page.id,
+                pageIndex = page.position,
+                strokes = published.strokes,
+                shapeFills = published.shapeFills,
+                images = published.images,
+                textBoxes = published.textBoxes,
+                stickyNotes = published.stickyNotes,
+                mathFormulaCards = published.mathFormulaCards,
+                stampLabels = published.stampLabels,
+                effectivePaper = paper,
+                template = page.template,
+                spacingMm = page.effectiveSpacingMm(activeNotebook),
+                pageWidthUnits = page.logicalWidthUnits,
+                pageHeightUnits = page.logicalHeightUnits,
+                pdfAbsolutePath = pdfRepository.resolvePdfAbsolutePath(page.pdfAssetPath),
+                pdfPageIndex = page.pdfPageIndex,
+                pdfSlideWidthUnits = page.widthUnits,
+                pdfSlideHeightUnits = page.heightUnits,
+            )
+            _pageThumbnailSnapshots.update { it + (page.id to liveSnap) }
+        }
         _pageRenderState.update { current ->
             val updatedSnapshots = if (current.scrollingDirection == ScrollingDirection.VERTICAL && page != null) {
-                val snap = VerticalPageRenderData(
+                val snap = _pageThumbnailSnapshots.value[page.id] ?: VerticalPageRenderData(
                     pageId = page.id,
                     pageIndex = page.position,
                     strokes = published.strokes,
@@ -1240,6 +1335,7 @@ class EditorViewModel @Inject constructor(
                 isSingleStampSelected = selStampInfo != null,
                 isSingleImageSelected = selImageInfo != null,
                 isSingleTextBoxSelected = selTextBoxInfo != null,
+                isSingleStickyNoteSelected = selStickyInfo != null,
                 rotationHandleWorld = rotationHandleFor(content, current.selectedStrokeIds),
                 effectivePaper = paper,
                 template = page?.template ?: current.template,
@@ -1263,6 +1359,7 @@ class EditorViewModel @Inject constructor(
                 selectedStampInfo = selStampInfo,
                 selectedImageInfo = selImageInfo,
                 selectedTextBoxInfo = selTextBoxInfo,
+                selectedStickyNoteInfo = selStickyInfo,
                 selectionSummary = selSummary,
                 selectiveClearCounts = clearCounts,
             )
@@ -1842,6 +1939,7 @@ class EditorViewModel @Inject constructor(
                     template = template,
                     paperOverride = null,
                     spacingMm = persistedSpacing,
+                    rotationDegrees = 0,
                 )
             }
             activePage = pages.firstOrNull { it.id == page.id } ?: activePage
@@ -1855,6 +1953,7 @@ class EditorViewModel @Inject constructor(
                     currentPaperSize = paperSize,
                     currentPaperOrientation = orientation,
                     currentSpacingMm = effectiveSpacing,
+                    currentPageRotationDegrees = activePage?.rotationDegrees ?: 0,
                 )
             }
             viewModelScope.launch {
@@ -1868,6 +1967,7 @@ class EditorViewModel @Inject constructor(
                 )
                 rebuildVerticalStackLayout(_chromeState.value.scrollingDirection)
                 publishRenderState(history.current, paperType)
+                preloadPageThumbnails()
             }
         } else {
             val updatedPage = page.copy(
@@ -1876,6 +1976,7 @@ class EditorViewModel @Inject constructor(
                 template = template,
                 paperOverride = paperType,
                 spacingMm = persistedSpacing,
+                rotationDegrees = 0,
             )
             activePage = updatedPage
             pages = pages.map { if (it.id == updatedPage.id) updatedPage else it }
@@ -1887,6 +1988,7 @@ class EditorViewModel @Inject constructor(
                     currentPaperSize = paperSize,
                     currentPaperOrientation = orientation,
                     currentSpacingMm = effectiveSpacing,
+                    currentPageRotationDegrees = 0,
                 )
             }
             viewModelScope.launch {
@@ -1930,6 +2032,7 @@ class EditorViewModel @Inject constructor(
             pages = notebookRepository.getPages(nb.id)
             rebuildVerticalStackLayout(_chromeState.value.scrollingDirection)
             openPageAt(insertPos.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
+            preloadPageThumbnails()
             showTransientMessage("Added ${request.count} page${if (request.count == 1) "" else "s"}")
         }
     }
@@ -2017,6 +2120,7 @@ class EditorViewModel @Inject constructor(
             rebuildVerticalStackLayout(_chromeState.value.scrollingDirection)
             _chromeState.update { it.copy(pages = pages.toImmutableList(), pageCount = pages.size) }
             publishBookmarksAndOutline()
+            preloadPageThumbnails()
             showTransientMessage("Duplicated ${toClone.size} page${if (toClone.size == 1) "" else "s"}")
         }
     }
@@ -2039,6 +2143,7 @@ class EditorViewModel @Inject constructor(
             notebookRepository.rotatePages(pageIds, deltaDegrees)
             rebuildVerticalStackLayout(_chromeState.value.scrollingDirection)
             publishRenderState(history.current, _pageRenderState.value.effectivePaper)
+            preloadPageThumbnails()
         }
     }
 
@@ -2055,6 +2160,7 @@ class EditorViewModel @Inject constructor(
             rebuildVerticalStackLayout(_chromeState.value.scrollingDirection)
             val nextIdx = _chromeState.value.pageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
             openPageAt(nextIdx)
+            preloadPageThumbnails()
             showTransientMessage("Deleted $deleted page${if (deleted == 1) "" else "s"}")
         }
     }
@@ -2237,20 +2343,26 @@ class EditorViewModel @Inject constructor(
 
     fun addNewPage() {
         commitEditingTextBox()
+        commitEditingStickyNote()
         val nb = activeNotebook ?: return
         val now = clock.nowMillis()
         val currentPage = activePage
         val currentTemplate = currentPage?.template ?: nb.defaultTemplate
         val inheritedPaperOverride = currentPage?.paperOverride
         val nextPos = (pages.maxOfOrNull { it.position } ?: -1) + 1
+        // Always inherit the active page's visual orientation with rotationDegrees == 0
+        val inheritedW = currentPage?.logicalWidthUnits ?: nb.defaultPaperSize.dimensionsWorldUnits(nb.defaultPaperOrientation).first
+        val inheritedH = currentPage?.logicalHeightUnits ?: nb.defaultPaperSize.dimensionsWorldUnits(nb.defaultPaperOrientation).second
         val newPage = Page(
             id = UuidV7.next(now),
             notebookId = nb.id,
             position = nextPos,
             template = currentTemplate,
             paperOverride = inheritedPaperOverride,
-            widthUnits = currentPage?.widthUnits ?: WorldUnits.A4_WIDTH_UNITS,
-            heightUnits = currentPage?.heightUnits ?: WorldUnits.A4_HEIGHT_UNITS,
+            widthUnits = inheritedW,
+            heightUnits = inheritedH,
+            spacingMm = currentPage?.spacingMm,
+            rotationDegrees = 0,
             nextZIndex = 1L,
             contentVersion = 0L,
             createdAt = now,
@@ -2280,15 +2392,20 @@ class EditorViewModel @Inject constructor(
                 pageId = newPage.id,
                 strokesRevision = current.strokesRevision + 1L,
                 strokes = persistentListOf(),
+                shapeFills = persistentListOf(),
                 images = persistentListOf(),
                 textBoxes = persistentListOf(),
+                stickyNotes = persistentListOf(),
                 mathFormulaCards = persistentListOf(),
                 editingTextBoxId = null,
+                editingStickyNoteId = null,
                 stampLabels = persistentListOf(),
                 effectivePaper = effectivePaper,
                 template = newPage.template,
+                templateSpacingMm = newPage.effectiveSpacingMm(nb),
                 pageWidthUnits = newPage.logicalWidthUnits,
                 pageHeightUnits = newPage.logicalHeightUnits,
+                pageRotationDegrees = 0,
                 pdfAbsolutePath = null,
                 pdfPageIndex = null,
                 pdfSlideWidthUnits = newPage.widthUnits,
@@ -2302,6 +2419,7 @@ class EditorViewModel @Inject constructor(
                 isSingleStampSelected = false,
                 isSingleImageSelected = false,
                 isSingleTextBoxSelected = false,
+                isSingleStickyNoteSelected = false,
                 rotationHandleWorld = null,
                 transformBadgeText = null,
                 mathAnswerAnimation = null,
@@ -2310,18 +2428,22 @@ class EditorViewModel @Inject constructor(
         }
         _chromeState.update {
             it.copy(
+                pages = pages.toImmutableList(),
                 pageIndex = pages.lastIndex,
                 pageCount = pages.size,
                 template = newPage.template,
                 effectivePaper = effectivePaper,
+                currentPageRotationDegrees = 0,
                 canUndo = pages.size > 1,
                 canRedo = false,
                 hasSelection = false,
                 selectedStampInfo = null,
                 selectedImageInfo = null,
                 selectedTextBoxInfo = null,
+                selectedStickyNoteInfo = null,
                 selectionSummary = null,
                 editingTextBox = null,
+                editingStickyNote = null,
                 croppingImage = null,
                 isEditingDimensionLabel = false,
                 isRulerVisible = false,
@@ -2983,6 +3105,18 @@ class EditorViewModel @Inject constructor(
         hasActiveSurface: Boolean,
     ): Boolean {
         if (hasActiveSurface) return false
+        val editingSticky = _chromeState.value.editingStickyNote
+        if (editingSticky != null) {
+            val hitEditing = TextBoxGeometry.hitTestWorld(
+                TextBoxFrame(editingSticky.x, editingSticky.y, editingSticky.width, editingSticky.height, editingSticky.rotationDeg),
+                worldPoint,
+                marginUnits = 24f,
+            )
+            if (!hitEditing) {
+                commitEditingStickyNote()
+            }
+            return true
+        }
         val editing = _chromeState.value.editingTextBox
         if (editing != null) {
             if (!TextBoxGeometry.hitTestWorld(editing.toTextBoxFrame(), worldPoint, marginUnits = 28f)) {
@@ -2995,11 +3129,6 @@ class EditorViewModel @Inject constructor(
             return true
         }
         if (_chromeState.value.hasSelection) {
-            val selTb = singleSelectedTextBox()
-            if (selTb != null && TextBoxGeometry.hitTestWorld(selTb.toTextBoxFrame(), worldPoint, marginUnits = 12f)) {
-                startEditingTextBox(selTb.id)
-                return true
-            }
             return false
         }
         return selectStickyNoteAt(worldPoint) || selectImageAt(worldPoint) || selectTextBoxAt(worldPoint)
@@ -3130,6 +3259,35 @@ class EditorViewModel @Inject constructor(
                 selection = androidx.compose.ui.text.TextRange(selEnd),
             ),
         )
+    }
+
+    fun dragEditingTextBoxBy(dxWorld: Float, dyWorld: Float) {
+        val current = _chromeState.value.editingTextBox ?: return
+        val session = _chromeState.value.editingTextSession ?: return
+        val page = activePage
+        val clamped = if (page != null) {
+            com.archnote.core.sketch.StickyNoteGeometry.clampFrameToPage(
+                x = current.x + dxWorld,
+                y = current.y + dyWorld,
+                width = current.width,
+                height = current.height,
+                pageWidthUnits = page.logicalWidthUnits,
+                pageHeightUnits = page.logicalHeightUnits,
+            )
+        } else {
+            Point2D(current.x + dxWorld, current.y + dyWorld)
+        }
+        val updated = rebuildTextBox(
+            box = current,
+            frame = current.toTextBoxFrame().copy(x = clamped.x, y = clamped.y),
+            now = clock.nowMillis(),
+        )
+        _chromeState.update {
+            it.copy(
+                editingTextBox = updated,
+                editingTextSession = session.copy(x = clamped.x, y = clamped.y),
+            )
+        }
     }
 
     fun updateEditingTextHeight(heightUnits: Float) {
@@ -3656,6 +3814,11 @@ class EditorViewModel @Inject constructor(
         ROTATE,
     }
 
+    private enum class StickyNoteTransformMode {
+        NONE,
+        RESIZE_CORNER,
+    }
+
     private var activeHandleIndex = -1
     private var handleDragBase: VectorShape? = null
     private var liveShape: VectorShape? = null
@@ -3675,6 +3838,10 @@ class EditorViewModel @Inject constructor(
     private var textBoxDragBase: TextBox? = null
     private var liveTextBox: TextBox? = null
     private var textBoxRotateStartAngleDeg = 0f
+    private var stickyNoteTransformMode = StickyNoteTransformMode.NONE
+    private var stickyNoteCornerIndex = -1
+    private var stickyNoteDragBase: StickyNoteElement? = null
+    private var liveStickyNote: StickyNoteElement? = null
     private var lassoHitRadiusWorld = 60f
 
     private fun singleSelectedShape(): VectorShape? {
@@ -3704,6 +3871,45 @@ class EditorViewModel @Inject constructor(
         val id = ids.first()
         return history.current.textBoxes.firstOrNull { it.id == id }
     }
+
+    private fun singleSelectedStickyNote(): StickyNoteElement? {
+        val ids = _pageRenderState.value.selectedStrokeIds
+        if (ids.size != 1) return null
+        val id = ids.first()
+        return history.current.stickyNotes.firstOrNull { it.id == id }
+    }
+
+    private fun selectedStickyNoteInfoFor(content: PageContent, ids: Set<String>): SelectedStickyNoteUiInfo? {
+        if (ids.size != 1) return null
+        val id = ids.first()
+        val sn = content.stickyNotes.firstOrNull { it.id == id } ?: return null
+        return SelectedStickyNoteUiInfo(noteId = sn.id, text = sn.text, color = sn.color)
+    }
+
+    private fun stickyNoteCornerHandles(note: StickyNoteElement): ImmutableList<Point2D> =
+        com.archnote.core.sketch.StickyNoteGeometry.cornerHandles(note.x, note.y, note.width, note.height).toImmutableList()
+
+    private fun stickyNoteHandleItems(note: StickyNoteElement): ImmutableList<RenderHandleItem> =
+        com.archnote.core.sketch.StickyNoteGeometry.cornerHandles(note.x, note.y, note.width, note.height)
+            .map { RenderHandleItem(it, HandleVisualKind.CORNER) }
+            .toImmutableList()
+
+    private fun StickyNoteElement.toRenderItem(): RenderStickyNoteItem = RenderStickyNoteItem(
+        id = id,
+        zIndex = zIndex,
+        x = x,
+        y = y,
+        width = width,
+        height = height,
+        rotationDeg = rotationDeg,
+        text = text,
+        color = color,
+        fontSizeUnits = fontSizeUnits,
+        minX = bounds.xMin,
+        minY = bounds.yMin,
+        maxX = bounds.xMax,
+        maxY = bounds.yMax,
+    )
 
     private fun TextBox.toTextBoxFrame(): TextBoxFrame =
         TextBoxFrame(x = x, y = y, width = width, height = height, rotationDeg = rotationDeg)
@@ -3898,6 +4104,9 @@ class EditorViewModel @Inject constructor(
         content.textBoxes.firstOrNull { it.id == id }?.let { tb ->
             return textBoxHandleItems(tb)
         }
+        content.stickyNotes.firstOrNull { it.id == id }?.let { sn ->
+            return stickyNoteHandleItems(sn)
+        }
         return persistentListOf()
     }
 
@@ -3915,6 +4124,9 @@ class EditorViewModel @Inject constructor(
         }
         content.textBoxes.firstOrNull { it.id == id }?.let { tb ->
             return textBoxWidthHandles(tb)
+        }
+        content.stickyNotes.firstOrNull { it.id == id }?.let { sn ->
+            return stickyNoteCornerHandles(sn)
         }
         return persistentListOf()
     }
@@ -4088,6 +4300,27 @@ class EditorViewModel @Inject constructor(
                 textBoxHandleIndex = idx
                 textBoxDragBase = tb
                 liveTextBox = tb
+                isDraggingSelection = false
+                return true
+            }
+        }
+        val sn = singleSelectedStickyNote()
+        if (sn != null) {
+            val corners = stickyNoteCornerHandles(sn)
+            var idx = -1
+            var best = hitRadiusWorld
+            corners.forEachIndexed { i, c ->
+                val d = kotlin.math.hypot((c.x - worldPoint.x).toDouble(), (c.y - worldPoint.y).toDouble()).toFloat()
+                if (d <= best) {
+                    best = d
+                    idx = i
+                }
+            }
+            if (idx >= 0) {
+                stickyNoteTransformMode = StickyNoteTransformMode.RESIZE_CORNER
+                stickyNoteCornerIndex = idx
+                stickyNoteDragBase = sn
+                liveStickyNote = sn
                 isDraggingSelection = false
                 return true
             }
@@ -4293,6 +4526,11 @@ class EditorViewModel @Inject constructor(
             }
         }
 
+        val selectedSticky = singleSelectedStickyNote()
+        if (selectedSticky != null && onParametricHandleDown(worldPoint, hitRadiusWorld)) {
+            return
+        }
+
         val bounds = _pageRenderState.value.selectionBoundsWorld
         val selected = _pageRenderState.value.selectedStrokeIds
         if (selected.isNotEmpty() && bounds != null &&
@@ -4338,6 +4576,38 @@ class EditorViewModel @Inject constructor(
     }
 
     fun onLassoMove(worldPoint: Point2D) {
+        if (stickyNoteTransformMode != StickyNoteTransformMode.NONE) {
+            val base = stickyNoteDragBase ?: return
+            val page = activePage
+            val resizedRect = com.archnote.core.sketch.StickyNoteGeometry.resizeByCorner(
+                x = base.x,
+                y = base.y,
+                width = base.width,
+                height = base.height,
+                cornerIndex = stickyNoteCornerIndex,
+                targetWorld = worldPoint,
+                minWidthUnits = StickyNoteDefaults.MIN_WIDTH_UNITS,
+                maxWidthUnits = StickyNoteDefaults.MAX_WIDTH_UNITS,
+                minHeightUnits = StickyNoteDefaults.MIN_HEIGHT_UNITS,
+                maxHeightUnits = StickyNoteDefaults.MAX_HEIGHT_UNITS,
+                pageWidthUnits = page?.logicalWidthUnits ?: WorldUnits.A4_WIDTH_UNITS,
+                pageHeightUnits = page?.logicalHeightUnits ?: WorldUnits.A4_HEIGHT_UNITS,
+            )
+            val updated = base.copy(
+                x = resizedRect.left,
+                y = resizedRect.top,
+                width = resizedRect.width,
+                height = resizedRect.height,
+                bounds = ImmutableBox.fromTwoPoints(
+                    ImmutableVec(resizedRect.left, resizedRect.top),
+                    ImmutableVec(resizedRect.right, resizedRect.bottom),
+                ),
+                updatedAt = clock.nowMillis(),
+            )
+            liveStickyNote = updated
+            publishLiveStickyNote(updated)
+            return
+        }
         if (textBoxTransformMode != TextBoxTransformMode.NONE) {
             val base = textBoxDragBase ?: return
             val now = clock.nowMillis()
@@ -4507,6 +4777,24 @@ class EditorViewModel @Inject constructor(
 
     fun onLassoUp() {
         val page = activePage ?: return
+
+        // StickyNote 4-corner resize commit: ONE undo step
+        if (stickyNoteTransformMode != StickyNoteTransformMode.NONE) {
+            val base = stickyNoteDragBase
+            val live = liveStickyNote
+            stickyNoteTransformMode = StickyNoteTransformMode.NONE
+            stickyNoteCornerIndex = -1
+            stickyNoteDragBase = null
+            liveStickyNote = null
+            if (base != null && live != null && live !== base) {
+                val before = history.current
+                val after = before.copy(
+                    stickyNotes = before.stickyNotes.map { if (it.id == live.id) live else it }.toPersistentList(),
+                )
+                commitMutation(page.id, before, after)
+            }
+            return
+        }
 
         // TextBox width resize / rotate commit: ONE undo step
         if (textBoxTransformMode != TextBoxTransformMode.NONE) {
@@ -5015,6 +5303,26 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    /** Live (uncommitted) sticky note corner resize: swap render item in place; Undo/Room only on lift. */
+    private fun publishLiveStickyNote(updated: StickyNoteElement) {
+        _pageRenderState.update { cur ->
+            val item = updated.toRenderItem()
+            val idx = cur.stickyNotes.indexOfFirst { it.id == updated.id }
+            val list = if (idx >= 0) cur.stickyNotes.toPersistentList().set(idx, item) else cur.stickyNotes
+            cur.copy(
+                stickyNotes = list,
+                selectionBoundsWorld = Rect2D(updated.bounds.xMin, updated.bounds.yMin, updated.bounds.xMax, updated.bounds.yMax),
+                shapeHandlesWorld = stickyNoteCornerHandles(updated),
+                handleItemsWorld = stickyNoteHandleItems(updated),
+                isSingleStampSelected = false,
+                isSingleImageSelected = false,
+                isSingleTextBoxSelected = false,
+                isSingleStickyNoteSelected = true,
+                rotationHandleWorld = null,
+            )
+        }
+    }
+
     /** Live (uncommitted) text box width resize / rotate edit: swap render item in place; Undo/Room only on lift. */
     private fun publishLiveTextBox(updated: TextBox, badge: String?) {
         _pageRenderState.update { cur ->
@@ -5121,6 +5429,10 @@ class EditorViewModel @Inject constructor(
         textBoxHandleIndex = -1
         textBoxDragBase = null
         liveTextBox = null
+        stickyNoteTransformMode = StickyNoteTransformMode.NONE
+        stickyNoteCornerIndex = -1
+        stickyNoteDragBase = null
+        liveStickyNote = null
         _pageRenderState.update {
             it.copy(
                 selectedStrokeIds = persistentSetOf(),
@@ -5130,6 +5442,7 @@ class EditorViewModel @Inject constructor(
                 isSingleStampSelected = false,
                 isSingleImageSelected = false,
                 isSingleTextBoxSelected = false,
+                isSingleStickyNoteSelected = false,
                 rotationHandleWorld = null,
                 transformBadgeText = null,
                 lassoDragOffsetWorld = Point2D(0f, 0f),
@@ -5142,6 +5455,7 @@ class EditorViewModel @Inject constructor(
                 selectedStampInfo = null,
                 selectedImageInfo = null,
                 selectedTextBoxInfo = null,
+                selectedStickyNoteInfo = null,
                 selectionSummary = null,
                 croppingImage = null,
                 isEditingDimensionLabel = false,
@@ -7333,11 +7647,25 @@ class EditorViewModel @Inject constructor(
         )
     }
 
-    private fun translateTextBox(box: TextBox, dx: Float, dy: Float): TextBox =
-        rebuildTextBox(
+    private fun translateTextBox(box: TextBox, dx: Float, dy: Float): TextBox {
+        val page = activePage
+        val clamped = if (page != null) {
+            com.archnote.core.sketch.StickyNoteGeometry.clampFrameToPage(
+                x = box.x + dx,
+                y = box.y + dy,
+                width = box.width,
+                height = box.height,
+                pageWidthUnits = page.logicalWidthUnits,
+                pageHeightUnits = page.logicalHeightUnits,
+            )
+        } else {
+            Point2D(box.x + dx, box.y + dy)
+        }
+        return rebuildTextBox(
             box = box,
-            frame = TextBoxFrame(box.x + dx, box.y + dy, box.width, box.height, box.rotationDeg),
+            frame = TextBoxFrame(clamped.x, clamped.y, box.width, box.height, box.rotationDeg),
         )
+    }
 
     private data class Tuple5<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
     private data class PublishedLists(
@@ -7630,13 +7958,103 @@ class EditorViewModel @Inject constructor(
         val before = history.current
         val after = before.copy(stickyNotes = before.stickyNotes.add(note))
         commitMutation(page.id, before, after)
+        // Enter world-locked inline edit mode (with draggable top header strip) immediately
+        _pageRenderState.update { it.copy(editingStickyNoteId = note.id) }
         _chromeState.update { it.copy(editingStickyNote = note) }
     }
 
     fun startEditingStickyNote(noteId: String) {
         val note = history.current.stickyNotes.firstOrNull { it.id == noteId } ?: return
         commitEditingTextBox()
+        clearSelection()
+        _pageRenderState.update { it.copy(editingStickyNoteId = note.id) }
         _chromeState.update { it.copy(editingStickyNote = note) }
+    }
+
+    fun startEditingSelectedBody() {
+        singleSelectedStickyNote()?.let { sn ->
+            startEditingStickyNote(sn.id)
+            return
+        }
+        singleSelectedTextBox()?.let { tb ->
+            startEditingTextBox(tb.id)
+        }
+    }
+
+    fun selectStickyNoteById(noteId: String) {
+        val note = history.current.stickyNotes.firstOrNull { it.id == noteId } ?: return
+        commitEditingTextBox()
+        commitEditingStickyNote()
+        selectSingleStickyNoteState(note, history.current)
+    }
+
+    fun dragEditingStickyNoteBy(dxWorld: Float, dyWorld: Float) {
+        val current = _chromeState.value.editingStickyNote ?: return
+        val page = activePage
+        val clamped = if (page != null) {
+            com.archnote.core.sketch.StickyNoteGeometry.clampFrameToPage(
+                x = current.x + dxWorld,
+                y = current.y + dyWorld,
+                width = current.width,
+                height = current.height,
+                pageWidthUnits = page.logicalWidthUnits,
+                pageHeightUnits = page.logicalHeightUnits,
+            )
+        } else {
+            Point2D(current.x + dxWorld, current.y + dyWorld)
+        }
+        val updated = current.copy(
+            x = clamped.x,
+            y = clamped.y,
+            bounds = ImmutableBox.fromTwoPoints(
+                ImmutableVec(clamped.x, clamped.y),
+                ImmutableVec(clamped.x + current.width, clamped.y + current.height),
+            ),
+            updatedAt = clock.nowMillis(),
+        )
+        _chromeState.update { it.copy(editingStickyNote = updated) }
+    }
+
+    fun updateSelectedStickyNoteColor(color: StickyNoteColor) {
+        val page = activePage ?: return
+        val note = singleSelectedStickyNote() ?: return
+        if (note.color == color) return
+        val before = history.current
+        val updated = note.copy(color = color, updatedAt = clock.nowMillis())
+        val after = before.copy(
+            stickyNotes = before.stickyNotes.map { if (it.id == note.id) updated else it }.toPersistentList(),
+        )
+        commitMutation(page.id, before, after)
+    }
+
+    fun duplicateSelectedStickyNote() {
+        val page = activePage ?: return
+        val note = singleSelectedStickyNote() ?: return
+        val before = history.current
+        val now = clock.nowMillis()
+        val z = nextZIndex++
+        val clamped = com.archnote.core.sketch.StickyNoteGeometry.clampFrameToPage(
+            x = note.x + 60f,
+            y = note.y + 60f,
+            width = note.width,
+            height = note.height,
+            pageWidthUnits = page.logicalWidthUnits,
+            pageHeightUnits = page.logicalHeightUnits,
+        )
+        val clone = note.copy(
+            id = UuidV7.next(now + z),
+            zIndex = z,
+            x = clamped.x,
+            y = clamped.y,
+            bounds = ImmutableBox.fromTwoPoints(
+                ImmutableVec(clamped.x, clamped.y),
+                ImmutableVec(clamped.x + note.width, clamped.y + note.height),
+            ),
+            updatedAt = now,
+        )
+        val after = before.copy(stickyNotes = before.stickyNotes.add(clone))
+        commitMutation(page.id, before, after)
+        selectSingleStickyNoteState(clone, after)
     }
 
     fun updateEditingStickyNote(
@@ -7672,6 +8090,7 @@ class EditorViewModel @Inject constructor(
         val editing = _chromeState.value.editingStickyNote ?: return
         val page = activePage ?: return
         _chromeState.update { it.copy(editingStickyNote = null) }
+        _pageRenderState.update { it.copy(editingStickyNoteId = null) }
         val before = history.current
         val existing = before.stickyNotes.firstOrNull { it.id == editing.id } ?: return
         if (existing == editing) return
@@ -7685,6 +8104,7 @@ class EditorViewModel @Inject constructor(
         val page = activePage ?: return
         if (_chromeState.value.editingStickyNote?.id == noteId) {
             _chromeState.update { it.copy(editingStickyNote = null) }
+            _pageRenderState.update { it.copy(editingStickyNoteId = null) }
         }
         val before = history.current
         if (before.stickyNotes.none { it.id == noteId }) return
@@ -7693,6 +8113,38 @@ class EditorViewModel @Inject constructor(
         )
         clearSelection()
         commitMutation(page.id, before, after)
+    }
+
+    private fun selectSingleStickyNoteState(note: StickyNoteElement, content: PageContent) {
+        val ids = persistentSetOf(note.id)
+        val rect = Rect2D(note.bounds.xMin, note.bounds.yMin, note.bounds.xMax, note.bounds.yMax)
+        _pageRenderState.update {
+            it.copy(
+                selectedStrokeIds = ids,
+                selectionBoundsWorld = rect,
+                lassoDragOffsetWorld = Point2D(0f, 0f),
+                alignmentGuidesWorld = persistentListOf(),
+                shapeHandlesWorld = stickyNoteCornerHandles(note),
+                handleItemsWorld = stickyNoteHandleItems(note),
+                isSingleStampSelected = false,
+                isSingleImageSelected = false,
+                isSingleTextBoxSelected = false,
+                isSingleStickyNoteSelected = true,
+                rotationHandleWorld = null,
+                transformBadgeText = null,
+            )
+        }
+        _chromeState.update {
+            it.copy(
+                hasSelection = true,
+                selectedStampInfo = null,
+                selectedImageInfo = null,
+                selectedTextBoxInfo = null,
+                selectedStickyNoteInfo = SelectedStickyNoteUiInfo(note.id, note.text, note.color),
+                selectionSummary = selectionSummaryFor(content, ids),
+                isEditingDimensionLabel = false,
+            )
+        }
     }
 
     private fun selectStickyNoteAt(worldPoint: Point2D): Boolean {
@@ -7706,42 +8158,26 @@ class EditorViewModel @Inject constructor(
                     marginUnits = 16f,
                 )
             } ?: return false
-        val currentSel = _pageRenderState.value.selectedStrokeIds
-        if (currentSel.size == 1 && hit.id in currentSel) {
-            startEditingStickyNote(hit.id)
-            return true
-        }
-        val ids = persistentSetOf(hit.id)
-        val rect = Rect2D(hit.bounds.xMin, hit.bounds.yMin, hit.bounds.xMax, hit.bounds.yMax)
-        _pageRenderState.update {
-            it.copy(
-                selectedStrokeIds = ids,
-                selectionBoundsWorld = rect,
-                lassoDragOffsetWorld = Point2D(0f, 0f),
-                alignmentGuidesWorld = persistentListOf(),
-                shapeHandlesWorld = persistentListOf(),
-                handleItemsWorld = persistentListOf(),
-                isSingleStampSelected = false,
-                isSingleImageSelected = false,
-                isSingleTextBoxSelected = false,
-                rotationHandleWorld = null,
-            )
-        }
-        _chromeState.update {
-            it.copy(
-                hasSelection = true,
-                selectedStampInfo = null,
-                selectedImageInfo = null,
-                selectedTextBoxInfo = null,
-                selectionSummary = selectionSummaryFor(content, ids),
-            )
-        }
+        selectSingleStickyNoteState(hit, content)
         return true
     }
 
     private fun translateStickyNote(note: StickyNoteElement, dx: Float, dy: Float): StickyNoteElement {
-        val nx = note.x + dx
-        val ny = note.y + dy
+        val page = activePage
+        val clamped = if (page != null) {
+            com.archnote.core.sketch.StickyNoteGeometry.clampFrameToPage(
+                x = note.x + dx,
+                y = note.y + dy,
+                width = note.width,
+                height = note.height,
+                pageWidthUnits = page.logicalWidthUnits,
+                pageHeightUnits = page.logicalHeightUnits,
+            )
+        } else {
+            Point2D(note.x + dx, note.y + dy)
+        }
+        val nx = clamped.x
+        val ny = clamped.y
         return note.copy(
             x = nx,
             y = ny,

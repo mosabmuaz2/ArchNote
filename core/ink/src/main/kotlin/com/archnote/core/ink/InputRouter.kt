@@ -382,6 +382,8 @@ class InputRouterState(
         val screenToWorld: (Offset) -> Point2D,
         val onInkOrEraseDown: () -> Unit = {},
         val onStylusDown: () -> Unit,
+        /** Invoked STRICTLY on genuine [PointerType.Stylus] writing strokes (never on Touch/palm). */
+        val onStylusWritingStart: () -> Unit = {},
         val onTextToolTap: (Offset) -> Unit = {},
         val onEraseStart: (Offset) -> Unit,
         val onEraseMove: (Offset) -> Unit,
@@ -582,6 +584,9 @@ class InputRouterState(
                     if (isNewDown) {
                         callbacks.onInkOrEraseDown()
                         callbacks.onStylusDown()
+                        if (change.type == PointerType.Stylus) {
+                            callbacks.onStylusWritingStart()
+                        }
                         if (callbacks.isHighlighterTool()) {
                             val w = callbacks.screenToWorld(change.position)
                             highlighterStartWorld = w
@@ -636,6 +641,9 @@ class InputRouterState(
                     if (isNewDown) {
                         callbacks.onInkOrEraseDown()
                         callbacks.onStylusDown()
+                        if (change.type == PointerType.Stylus) {
+                            callbacks.onStylusWritingStart()
+                        }
                         callbacks.onSnapHaptic()
                         rulerDrawSamples.clear()
                         rulerDrawStartUptimeMs = change.uptimeMillis
@@ -733,6 +741,9 @@ class InputRouterState(
                     if (isNewDown) {
                         callbacks.onInkOrEraseDown()
                         callbacks.onStylusDown()
+                        if (change.type == PointerType.Stylus) {
+                            callbacks.onStylusWritingStart()
+                        }
                         val w = callbacks.screenToWorld(change.position)
                         shapeDrawStartWorld = w
                         shapeDrawRawPoints.clear()

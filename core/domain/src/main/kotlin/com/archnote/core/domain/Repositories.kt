@@ -185,6 +185,7 @@ interface SettingsRepository {
     suspend fun setScribbleToErase(enabled: Boolean)
     suspend fun setMultiFingerTapUndoRedoEnabled(enabled: Boolean)
     suspend fun setAllowTwoFingerPanInWritingLock(enabled: Boolean)
+    suspend fun setAutoHideTopBarOnStylus(enabled: Boolean)
     suspend fun setAutoMathSolverEnabled(enabled: Boolean)
     suspend fun setMathAngleMode(mode: MathAngleMode)
     suspend fun setMathAnswerInsertMode(mode: MathAnswerInsertMode)

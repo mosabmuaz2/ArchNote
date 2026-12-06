@@ -57,6 +57,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +75,7 @@ import android.os.Build
 import android.view.MotionEvent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
@@ -372,9 +374,20 @@ fun EditorScreen(
     }
 
     val chromeStateForOverlay by viewModel.chromeState.collectAsStateWithLifecycle()
+    val pageThumbnails by viewModel.pageThumbnailSnapshots.collectAsStateWithLifecycle()
+    var showPageManagerGrid by remember { mutableStateOf(false) }
+    var isClassWizOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showPageManagerGrid, chromeStateForOverlay.pages.size) {
+        if (showPageManagerGrid) {
+            viewModel.preloadPageThumbnails()
+        }
+    }
+
     DisposableEffect(viewModel) {
         onDispose {
             viewModel.commitEditingTextBox()
+            viewModel.commitEditingStickyNote()
             viewModel.setWritingLockActive(false)
         }
     }
@@ -400,9 +413,45 @@ fun EditorScreen(
                 cameraState = cameraState,
                 chromeHolder = chromeHolder,
                 chromeBoundsRegistry = chromeBoundsRegistry,
+                isClassWizOpenProvider = { isClassWizOpen },
             )
 
-            // Sibling 1b: Floating Action Pill anchored near a selected stamp, image, or text box
+            // True Full-Screen Isolation for Page Manager Grid: hides 100% of Editor Chrome, Dock, HUDs & Selection Bars
+            if (showPageManagerGrid) {
+                PageManagerGridScreen(
+                    notebook = chromeStateForOverlay.activeNotebook,
+                    pages = chromeStateForOverlay.pages,
+                    activePageIndex = chromeStateForOverlay.pageIndex,
+                    effectiveNotebookPaper = chromeStateForOverlay.effectivePaper,
+                    pageSnapshots = pageThumbnails,
+                    textureStore = viewModel.textureStore,
+                    imageBitmapCache = viewModel.imageBitmapCache,
+                    pdfPageRenderer = viewModel.pdfPageRenderer,
+                    resolvePdfPath = viewModel::resolvePdfPath,
+                    onDismiss = { showPageManagerGrid = false },
+                    onJumpToPage = { idx -> viewModel.goToPage(idx) },
+                    onBulkAddPages = { req -> viewModel.bulkAddPages(req) },
+                    onMovePage = { from, to -> viewModel.movePage(from, to) },
+                    onToggleBookmark = { pageId -> viewModel.togglePageBookmarkById(pageId) },
+                    onDuplicatePages = { ids -> viewModel.duplicatePagesByIds(ids) },
+                    onRotatePages = { ids, deg -> viewModel.rotatePagesByIds(ids, deg) },
+                    onPrintPages = { ids -> viewModel.printNotebook(context, pageIds = ids) },
+                    onExportSelectedPdf = { ids ->
+                        chromeHolder.dismissSurface()
+                        viewModel.commitEditingTextBox()
+                        viewModel.commitEditingStickyNote()
+                        pendingSelectedExportPageIds = ids
+                        val safeName = chromeStateForOverlay.notebookTitle
+                            .trim()
+                            .ifBlank { "ArchNote" }
+                            .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
+                        pdfExportLauncher.launch("${safeName}_selected.pdf")
+                    },
+                    onDeletePages = { ids -> viewModel.deletePagesByIds(ids) },
+                    modifier = Modifier.zIndex(100f),
+                )
+            } else {
+            // Sibling 1b: Dynamic Non-Overlapping Floating Action Pills anchored neatly above/below selection bounds
             if (!chromeStateForOverlay.isWritingLockActive) {
                 SelectedStampActionOverlay(
                     viewModel = viewModel,
@@ -426,6 +475,20 @@ fun EditorScreen(
                     onCopyText = copyTextToSystemClipboard,
                     onCopyPng = copySelectionAsPng,
                 )
+                SelectedStickyNoteActionOverlay(
+                    viewModel = viewModel,
+                    cameraState = cameraState,
+                    chromeBoundsRegistry = chromeBoundsRegistry,
+                    viewportSizeHolder = viewportSizeHolder,
+                )
+                SelectedLassoActionOverlay(
+                    viewModel = viewModel,
+                    cameraState = cameraState,
+                    chromeBoundsRegistry = chromeBoundsRegistry,
+                    viewportSizeHolder = viewportSizeHolder,
+                    onCopyText = copyTextToSystemClipboard,
+                    onCopyPng = copySelectionAsPng,
+                )
             }
 
             // Sibling 2: Paper-First Chrome Overlay (reads ONLY chromeState & ChromeStateHolder)
@@ -435,6 +498,14 @@ fun EditorScreen(
                 viewportSizeHolder = viewportSizeHolder,
                 chromeHolder = chromeHolder,
                 chromeBoundsRegistry = chromeBoundsRegistry,
+                isClassWizOpen = isClassWizOpen,
+                onSetClassWizOpen = { open -> isClassWizOpen = open },
+                onOpenPageManagerGrid = {
+                    viewModel.commitEditingTextBox()
+                    viewModel.commitEditingStickyNote()
+                    chromeHolder.dismissSurface()
+                    showPageManagerGrid = true
+                },
                 getViewportCenterWorld = getViewportCenterWorld,
                 onPickGallery = {
                     chromeHolder.dismissSurface()
@@ -458,10 +529,12 @@ fun EditorScreen(
                 onCopyText = copyTextToSystemClipboard,
                 onNavigateBack = {
                     viewModel.commitEditingTextBox()
+                    viewModel.commitEditingStickyNote()
                     onNavigateBack()
                 },
                 onOpenSettings = {
                     viewModel.commitEditingTextBox()
+                    viewModel.commitEditingStickyNote()
                     onOpenSettings()
                 },
                 onImportPdf = {
@@ -471,6 +544,7 @@ fun EditorScreen(
                 onExportPdf = {
                     chromeHolder.dismissSurface()
                     viewModel.commitEditingTextBox()
+                    viewModel.commitEditingStickyNote()
                     pendingSelectedExportPageIds = null
                     val safeName = chromeStateForOverlay.notebookTitle
                         .trim()
@@ -478,19 +552,9 @@ fun EditorScreen(
                         .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
                     pdfExportLauncher.launch("$safeName.pdf")
                 },
-                onExportSelectedPagesPdf = { selectedIds ->
-                    chromeHolder.dismissSurface()
-                    viewModel.commitEditingTextBox()
-                    pendingSelectedExportPageIds = selectedIds
-                    val safeName = chromeStateForOverlay.notebookTitle
-                        .trim()
-                        .ifBlank { "ArchNote" }
-                        .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
-                    pdfExportLauncher.launch("${safeName}_selected.pdf")
-                },
             )
 
-            // Sibling 2a: Top-most focusable inline bilingual RTL/LTR text editor (above canvas & dock chrome)
+            // Sibling 2a: Top-most focusable inline bilingual RTL/LTR text editor (with top drag-header strip)
             val editingBox = chromeStateForOverlay.editingTextBox
             val editingSession = chromeStateForOverlay.editingTextSession
             val textFocusRequester = remember(editingSession?.id) { FocusRequester() }
@@ -509,7 +573,29 @@ fun EditorScreen(
                     chromeBoundsRegistry = chromeBoundsRegistry,
                     onFieldValueChange = viewModel::onEditingTextFieldValueChange,
                     onMeasuredHeightUnits = viewModel::updateEditingTextHeight,
+                    onDragWorldDelta = viewModel::dragEditingTextBoxBy,
                     pageTransformProvider = activePageTransformProvider,
+                    modifier = Modifier.zIndex(18f),
+                )
+            }
+
+            // Sibling 2a-2: World-locked inline Sticky Note editor (top drag-header strip stays draggable while typing!)
+            val editingSticky = chromeStateForOverlay.editingStickyNote
+            val stickyFocusRequester = remember(editingSticky?.id) { FocusRequester() }
+            if (editingSticky != null) {
+                ActiveStickyNoteEditorOverlay(
+                    note = editingSticky,
+                    paperType = chromeStateForOverlay.effectivePaper,
+                    cameraState = cameraState,
+                    focusRequester = stickyFocusRequester,
+                    chromeBoundsRegistry = chromeBoundsRegistry,
+                    onUpdateText = { t -> viewModel.updateEditingStickyNote(text = t) },
+                    onUpdateColor = { c -> viewModel.updateEditingStickyNote(color = c) },
+                    onDragWorldDelta = viewModel::dragEditingStickyNoteBy,
+                    onDelete = { viewModel.deleteStickyNote(editingSticky.id) },
+                    onDone = { viewModel.commitEditingStickyNote() },
+                    pageTransformProvider = activePageTransformProvider,
+                    modifier = Modifier.zIndex(18f),
                 )
             }
 
@@ -647,6 +733,7 @@ fun EditorScreen(
                     onCancel = { viewModel.cancelCropImage() },
                 )
             }
+            }
         }
     }
     val allSubjectsForDialogs by viewModel.allSubjects.collectAsStateWithLifecycle()
@@ -674,82 +761,12 @@ fun EditorScreen(
 }
 
 @Composable
-private fun ZoomIndicatorPill(
-    cameraState: CameraState,
-    chromeBoundsRegistry: ChromeBoundsRegistry,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalArchNoteColors.current
-    val zoomPercent by remember(cameraState) {
-        derivedStateOf { (cameraState.zoom * 100f).roundToInt() }
-    }
-    var visible by remember { mutableStateOf(false) }
-
-    LaunchedEffect(cameraState.zoomIndicatorTrigger, cameraState.isGesturing) {
-        if (cameraState.zoomIndicatorTrigger > 0L) {
-            visible = true
-            if (!cameraState.isGesturing) {
-                delay(1500L)
-                visible = false
-            }
-        }
-    }
-
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(ArchNoteMotion.popoverEnter()) + scaleIn(
-            initialScale = 0.92f,
-            animationSpec = ArchNoteMotion.popoverEnter(),
-        ),
-        exit = fadeOut(ArchNoteMotion.popoverExitNormal()),
-        modifier = modifier,
-    ) {
-        ArchNoteGlassSurface(
-            modifier = Modifier
-                .height(36.dp)
-                .registerChromeBounds(chromeBoundsRegistry, "zoom_pill"),
-            shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
-            surfaceColor = colors.surfacePopover,
-            elevation = 8.dp,
-        ) {
-            Row(
-                modifier = Modifier.padding(start = 12.dp, end = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = "$zoomPercent%",
-                    style = ArchNoteTypography.labelMedium,
-                    color = colors.onSurface,
-                )
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = { cameraState.toggleZoomLock() },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (cameraState.isZoomLocked) ArchNoteIcons.Lock else ArchNoteIcons.LockOpen,
-                        contentDescription = if (cameraState.isZoomLocked) "Unlock zoom" else "Lock zoom",
-                        tint = if (cameraState.isZoomLocked) colors.primary else colors.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun EditorCanvasLayer(
     viewModel: EditorViewModel,
     cameraState: CameraState,
     chromeHolder: ChromeStateHolder,
     chromeBoundsRegistry: ChromeBoundsRegistry,
+    isClassWizOpenProvider: () -> Boolean,
 ) {
     val pageState by viewModel.pageRenderState.collectAsStateWithLifecycle()
     val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
@@ -772,6 +789,7 @@ private fun EditorCanvasLayer(
         mathFormulaCards = pageState.mathFormulaCards,
         alignmentGuidesWorld = pageState.alignmentGuidesWorld,
         editingTextBoxId = pageState.editingTextBoxId,
+        editingStickyNoteId = pageState.editingStickyNoteId,
         imageBitmapCache = viewModel.imageBitmapCache,
         selectedStrokeIds = pageState.selectedStrokeIds,
         selectionBoundsWorld = pageState.selectionBoundsWorld,
@@ -783,6 +801,7 @@ private fun EditorCanvasLayer(
         isSingleStampSelected = pageState.isSingleStampSelected,
         isSingleImageSelected = pageState.isSingleImageSelected,
         isSingleTextBoxSelected = pageState.isSingleTextBoxSelected,
+        isSingleStickyNoteSelected = pageState.isSingleStickyNoteSelected,
         rotationHandleWorld = pageState.rotationHandleWorld,
         transformBadgeText = pageState.transformBadgeText,
         mathAnswerAnimation = pageState.mathAnswerAnimation,
@@ -847,19 +866,35 @@ private fun EditorCanvasLayer(
             if (liveChrome.editingTextBox != null && !liveChrome.isTextTool) {
                 viewModel.commitEditingTextBox()
             }
+            if (liveChrome.editingStickyNote != null) {
+                viewModel.commitEditingStickyNote()
+            }
             chromeHolder.onStylusDownOnCanvas(
                 mode = liveChrome.workspaceMode,
                 hasActiveSelection = liveChrome.hasSelection,
-                isImeVisible = liveChrome.editingTextBox != null,
+                isImeVisible = liveChrome.editingTextBox != null || liveChrome.editingStickyNote != null,
+            )
+        },
+        onStylusWritingStart = {
+            val liveChrome = viewModel.chromeState.value
+            chromeHolder.onCanvasPointerForTopChromeAutoHide(
+                pointerType = PointerType.Stylus,
+                isWritingToolActive = liveChrome.isStylusInkingTool || liveChrome.isShapesTool,
+                autoHideEnabled = liveChrome.settings.autoHideTopBarOnStylus,
+                isClassWizOpen = isClassWizOpenProvider(),
+                isSearchOpen = liveChrome.isDocumentSearchVisible,
+                isEditingTextOrNote = liveChrome.editingTextBox != null || liveChrome.editingStickyNote != null,
             )
         },
         isPointInChromeOverlay = chromeBoundsRegistry::containsCanvasPoint,
         getExclusionRectsInCanvas = {
-            chromeBoundsRegistry.exclusionRectsInCanvas(excludeKeys = setOf("active_text_editor"))
+            chromeBoundsRegistry.exclusionRectsInCanvas(excludeKeys = setOf("active_text_editor", "active_sticky_editor"))
         },
         onExternalMoveHandleDown = viewModel::onExternalMoveHandleDown,
         onExternalMoveHandleMove = viewModel::onExternalMoveHandleMove,
         onExternalMoveHandleUp = viewModel::onExternalMoveHandleUp,
+        onSelectStickyNoteForHeaderDrag = viewModel::selectStickyNoteById,
+        onDoubleTapSelectedBody = viewModel::startEditingSelectedBody,
         onExternalRotateHandleDown = viewModel::onExternalRotateHandleDown,
         onExternalRotateHandleMove = viewModel::onExternalRotateHandleMove,
         onExternalRotateHandleUp = viewModel::onExternalRotateHandleUp,
@@ -946,8 +981,11 @@ private fun Modifier.anchorNearSelectionBounds(
         val tl = tx.worldToScreenOffset(moved.left, moved.top)
         val br = tx.worldToScreenOffset(moved.right, moved.bottom)
         val exclusions = chromeBoundsRegistry.exclusionRectsInCanvas(
-            excludeKeys = setOf(pillKey, "active_text_editor"),
+            excludeKeys = setOf(pillKey, "active_text_editor", "active_sticky_editor"),
         ).map { ScreenRect(it.left, it.top, it.right, it.bottom) }
+        val topChromeBottomPx = chromeBoundsRegistry.topBarRectInRoot?.let { r ->
+            (r.bottom - chromeBoundsRegistry.canvasOriginInRoot.y).coerceAtLeast(0f)
+        } ?: 0f
 
         val placed = with(density) {
             ChromeLayoutPolicy.placeSelectionActionPill(
@@ -962,6 +1000,8 @@ private fun Modifier.anchorNearSelectionBounds(
                 topHandleClearancePx = 58.dp.toPx(),
                 edgeMarginPx = 12.dp.toPx(),
                 clearancePx = 10.dp.toPx(),
+                topChromeBottomPx = topChromeBottomPx,
+                topClearancePx = 8.dp.toPx(),
             )
         }
         IntOffset(placed.left.roundToInt(), placed.top.roundToInt())
@@ -983,7 +1023,7 @@ private fun SelectedStampActionOverlay(
 
     if (stampInfo != null && bounds != null) {
         var pillSize by remember { mutableStateOf(IntSize.Zero) }
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().zIndex(14f)) {
             StampFloatingActionPill(
                 stampInfo = stampInfo,
                 onRotate90 = { viewModel.rotateSelectedStampBy(90f) },
@@ -1036,7 +1076,7 @@ private fun SelectedImageActionOverlay(
 
     if (imageInfo != null && bounds != null && chromeState.croppingImage == null) {
         var pillSize by remember { mutableStateOf(IntSize.Zero) }
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().zIndex(14f)) {
             ImageFloatingActionPill(
                 imageInfo = imageInfo,
                 onCrop = { viewModel.startCropSelectedImage() },
@@ -1086,7 +1126,7 @@ private fun SelectedTextBoxActionOverlay(
 
     if (tbInfo != null && bounds != null && chromeState.editingTextBox == null) {
         var pillSize by remember { mutableStateOf(IntSize.Zero) }
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().zIndex(14f)) {
             TextBoxFloatingActionPill(
                 onEdit = { viewModel.startEditingTextBox(tbInfo.textBoxId) },
                 onCopy = { viewModel.copySelectionToInternalClipboard() },
@@ -1115,12 +1155,114 @@ private fun SelectedTextBoxActionOverlay(
 }
 
 @Composable
+private fun SelectedStickyNoteActionOverlay(
+    viewModel: EditorViewModel,
+    cameraState: CameraState,
+    chromeBoundsRegistry: ChromeBoundsRegistry,
+    viewportSizeHolder: ViewportSizeHolder,
+) {
+    val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
+    val pageState by viewModel.pageRenderState.collectAsStateWithLifecycle()
+    val stickyInfo = chromeState.selectedStickyNoteInfo
+    val bounds = pageState.selectionBoundsWorld
+
+    if (stickyInfo != null && bounds != null && chromeState.editingStickyNote == null) {
+        var pillSize by remember { mutableStateOf(IntSize.Zero) }
+        Box(modifier = Modifier.fillMaxSize().zIndex(14f)) {
+            StickyNoteFloatingActionPill(
+                color = stickyInfo.color,
+                paperType = chromeState.effectivePaper,
+                onEdit = { viewModel.startEditingStickyNote(stickyInfo.noteId) },
+                onSelectColor = { c -> viewModel.updateSelectedStickyNoteColor(c) },
+                onDuplicate = { viewModel.duplicateSelectedStickyNote() },
+                onDelete = { viewModel.deleteSelection() },
+                onDone = { viewModel.clearSelection() },
+                modifier = Modifier
+                    .onSizeChanged { pillSize = it }
+                    .anchorNearSelectionBounds(
+                        pillKey = "sticky_action_pill",
+                        bounds = bounds,
+                        dragOffsetWorld = pageState.lassoDragOffsetWorld,
+                        cameraState = cameraState,
+                        pageState = pageState,
+                        chromeBoundsRegistry = chromeBoundsRegistry,
+                        viewportSizeHolder = viewportSizeHolder,
+                        pillSize = pillSize,
+                    )
+                    .registerChromeBounds(chromeBoundsRegistry, "sticky_action_pill"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectedLassoActionOverlay(
+    viewModel: EditorViewModel,
+    cameraState: CameraState,
+    chromeBoundsRegistry: ChromeBoundsRegistry,
+    viewportSizeHolder: ViewportSizeHolder,
+    onCopyText: (String) -> Unit,
+    onCopyPng: () -> Unit,
+) {
+    val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
+    val pageState by viewModel.pageRenderState.collectAsStateWithLifecycle()
+    val bounds = pageState.selectionBoundsWorld
+    val isSingleSpecialized = chromeState.selectedStampInfo != null ||
+        chromeState.selectedImageInfo != null ||
+        chromeState.selectedTextBoxInfo != null ||
+        chromeState.selectedStickyNoteInfo != null
+
+    if (chromeState.hasSelection &&
+        bounds != null &&
+        !isSingleSpecialized &&
+        chromeState.editingTextBox == null &&
+        chromeState.editingStickyNote == null
+    ) {
+        val summary = chromeState.selectionSummary
+        var pillSize by remember { mutableStateOf(IntSize.Zero) }
+        Box(modifier = Modifier.fillMaxSize().zIndex(14f)) {
+            SelectionContextBar(
+                hasColorableObjects = summary?.hasColorableObjects ?: true,
+                singleTextBoxText = summary?.singleTextBoxText,
+                showCalculateAction = chromeState.workspaceMode == WorkspaceMode.ENGINEERING &&
+                    (summary?.hasInkStrokes == true),
+                onCalculate = { viewModel.calculateSelectedStrokes() },
+                onCopy = { viewModel.copySelectionToInternalClipboard() },
+                onCut = { viewModel.cutSelection() },
+                onDuplicate = { viewModel.duplicateSelection() },
+                onCopyPng = onCopyPng,
+                onCopyText = { summary?.singleTextBoxText?.let(onCopyText) },
+                onRecolor = { argb -> viewModel.recolorSelection(argb) },
+                onDelete = { viewModel.deleteSelection() },
+                onDone = { viewModel.clearSelection() },
+                modifier = Modifier
+                    .onSizeChanged { pillSize = it }
+                    .anchorNearSelectionBounds(
+                        pillKey = "lasso_action_pill",
+                        bounds = bounds,
+                        dragOffsetWorld = pageState.lassoDragOffsetWorld,
+                        cameraState = cameraState,
+                        pageState = pageState,
+                        chromeBoundsRegistry = chromeBoundsRegistry,
+                        viewportSizeHolder = viewportSizeHolder,
+                        pillSize = pillSize,
+                    )
+                    .registerChromeBounds(chromeBoundsRegistry, "lasso_action_pill"),
+            )
+        }
+    }
+}
+
+@Composable
 private fun EditorChromeOverlay(
     viewModel: EditorViewModel,
     cameraState: CameraState,
     viewportSizeHolder: ViewportSizeHolder,
     chromeHolder: ChromeStateHolder,
     chromeBoundsRegistry: ChromeBoundsRegistry,
+    isClassWizOpen: Boolean,
+    onSetClassWizOpen: (Boolean) -> Unit,
+    onOpenPageManagerGrid: () -> Unit,
     getViewportCenterWorld: () -> Point2D,
     onPickGallery: () -> Unit,
     onLaunchCamera: () -> Unit,
@@ -1132,7 +1274,6 @@ private fun EditorChromeOverlay(
     onOpenSettings: () -> Unit,
     onImportPdf: () -> Unit,
     onExportPdf: () -> Unit,
-    onExportSelectedPagesPdf: (List<String>) -> Unit = {},
 ) {
     val state by viewModel.chromeState.collectAsStateWithLifecycle()
     val allSubjects by viewModel.allSubjects.collectAsStateWithLifecycle()
@@ -1140,9 +1281,12 @@ private fun EditorChromeOverlay(
     val classWizState by viewModel.classWizState.collectAsStateWithLifecycle()
     val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
     val density = LocalDensity.current
-    var isClassWizOpen by remember { mutableStateOf(false) }
+    val layoutDirection = LocalLayoutDirection.current
     var isClassWizMinimized by remember { mutableStateOf(false) }
     var classWizOnRight by remember { mutableStateOf(true) }
+    var classWizDragOffset by remember { mutableStateOf(Offset.Zero) }
+    var classWizMeasuredSize by remember { mutableStateOf(IntSize.Zero) }
+    var measuredTopChromeBottomPx by remember { mutableFloatStateOf(0f) }
     var isDraggingDock by remember { mutableStateOf(false) }
     var dockDragOffset by remember { mutableStateOf(Offset.Zero) }
     var dockDragStartCenter by remember { mutableStateOf(Offset.Zero) }
@@ -1152,7 +1296,6 @@ private fun EditorChromeOverlay(
     var showAddToOutlineDialog by remember { mutableStateOf(false) }
     var showToolbarCustomizationDialog by remember { mutableStateOf(false) }
     var showTrashPageConfirmDialog by remember { mutableStateOf(false) }
-    var showPageManagerGrid by remember { mutableStateOf(false) }
     var showCreateNotebookSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.hasSelection) {
@@ -1161,7 +1304,24 @@ private fun EditorChromeOverlay(
     LaunchedEffect(state.isWritingLockActive) {
         if (state.isWritingLockActive) {
             chromeHolder.dismissSurface()
-            isClassWizOpen = false
+            onSetClassWizOpen(false)
+        }
+    }
+    // Automatically reveal Top Chrome whenever ClassWiz, Search, Text/Note editor opens, or auto-hide is disabled
+    LaunchedEffect(
+        isClassWizOpen,
+        state.isDocumentSearchVisible,
+        state.editingTextBox != null,
+        state.editingStickyNote != null,
+        state.settings.autoHideTopBarOnStylus,
+    ) {
+        if (isClassWizOpen ||
+            state.isDocumentSearchVisible ||
+            state.editingTextBox != null ||
+            state.editingStickyNote != null ||
+            !state.settings.autoHideTopBarOnStylus
+        ) {
+            chromeHolder.showTopChrome()
         }
     }
 
@@ -1210,6 +1370,27 @@ private fun EditorChromeOverlay(
     val combinedTopChromeHeight = ArchNoteSpacing.topBarHeight + if (showTabBar) 42.dp else 0.dp
     val topBarRetreatPx = with(density) { (combinedTopChromeHeight + 24.dp).toPx() }
 
+    val isTopChromeHidden = isRetreated || chromeHolder.isTopChromeAutoHidden
+    val topChromeProgress by animateFloatAsState(
+        targetValue = if (isTopChromeHidden) 0f else 1f,
+        animationSpec = if (isTopChromeHidden) ArchNoteMotion.dockRetreat() else ArchNoteMotion.dockRecall(),
+        label = "topChromeTranslation",
+    )
+    val topChromeAlpha by animateFloatAsState(
+        targetValue = if (isTopChromeHidden) 0f else 1f,
+        animationSpec = if (isTopChromeHidden) ArchNoteMotion.dockRetreat() else ArchNoteMotion.dockRecallAlpha(),
+        label = "topChromeAlpha",
+    )
+    val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+    val effectiveTopChromeBottomPx = if (isTopChromeHidden) {
+        statusBarTopPx
+    } else {
+        maxOf(
+            measuredTopChromeBottomPx,
+            statusBarTopPx + with(density) { (combinedTopChromeHeight + 14.dp).toPx() },
+        )
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         // Flow-Stacked Top Chrome: Multi-Tab Bar + Top Action Bar + Transient Banners (Zero Overlap Guaranteed)
         Column(
@@ -1219,19 +1400,33 @@ private fun EditorChromeOverlay(
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(top = ArchNoteSpacing.space2, start = ArchNoteSpacing.space4, end = ArchNoteSpacing.space4),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Column(
                 modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        val bottom = coords.boundsInRoot().bottom - chromeBoundsRegistry.canvasOriginInRoot.y
+                        if (bottom > 0f && !isTopChromeHidden) {
+                            measuredTopChromeBottomPx = bottom
+                        }
+                    }
+                    .onSizeChanged { sz ->
+                        if (sz.height > 0 && !isTopChromeHidden) {
+                            val estimated = statusBarTopPx + with(density) { ArchNoteSpacing.space2.toPx() } + sz.height
+                            if (estimated > measuredTopChromeBottomPx) {
+                                measuredTopChromeBottomPx = estimated
+                            }
+                        }
+                    }
                     .graphicsLayer {
-                        translationY = -(1f - dockProgress) * topBarRetreatPx
-                        alpha = dockAlpha.coerceIn(0f, 1f)
+                        translationY = -(1f - topChromeProgress) * topBarRetreatPx
+                        alpha = topChromeAlpha.coerceIn(0f, 1f)
                     }
                     .then(
-                        if (!isRetreated) Modifier.registerChromeBounds(chromeBoundsRegistry, "top_bar") else Modifier,
+                        if (!isTopChromeHidden) Modifier.registerChromeBounds(chromeBoundsRegistry, "top_bar") else Modifier,
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (showTabBar) {
                     NotebookTabBar(
@@ -1282,7 +1477,7 @@ private fun EditorChromeOverlay(
                     onOpenPageManager = {
                         chromeHolder.onChromeInteraction()
                         chromeHolder.dismissSurface()
-                        showPageManagerGrid = true
+                        onOpenPageManagerGrid()
                     },
                     onPrevPage = {
                         chromeHolder.onChromeInteraction()
@@ -1349,11 +1544,18 @@ private fun EditorChromeOverlay(
                     )
                 }
             }
+        }
 
-            // Flow-stacked transient zoom percentage pill (isolated via derivedStateOf, auto-fades after 1.5s)
-            ZoomIndicatorPill(
-                cameraState = cameraState,
-                chromeBoundsRegistry = chromeBoundsRegistry,
+        // Palm-rejected unobtrusive top-center grab indicator pill (48x16 dp) when Top Chrome is auto-hidden by stylus writing
+        if (isTopChromeHidden) {
+            TopChromeRevealPill(
+                onReveal = { chromeHolder.showTopChrome() },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(12f)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = 6.dp)
+                    .registerChromeBounds(chromeBoundsRegistry, "top_chrome_reveal_pill"),
             )
         }
 
@@ -1527,10 +1729,10 @@ private fun EditorChromeOverlay(
             val maxSafeHeightPx = constraints.maxHeight
 
             val showTransientSurface = surface != null &&
+                surface != TransientSurface.SelectionBar &&
                 !isRetreated &&
                 state.editingTextBox == null &&
-                !(surface == TransientSurface.SelectionBar &&
-                    (state.selectedStampInfo != null || state.selectedImageInfo != null || state.selectedTextBoxInfo != null))
+                state.editingStickyNote == null
 
             AnimatedVisibility(
                 visible = showTransientSurface,
@@ -1754,13 +1956,16 @@ private fun EditorChromeOverlay(
                             onClassWizClick = {
                                 chromeHolder.onChromeInteraction()
                                 chromeHolder.dismissSurface()
+                                chromeHolder.showTopChrome()
                                 viewModel.commitEditingTextBox()
+                                viewModel.commitEditingStickyNote()
                                 if (effectiveAnchor == DockAnchor.RIGHT) {
                                     classWizOnRight = false
                                 } else if (effectiveAnchor == DockAnchor.LEFT) {
                                     classWizOnRight = true
                                 }
-                                isClassWizOpen = true
+                                classWizDragOffset = Offset.Zero
+                                onSetClassWizOpen(true)
                                 isClassWizMinimized = false
                             },
                             isClassWizOpen = isClassWizOpen,
@@ -1929,7 +2134,7 @@ private fun EditorChromeOverlay(
                             onManagePages = {
                                 chromeHolder.onChromeInteraction()
                                 chromeHolder.dismissSurface()
-                                showPageManagerGrid = true
+                                onOpenPageManagerGrid()
                             },
                             onPrintAllPages = {
                                 chromeHolder.onChromeInteraction()
@@ -2333,13 +2538,16 @@ private fun EditorChromeOverlay(
                 onClassWizClick = {
                     chromeHolder.onChromeInteraction()
                     chromeHolder.dismissSurface()
+                    chromeHolder.showTopChrome()
                     viewModel.commitEditingTextBox()
+                    viewModel.commitEditingStickyNote()
                     if (effectiveAnchor == DockAnchor.RIGHT) {
                         classWizOnRight = false
                     } else if (effectiveAnchor == DockAnchor.LEFT) {
                         classWizOnRight = true
                     }
-                    isClassWizOpen = !isClassWizOpen
+                    classWizDragOffset = Offset.Zero
+                    onSetClassWizOpen(!isClassWizOpen)
                     isClassWizMinimized = false
                 },
                 onRulerClick = {
@@ -2483,23 +2691,6 @@ private fun EditorChromeOverlay(
                 },
             )
         }
-        if (showPageManagerGrid) {
-            PageManagerGridScreen(
-                notebook = state.activeNotebook,
-                pages = state.pages,
-                activePageIndex = state.pageIndex,
-                onDismiss = { showPageManagerGrid = false },
-                onJumpToPage = { idx -> viewModel.goToPage(idx) },
-                onBulkAddPages = { req -> viewModel.bulkAddPages(req) },
-                onMovePage = { from, to -> viewModel.movePage(from, to) },
-                onToggleBookmark = { pageId -> viewModel.togglePageBookmarkById(pageId) },
-                onDuplicatePages = { ids -> viewModel.duplicatePagesByIds(ids) },
-                onRotatePages = { ids, deg -> viewModel.rotatePagesByIds(ids, deg) },
-                onPrintPages = { ids -> viewModel.printNotebook(context, pageIds = ids) },
-                onExportSelectedPdf = { ids -> onExportSelectedPagesPdf(ids) },
-                onDeletePages = { ids -> viewModel.deletePagesByIds(ids) },
-            )
-        }
         if (showCreateNotebookSheet) {
             CreateNotebookSheet(
                 subjects = allSubjects,
@@ -2513,18 +2704,6 @@ private fun EditorChromeOverlay(
                     showCreateNotebookSheet = false
                     viewModel.createNotebookInNewTab(req)
                 },
-            )
-        }
-        val editingNote = state.editingStickyNote
-        if (editingNote != null) {
-            StickyNoteEditorDialog(
-                note = editingNote,
-                paperType = state.effectivePaper,
-                onUpdateText = { t -> viewModel.updateEditingStickyNote(text = t) },
-                onUpdateColor = { c -> viewModel.updateEditingStickyNote(color = c) },
-                onUpdateSize = { w, h -> viewModel.updateEditingStickyNote(widthUnits = w, heightUnits = h) },
-                onDelete = { viewModel.deleteStickyNote(editingNote.id) },
-                onDone = { viewModel.commitEditingStickyNote() },
             )
         }
 
@@ -2559,43 +2738,94 @@ private fun EditorChromeOverlay(
             )
         }
 
-        // Non-Blocking Side-Docked Casio fx-991DEX ClassWiz Engineering Calculator (Zero-IME)
+        // Non-Blocking Draggable Casio fx-991DEX ClassWiz Engineering Calculator (Zero-IME)
+        // Strictly positioned BELOW live measured Top Chrome + 8.dp at highest HUD zIndex(25f).
         if (isClassWizOpen) {
-            val sideAlign = if (classWizOnRight) Alignment.CenterEnd else Alignment.CenterStart
-            val dockClearStart = if (!classWizOnRight && effectiveAnchor == DockAnchor.LEFT && !isRetreated) {
-                ArchNoteSpacing.dockThickness + 24.dp
+            val safeDrawingInsets = WindowInsets.safeDrawing
+            val navInsets = WindowInsets.navigationBars
+            val gestureInsets = WindowInsets.mandatorySystemGestures
+            val safeInsetsPx = SafeInsetsPx(
+                left = safeDrawingInsets.getLeft(density, layoutDirection).toFloat(),
+                top = safeDrawingInsets.getTop(density).toFloat(),
+                right = safeDrawingInsets.getRight(density, layoutDirection).toFloat(),
+                bottom = maxOf(
+                    safeDrawingInsets.getBottom(density),
+                    navInsets.getBottom(density),
+                    gestureInsets.getBottom(density),
+                ).toFloat(),
+            )
+            val vp = viewportSizeHolder.size
+            val vpW = if (vp.width > 0) vp.width.toFloat() else 1200f
+            val vpH = if (vp.height > 0) vp.height.toFloat() else 1600f
+            val topClearancePx = with(density) { 8.dp.toPx() }
+            val edgeMarginPx = with(density) { 12.dp.toPx() }
+            val bottomDockClearPx = if (effectiveAnchor == DockAnchor.BOTTOM && !isRetreated) {
+                with(density) { (ArchNoteSpacing.dockThickness + 20.dp).toPx() }
             } else {
-                12.dp
+                with(density) { 8.dp.toPx() }
             }
-            val dockClearEnd = if (classWizOnRight && effectiveAnchor == DockAnchor.RIGHT && !isRetreated) {
-                ArchNoteSpacing.dockThickness + 24.dp
+            val leftDockClearPx = if (!classWizOnRight && effectiveAnchor == DockAnchor.LEFT && !isRetreated) {
+                with(density) { (ArchNoteSpacing.dockThickness + 20.dp).toPx() }
             } else {
-                12.dp
+                edgeMarginPx
             }
-            val dockClearBottom = if (effectiveAnchor == DockAnchor.BOTTOM && !isRetreated) {
-                ArchNoteSpacing.dockThickness + 24.dp
+            val rightDockClearPx = if (classWizOnRight && effectiveAnchor == DockAnchor.RIGHT && !isRetreated) {
+                with(density) { (ArchNoteSpacing.dockThickness + 20.dp).toPx() }
             } else {
-                12.dp
+                edgeMarginPx
             }
+            val maxPanelHeightPx = ChromeLayoutPolicy.computeFloatingPanelMaxHeight(
+                viewportHeight = vpH,
+                topChromeBottomPx = effectiveTopChromeBottomPx,
+                safeInsets = safeInsetsPx,
+                topClearancePx = topClearancePx,
+                bottomMarginPx = bottomDockClearPx,
+            )
+            val maxPanelHeightDp = with(density) { maxPanelHeightPx.toDp() }
+            val fallbackW = with(density) { (if (isClassWizMinimized) 150.dp else 376.dp).toPx() }
+            val fallbackH = if (isClassWizMinimized) with(density) { 42.dp.toPx() } else maxPanelHeightPx.coerceAtMost(with(density) { 640.dp.toPx() })
+            val panelW = if (classWizMeasuredSize.width > 0) classWizMeasuredSize.width.toFloat() else fallbackW
+            val panelH = if (classWizMeasuredSize.height > 0) classWizMeasuredSize.height.toFloat() else fallbackH
+
+            val defaultX = if (classWizOnRight) {
+                vpW - safeInsetsPx.right - rightDockClearPx - panelW
+            } else {
+                safeInsetsPx.left + leftDockClearPx
+            }
+            val defaultY = maxOf(
+                safeInsetsPx.top + topClearancePx,
+                effectiveTopChromeBottomPx + topClearancePx,
+            )
+            val clampedRect = ChromeLayoutPolicy.clampFloatingPanelPosition(
+                desiredX = defaultX + classWizDragOffset.x,
+                desiredY = defaultY + classWizDragOffset.y,
+                panelWidth = panelW,
+                panelHeight = panelH,
+                viewportWidth = vpW,
+                viewportHeight = vpH,
+                topChromeBottomPx = effectiveTopChromeBottomPx,
+                safeInsets = safeInsetsPx,
+                topClearancePx = topClearancePx,
+                edgeMarginPx = edgeMarginPx,
+                bottomMarginPx = bottomDockClearPx,
+            )
+
             val calcContainerModifier = Modifier
-                .align(sideAlign)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(
-                    start = dockClearStart,
-                    end = dockClearEnd,
-                    top = ArchNoteSpacing.topBarHeight + 12.dp,
-                    bottom = dockClearBottom,
-                )
+                .zIndex(25f)
+                .offset { IntOffset(clampedRect.left.roundToInt(), clampedRect.top.roundToInt()) }
+                .onSizeChanged { classWizMeasuredSize = it }
+                .heightIn(max = maxPanelHeightDp)
                 .registerChromeBounds(chromeBoundsRegistry, "classwiz_panel")
 
             if (isClassWizMinimized) {
                 ClassWizMinimizedChip(
                     onExpand = {
                         chromeHolder.onChromeInteraction()
+                        chromeHolder.showTopChrome()
                         isClassWizMinimized = false
                     },
                     onClose = {
-                        isClassWizOpen = false
+                        onSetClassWizOpen(false)
                         isClassWizMinimized = false
                     },
                     modifier = calcContainerModifier,
@@ -2674,14 +2904,37 @@ private fun EditorChromeOverlay(
                     onFlipSide = {
                         chromeHolder.onChromeInteraction()
                         classWizOnRight = !classWizOnRight
+                        classWizDragOffset = Offset(0f, classWizDragOffset.y)
                     },
                     onMinimize = {
                         chromeHolder.onChromeInteraction()
                         isClassWizMinimized = true
                     },
                     onClose = {
-                        isClassWizOpen = false
+                        onSetClassWizOpen(false)
                         isClassWizMinimized = false
+                    },
+                    onHeaderDrag = { delta ->
+                        chromeHolder.onChromeInteraction()
+                        val nextDesiredX = clampedRect.left + delta.x
+                        val nextDesiredY = clampedRect.top + delta.y
+                        val nextClamped = ChromeLayoutPolicy.clampFloatingPanelPosition(
+                            desiredX = nextDesiredX,
+                            desiredY = nextDesiredY,
+                            panelWidth = panelW,
+                            panelHeight = panelH,
+                            viewportWidth = vpW,
+                            viewportHeight = vpH,
+                            topChromeBottomPx = effectiveTopChromeBottomPx,
+                            safeInsets = safeInsetsPx,
+                            topClearancePx = topClearancePx,
+                            edgeMarginPx = edgeMarginPx,
+                            bottomMarginPx = bottomDockClearPx,
+                        )
+                        classWizDragOffset = Offset(
+                            x = nextClamped.left - defaultX,
+                            y = nextClamped.top - defaultY,
+                        )
                     },
                     modifier = calcContainerModifier,
                 )
@@ -2894,7 +3147,117 @@ private fun CompactZoomHudPill(
             ) {
                 Text("+", style = ArchNoteTypography.labelLarge, color = colors.onSurface)
             }
+            Box(
+                modifier = Modifier
+                    .size(width = 1.dp, height = 16.dp)
+                    .background(colors.outlineHairline),
+            )
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { cameraState.toggleZoomLock() },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (cameraState.isZoomLocked) ArchNoteIcons.Lock else ArchNoteIcons.LockOpen,
+                    contentDescription = if (cameraState.isZoomLocked) "Unlock zoom" else "Lock zoom",
+                    tint = if (cameraState.isZoomLocked) colors.primary else colors.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
         }
+    }
+}
+
+/**
+ * Tiny unobtrusive top-center grab indicator pill (`48×16 dp`, palm-rejected) shown when the
+ * Editor Top Chrome is auto-hidden by stylus writing. Restores Top Chrome smoothly on a single
+ * crisp stylus or fingertip tap while strictly rejecting palm rests (`touchMajor > 14 mm`).
+ */
+@Composable
+private fun TopChromeRevealPill(
+    onReveal: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    val context = LocalContext.current
+    val xdpi = remember(context) { context.resources.displayMetrics.xdpi.takeIf { it > 0f } ?: 264f }
+    val latestOnReveal by androidx.compose.runtime.rememberUpdatedState(onReveal)
+
+    Box(
+        modifier = modifier
+            .size(width = 48.dp, height = 16.dp)
+            .clip(CircleShape)
+            .background(colors.surfacePopover.copy(alpha = 0.72f))
+            .border(1.dp, colors.outlineHairline, CircleShape)
+            .semantics { contentDescription = "Show Top Bar" }
+            .pointerInput(xdpi) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val downEvent = awaitPointerEvent(PointerEventPass.Initial)
+                        val downChange = downEvent.changes.firstOrNull { !it.previousPressed && it.pressed } ?: continue
+                        val me = downEvent.motionEvent
+                        val touchMajorMm = if (me != null && xdpi > 0f && me.pointerCount > 0) {
+                            val idx = me.findPointerIndex(downChange.id.value.toInt()).let {
+                                if (it in 0 until me.pointerCount) it else me.actionIndex.coerceIn(0, me.pointerCount - 1)
+                            }
+                            val px = me.getTouchMajor(idx)
+                            if (px > 0f) (px / xdpi) * 25.4f else 0f
+                        } else {
+                            0f
+                        }
+                        val isCanceled = me != null && (
+                            me.actionMasked == MotionEvent.ACTION_CANCEL ||
+                                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    (me.flags and MotionEvent.FLAG_CANCELED) != 0)
+                            )
+                        downChange.consume()
+                        if (!WritingLockPolicy.shouldUnlockPillAcceptPointer(downChange.type, touchMajorMm, isCanceled)) {
+                            continue
+                        }
+                        val downPos = downChange.position
+                        val pointerId = downChange.id
+                        var rejected = false
+                        while (true) {
+                            val nextEvent = awaitPointerEvent(PointerEventPass.Initial)
+                            val ch = nextEvent.changes.firstOrNull { it.id == pointerId } ?: break
+                            ch.consume()
+                            val moveMe = nextEvent.motionEvent
+                            val moveCanceled = moveMe != null && (
+                                moveMe.actionMasked == MotionEvent.ACTION_CANCEL ||
+                                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        (moveMe.flags and MotionEvent.FLAG_CANCELED) != 0)
+                                )
+                            if (moveCanceled) {
+                                rejected = true
+                                break
+                            }
+                            if (!ch.pressed) {
+                                val dx = ch.position.x - downPos.x
+                                val dy = ch.position.y - downPos.y
+                                if (!rejected && kotlin.math.hypot(dx.toDouble(), dy.toDouble()) <= 44.0) {
+                                    latestOnReveal()
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(22.dp)
+                .height(3.dp)
+                .clip(CircleShape)
+                .background(colors.onSurfaceVariant.copy(alpha = 0.72f)),
+        )
     }
 }
 

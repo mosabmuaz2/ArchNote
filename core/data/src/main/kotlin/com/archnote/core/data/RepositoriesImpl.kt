@@ -545,6 +545,7 @@ class NotebookRepositoryImpl @Inject constructor(
                 pdfPageIndex = null,
                 marginRightUnits = 0f,
                 marginBottomUnits = 0f,
+                rotationDegrees = 0,
                 nextZIndex = 1L,
                 contentVersion = 0L,
                 indexedVersion = 0L,
@@ -837,6 +838,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val PINNED_LASER_TO_DOCK = booleanPreferencesKey("pinned_laser_to_dock")
         val PINNED_SHAPES_TO_DOCK = booleanPreferencesKey("pinned_shapes_to_dock")
         val ALIGN_OBJECTS_ENABLED = booleanPreferencesKey("align_objects_enabled")
+        val AUTO_HIDE_TOP_BAR_ON_STYLUS = booleanPreferencesKey("auto_hide_top_bar_on_stylus")
         val TOOLBAR_CUSTOMIZATION_JSON = stringPreferencesKey("toolbar_customization_json")
     }
 
@@ -852,6 +854,7 @@ class SettingsRepositoryImpl @Inject constructor(
             scribbleToEraseEnabled = prefs[Keys.SCRIBBLE_TO_ERASE] ?: true,
             multiFingerTapUndoRedoEnabled = prefs[Keys.MULTI_FINGER_TAP_UNDO_REDO] ?: true,
             allowTwoFingerPanInWritingLock = prefs[Keys.ALLOW_TWO_FINGER_PAN_IN_WRITING_LOCK] ?: false,
+            autoHideTopBarOnStylus = prefs[Keys.AUTO_HIDE_TOP_BAR_ON_STYLUS] ?: true,
             autoMathSolverEnabled = prefs[Keys.AUTO_MATH_SOLVER_ENABLED] ?: true,
             mathAngleMode = enumOrDefault(prefs[Keys.MATH_ANGLE_MODE], MathAngleMode.DEG),
             mathAnswerInsertMode = enumOrDefault(
@@ -908,6 +911,10 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setAllowTwoFingerPanInWritingLock(enabled: Boolean) {
         context.archNoteDataStore.edit { it[Keys.ALLOW_TWO_FINGER_PAN_IN_WRITING_LOCK] = enabled }
+    }
+
+    override suspend fun setAutoHideTopBarOnStylus(enabled: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.AUTO_HIDE_TOP_BAR_ON_STYLUS] = enabled }
     }
 
     override suspend fun setAutoMathSolverEnabled(enabled: Boolean) {

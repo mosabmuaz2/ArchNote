@@ -137,6 +137,10 @@ class SettingsViewModel @Inject constructor(
         settingsRepository.setAllowTwoFingerPanInWritingLock(enabled)
     }
 
+    fun setAutoHideTopBarOnStylus(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setAutoHideTopBarOnStylus(enabled)
+    }
+
     fun setPressureSensitivity(sensitivity: PressureSensitivity) = viewModelScope.launch {
         settingsRepository.setPressureSensitivity(sensitivity)
     }
@@ -420,6 +424,30 @@ fun SettingsScreen(
                     Switch(
                         checked = state.allowTwoFingerPanInWritingLock,
                         onCheckedChange = viewModel::setAllowTwoFingerPanInWritingLock,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-hide Top Bar while writing with Stylus",
+                            style = ArchNoteTypography.bodyLarge,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = "Smoothly slides the Top Bar up during stylus writing strokes only (ignores palm and finger contact). Tap the top grab pill to bring it back.",
+                            style = ArchNoteTypography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.size(12.dp))
+                    Switch(
+                        checked = state.autoHideTopBarOnStylus,
+                        onCheckedChange = viewModel::setAutoHideTopBarOnStylus,
                     )
                 }
             }

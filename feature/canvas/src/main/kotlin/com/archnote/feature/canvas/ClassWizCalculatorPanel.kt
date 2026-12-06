@@ -3,6 +3,7 @@ package com.archnote.feature.canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,12 +29,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -89,10 +93,12 @@ fun ClassWizCalculatorPanel(
     onFlipSide: () -> Unit,
     onMinimize: () -> Unit,
     onClose: () -> Unit,
+    onHeaderDrag: (Offset) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val latestOnHeaderDrag by rememberUpdatedState(onHeaderDrag)
 
     // Strict Zero-IME guarantee: immediately hide soft keyboard whenever calculator opens.
     LaunchedEffect(Unit) {
@@ -106,53 +112,80 @@ fun ClassWizCalculatorPanel(
         elevation = 18.dp,
     ) {
         Column(
-            modifier = Modifier
-                .padding(14.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Sleek compact header: 4-tab segmented pill + unobtrusive Flip (⇄), Minimize (—), Close (×)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            // Draggable top header bar (works with both stylus and finger; always stays visible & tappable)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            latestOnHeaderDrag(dragAmount)
+                        }
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
+                Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.surfaceRecessed)
-                        .border(1.dp, colors.outlineHairline, RoundedCornerShape(12.dp))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        .width(44.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(colors.onSurfaceVariant.copy(alpha = 0.35f)),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    ClassWizMode.entries.forEach { mode ->
-                        val selected = state.mode == mode
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(30.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (selected) colors.primary else Color.Transparent)
-                                .clickable { onSelectMode(mode) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = mode.label,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surfaceRecessed)
+                            .border(1.dp, colors.outlineHairline, RoundedCornerShape(12.dp))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        ClassWizMode.entries.forEach { mode ->
+                            val selected = state.mode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (selected) colors.primary else Color.Transparent)
+                                    .clickable { onSelectMode(mode) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
-                }
 
-                PanelIconAction(label = "⇄", onClick = onFlipSide)
-                PanelIconAction(label = "—", onClick = onMinimize)
-                PanelIconAction(label = "×", onClick = onClose)
+                    PanelIconAction(label = "⇄", onClick = onFlipSide)
+                    PanelIconAction(label = "—", onClick = onMinimize)
+                    PanelIconAction(label = "×", onClick = onClose)
+                }
             }
+
+            // Scrollable display + action strip + keypad body (prevents bottom key clipping on short viewports)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
 
             // Active Mode Display Screen (CALC / EQN / TABLE / CONV)
             when (state.mode) {
@@ -208,6 +241,7 @@ fun ClassWizCalculatorPanel(
                 compactNumpadOnly = state.mode == ClassWizMode.CONV,
                 onKey = onKey,
             )
+            }
         }
     }
 }

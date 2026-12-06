@@ -44,6 +44,7 @@ object StickyNoteCanvasRenderer {
     private const val INNER_PADDING = 22f
     private const val CORNER_RADIUS = 16f
     private const val FOLD_SIZE = 34f
+    const val HEADER_HEIGHT = 40f
 
     fun drawStickyNoteNative(
         nativeCanvas: Canvas,
@@ -63,7 +64,7 @@ object StickyNoteCanvasRenderer {
 
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = if (isDark) 0x55000000 else 0x26000000
+            color = if (isDark) 0x66000000 else 0x26000000
         }
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -71,23 +72,30 @@ object StickyNoteCanvasRenderer {
         }
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 3f
+            strokeWidth = 3.2f
             color = borderColor
         }
         val foldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = borderColor
-            alpha = if (isDark) 130 else 95
+            alpha = if (isDark) 145 else 105
         }
         val headerBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = borderColor
-            alpha = if (isDark) 90 else 60
+            alpha = if (isDark) 105 else 72
+        }
+        val grabPillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = textColor
+            alpha = if (isDark) 135 else 95
         }
 
         val rect = RectF(-halfW, -halfH, halfW, halfH)
         val shadowRect = RectF(-halfW + 6f, -halfH + 10f, halfW + 6f, halfH + 10f)
-        val headerRect = RectF(-halfW, -halfH, halfW, -halfH + 28f)
+        val pillHalfW = (item.width * 0.14f).coerceIn(24f, 56f)
+        val pillCenterY = -halfH + HEADER_HEIGHT * 0.5f
+        val grabPillRect = RectF(-pillHalfW, pillCenterY - 4f, pillHalfW, pillCenterY + 4f)
 
         nativeCanvas.withSave {
             concat(mat)
@@ -96,14 +104,15 @@ object StickyNoteCanvasRenderer {
 
             // Soft drop shadow
             drawRoundRect(shadowRect, CORNER_RADIUS, CORNER_RADIUS, shadowPaint)
-            // Pastel card body
+            // Pastel / dark-tinted note card body
             drawRoundRect(rect, CORNER_RADIUS, CORNER_RADIUS, fillPaint)
-            // Subtle top tape strip
+            // Tinted top drag-header strip + subtle horizontal grab pill
             save()
-            clipRect(-halfW, -halfH, halfW, -halfH + 28f)
+            clipRect(-halfW, -halfH, halfW, -halfH + HEADER_HEIGHT)
             drawRoundRect(rect, CORNER_RADIUS, CORNER_RADIUS, headerBarPaint)
             restore()
-            // Border
+            drawRoundRect(grabPillRect, 4f, 4f, grabPillPaint)
+            // Crisp border
             drawRoundRect(rect, CORNER_RADIUS, CORNER_RADIUS, borderPaint)
 
             // Bottom-right folded corner triangle
@@ -116,11 +125,11 @@ object StickyNoteCanvasRenderer {
             drawPath(foldPath, foldPaint)
 
             // Text content (supports Arabic RTL & German/English LTR)
-            val contentText = item.text.ifBlank { "Tap to edit note…" }
+            val contentText = item.text.ifBlank { "Double-tap to edit…" }
             val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 isSubpixelText = true
                 color = if (item.text.isBlank()) {
-                    (textColor and 0x00FFFFFF) or (0x80 shl 24)
+                    (textColor and 0x00FFFFFF) or (0x8A shl 24)
                 } else {
                     textColor
                 }
@@ -130,8 +139,8 @@ object StickyNoteCanvasRenderer {
             val contentW = (item.width - 2f * INNER_PADDING).roundToInt().coerceAtLeast(40)
             val clipBottom = halfH - INNER_PADDING
             save()
-            clipRect(-halfW + INNER_PADDING, -halfH + 34f, halfW - INNER_PADDING, clipBottom)
-            translate(-halfW + INNER_PADDING, -halfH + 38f)
+            clipRect(-halfW + INNER_PADDING, -halfH + HEADER_HEIGHT + 8f, halfW - INNER_PADDING, clipBottom)
+            translate(-halfW + INNER_PADDING, -halfH + HEADER_HEIGHT + 12f)
             var yCursor = 0f
             val paragraphs = contentText.split('\n')
             for (para in paragraphs) {

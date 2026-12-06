@@ -188,11 +188,16 @@ object ChromeLayoutPolicy {
         topHandleClearancePx: Float,
         edgeMarginPx: Float,
         clearancePx: Float,
+        topChromeBottomPx: Float = 0f,
+        topClearancePx: Float = 0f,
     ): ScreenRect {
         val pw = pillWidth.coerceAtLeast(1f)
         val ph = pillHeight.coerceAtLeast(1f)
         val playLeft = safeInsets.left + edgeMarginPx
-        val playTop = safeInsets.top + edgeMarginPx
+        val playTop = maxOf(
+            safeInsets.top + edgeMarginPx,
+            if (topChromeBottomPx > 0f) topChromeBottomPx + topClearancePx else 0f,
+        )
         val playRight = (viewportWidth - safeInsets.right - edgeMarginPx).coerceAtLeast(playLeft + pw)
         val playBottom = (viewportHeight - safeInsets.effectiveBottom - edgeMarginPx).coerceAtLeast(playTop + ph)
         val maxX = (playRight - pw).coerceAtLeast(playLeft)
@@ -242,6 +247,63 @@ object ChromeLayoutPolicy {
             }
             penalty
         } ?: baseCandidates.first()
+    }
+
+    /**
+     * Computes dynamic safe maximum height for floating panels (e.g., ClassWizCalculatorPanel)
+     * strictly below [topChromeBottomPx] + [topClearancePx] and above bottom navigation/safe insets.
+     */
+    fun computeFloatingPanelMaxHeight(
+        viewportHeight: Float,
+        topChromeBottomPx: Float,
+        safeInsets: SafeInsetsPx,
+        topClearancePx: Float,
+        bottomMarginPx: Float,
+    ): Float {
+        val minTop = maxOf(
+            safeInsets.top + topClearancePx,
+            if (topChromeBottomPx > 0f) topChromeBottomPx + topClearancePx else 0f,
+        )
+        val maxBottom = viewportHeight - safeInsets.effectiveBottom - bottomMarginPx
+        return (maxBottom - minTop).coerceAtLeast(180f)
+    }
+
+    /**
+     * Clamps a draggable floating panel (such as [ClassWizCalculatorPanel]) so its top edge ALWAYS
+     * stays strictly at or below `max(safeInsets.top + edgeMarginPx, topChromeBottomPx + topClearancePx)`,
+     * its bottom stays above `viewportHeight - safeInsets.effectiveBottom - bottomMarginPx`,
+     * and horizontal coordinates remain cleanly inside safe viewport edges.
+     */
+    fun clampFloatingPanelPosition(
+        desiredX: Float,
+        desiredY: Float,
+        panelWidth: Float,
+        panelHeight: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        topChromeBottomPx: Float,
+        safeInsets: SafeInsetsPx,
+        topClearancePx: Float,
+        edgeMarginPx: Float,
+        bottomMarginPx: Float = edgeMarginPx,
+    ): ScreenRect {
+        val minLeft = safeInsets.left + edgeMarginPx
+        val maxRight = (viewportWidth - safeInsets.right - edgeMarginPx).coerceAtLeast(minLeft + panelWidth)
+        val minTop = maxOf(
+            safeInsets.top + edgeMarginPx,
+            if (topChromeBottomPx > 0f) topChromeBottomPx + topClearancePx else 0f,
+        )
+        val maxBottom = (viewportHeight - safeInsets.effectiveBottom - bottomMarginPx).coerceAtLeast(minTop + panelHeight)
+        val maxX = (maxRight - panelWidth).coerceAtLeast(minLeft)
+        val maxY = (maxBottom - panelHeight).coerceAtLeast(minTop)
+        val clampedX = desiredX.coerceIn(minLeft, maxX)
+        val clampedY = desiredY.coerceIn(minTop, maxY)
+        return ScreenRect(
+            left = clampedX,
+            top = clampedY,
+            right = clampedX + panelWidth,
+            bottom = clampedY + panelHeight,
+        )
     }
 
     /**
