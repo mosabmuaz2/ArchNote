@@ -93,6 +93,8 @@ data class PageEntity(
     @ColumnInfo(name = "pdf_page_index") val pdfPageIndex: Int?,
     @ColumnInfo(name = "margin_right_units") val marginRightUnits: Float,
     @ColumnInfo(name = "margin_bottom_units") val marginBottomUnits: Float,
+    @ColumnInfo(name = "is_bookmarked", defaultValue = "0") val isBookmarked: Boolean = false,
+    @ColumnInfo(name = "rotation_degrees", defaultValue = "0") val rotationDegrees: Int = 0,
     @ColumnInfo(name = "next_z_index") val nextZIndex: Long,
     @ColumnInfo(name = "content_version") val contentVersion: Long,
     @ColumnInfo(name = "indexed_version") val indexedVersion: Long,
@@ -353,4 +355,40 @@ data class OrganizerEventEntity(
     @ColumnInfo(name = "evidence_json") val evidenceJson: String,
     val undone: Boolean,
     @ColumnInfo(name = "created_at") val createdAt: Long,
+)
+
+@Entity(
+    tableName = "outline_entries",
+    foreignKeys = [
+        ForeignKey(NotebookEntity::class, ["id"], ["notebook_id"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(PageEntity::class, ["id"], ["page_id"], onDelete = ForeignKey.CASCADE),
+    ],
+    indices = [Index("notebook_id"), Index("page_id")],
+)
+data class OutlineEntryEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "notebook_id") val notebookId: String,
+    @ColumnInfo(name = "page_id") val pageId: String,
+    val title: String,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+)
+
+@Entity(
+    tableName = "sticky_notes",
+    foreignKeys = [ForeignKey(PageEntity::class, ["id"], ["page_id"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index(value = ["page_id", "z_index"])],
+)
+data class StickyNoteEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "page_id") val pageId: String,
+    @ColumnInfo(name = "z_index") val zIndex: Long,
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    @ColumnInfo(name = "rotation_deg", defaultValue = "0") val rotationDeg: Float = 0f,
+    val text: String,
+    @ColumnInfo(name = "color_key", defaultValue = "'YELLOW'") val colorKey: String = "YELLOW",
+    @ColumnInfo(name = "font_size_units", defaultValue = "49.3889") val fontSizeUnits: Float = 49.3889f,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
 )

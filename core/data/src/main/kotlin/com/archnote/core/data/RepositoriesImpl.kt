@@ -18,12 +18,14 @@ import com.archnote.core.database.DatabaseSeedFactory
 import com.archnote.core.database.dao.MediaDao
 import com.archnote.core.database.dao.NotebookDao
 import com.archnote.core.database.dao.OpenTabDao
+import com.archnote.core.database.dao.OutlineDao
 import com.archnote.core.database.dao.PageContentDao
 import com.archnote.core.database.dao.PageDao
 import com.archnote.core.database.dao.PenSlotDao
 import com.archnote.core.database.dao.SubjectDao
 import com.archnote.core.database.entity.NotebookEntity
 import com.archnote.core.database.entity.OpenTabEntity
+import com.archnote.core.database.entity.OutlineEntryEntity
 import com.archnote.core.database.entity.PageEntity
 import com.archnote.core.database.entity.PenSlotEntity
 import com.archnote.core.database.entity.SubjectEntity
@@ -49,7 +51,9 @@ import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.TriangleLabelOutputMode
 import com.archnote.core.model.Notebook
+import com.archnote.core.model.OutlineEntry
 import com.archnote.core.model.Page
+import com.archnote.core.model.PageRotationMath
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PenSlot
 import com.archnote.core.model.PersistedOpenTab
@@ -57,6 +61,7 @@ import com.archnote.core.model.PressureSensitivity
 import com.archnote.core.model.SeedIds
 import com.archnote.core.model.Subject
 import com.archnote.core.model.TemplateType
+import com.archnote.core.model.ToolbarCustomization
 import com.archnote.core.model.WorkspaceMode
 import com.archnote.core.model.WorldUnits
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -80,6 +85,7 @@ class NotebookRepositoryImpl @Inject constructor(
     private val notebookDao: NotebookDao,
     private val pageDao: PageDao,
     private val penSlotDao: PenSlotDao,
+    private val outlineDao: OutlineDao,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val clock: Clock,
 ) : NotebookRepository {
@@ -230,6 +236,8 @@ class NotebookRepositoryImpl @Inject constructor(
                 pdfPageIndex = page.pdfPageIndex,
                 marginRightUnits = page.marginRightUnits,
                 marginBottomUnits = page.marginBottomUnits,
+                isBookmarked = page.isBookmarked,
+                rotationDegrees = PageRotationMath.normalize(page.rotationDegrees),
                 nextZIndex = page.nextZIndex,
                 contentVersion = page.contentVersion,
                 indexedVersion = 0L,
@@ -272,6 +280,71 @@ class NotebookRepositoryImpl @Inject constructor(
         )
     }
 
+    override suspend fun updatePageBookmarked(pageId: String, isBookmarked: Boolean) = withContext(ioDispatcher) {
+        pageDao.updateBookmarked(pageId, isBookmarked, clock.nowMillis())
+    }
+
+    override suspend fun updatePageRotation(pageId: String, rotationDegrees: Int) = withContext(ioDispatcher) {
+        pageDao.updateRotationDegrees(pageId, PageRotationMath.normalize(rotationDegrees), clock.nowMillis())
+    }
+
+    override suspend fun insertPageAtPosition(page: Page) = withContext(ioDispatcher) {
+        val existing = pageDao.getByNotebook(page.notebookId).sortedBy { it.position }
+        val insertPos = page.position.coerceIn(0, existing.size)
+        // Shift trailing pages down from highest position first to respect UNIQUE(notebook_id, position)
+        for (i in existing.lastIndex downTo insertPos) {
+            pageDao.updatePosition(existing[i].id, i + 1)
+        }
+        pageDao.upsert(
+            PageEntity(
+                id = page.id,
+                notebookId = page.notebookId,
+                position = insertPos,
+                template = page.template.name,
+                paperOverride = page.paperOverride?.name,
+                widthUnits = page.widthUnits,
+                heightUnits = page.heightUnits,
+                pdfId = page.pdfId,
+                pdfAssetPath = page.pdfAssetPath,
+                pdfPageIndex = page.pdfPageIndex,
+                marginRightUnits = page.marginRightUnits,
+                marginBottomUnits = page.marginBottomUnits,
+                isBookmarked = page.isBookmarked,
+                rotationDegrees = PageRotationMath.normalize(page.rotationDegrees),
+                nextZIndex = page.nextZIndex,
+                contentVersion = page.contentVersion,
+                indexedVersion = 0L,
+                createdAt = page.createdAt,
+                updatedAt = page.updatedAt,
+            ),
+        )
+    }
+
+    override fun observeOutlineEntries(notebookId: String): Flow<List<OutlineEntry>> =
+        outlineDao.observeByNotebook(notebookId).map { list -> list.map { it.toDomain() } }
+
+    override suspend fun getOutlineEntries(notebookId: String): List<OutlineEntry> = withContext(ioDispatcher) {
+        outlineDao.getByNotebook(notebookId).map { it.toDomain() }
+    }
+
+    override suspend fun addOutlineEntry(notebookId: String, pageId: String, title: String): OutlineEntry =
+        withContext(ioDispatcher) {
+            val now = clock.nowMillis()
+            val entry = OutlineEntryEntity(
+                id = UuidV7.next(now),
+                notebookId = notebookId,
+                pageId = pageId,
+                title = title.trim().ifEmpty { "Untitled Section" },
+                createdAt = now,
+            )
+            outlineDao.upsert(entry)
+            entry.toDomain()
+        }
+
+    override suspend fun deleteOutlineEntry(entryId: String) = withContext(ioDispatcher) {
+        outlineDao.deleteById(entryId)
+    }
+
     override suspend fun ensureSeeded(): String = seedMutex.withLock {
         withContext(ioDispatcher) {
             if (!seeded) {
@@ -311,13 +384,14 @@ class PageRepositoryImpl @Inject constructor(
             val stamps = pageContentDao.loadStamps(pageId)
             val images = pageContentDao.loadImages(pageId)
             val textBoxes = pageContentDao.loadTextBoxes(pageId)
+            val stickyNotes = pageContentDao.loadStickyNotes(pageId)
             val hashes = images.map { it.mediaSha256 }.distinct()
             val mediaMap = if (hashes.isEmpty()) {
                 emptyMap()
             } else {
                 mediaDao.getByHashes(hashes).associateBy { it.sha256 }
             }
-            LoadedPageRows(strokes, shapes, stamps, images, textBoxes, mediaMap)
+            LoadedPageRows(strokes, shapes, stamps, images, textBoxes, stickyNotes, mediaMap)
         }
         return withContext(defaultDispatcher) {
             val decoded = loaded.strokes.mapNotNull { entity ->
@@ -369,6 +443,7 @@ class PageRepositoryImpl @Inject constructor(
                 stamps = loaded.stamps.mapNotNull { StampMapping.toDomain(it, brushRegistry) }.toPersistentList(),
                 images = images.toPersistentList(),
                 textBoxes = loaded.textBoxes.map { TextBoxMapping.toDomain(it) }.toPersistentList(),
+                stickyNotes = loaded.stickyNotes.map { StickyNoteMapping.toDomain(it) }.toPersistentList(),
             )
         }
     }
@@ -379,6 +454,7 @@ class PageRepositoryImpl @Inject constructor(
         val stamps: List<com.archnote.core.database.entity.StampEntity>,
         val images: List<com.archnote.core.database.entity.ImageEntity>,
         val textBoxes: List<com.archnote.core.database.entity.TextBoxEntity>,
+        val stickyNotes: List<com.archnote.core.database.entity.StickyNoteEntity>,
         val mediaByHash: Map<String, com.archnote.core.database.entity.MediaEntity>,
     )
 
@@ -459,6 +535,8 @@ class SettingsRepositoryImpl @Inject constructor(
         val ACTIVE_TAB_NOTEBOOK_ID = stringPreferencesKey("active_tab_notebook_id")
         val PINNED_LASER_TO_DOCK = booleanPreferencesKey("pinned_laser_to_dock")
         val PINNED_SHAPES_TO_DOCK = booleanPreferencesKey("pinned_shapes_to_dock")
+        val ALIGN_OBJECTS_ENABLED = booleanPreferencesKey("align_objects_enabled")
+        val TOOLBAR_CUSTOMIZATION_JSON = stringPreferencesKey("toolbar_customization_json")
     }
 
     override val settings: Flow<AppSettings> = context.archNoteDataStore.data.map { prefs ->
@@ -485,6 +563,8 @@ class SettingsRepositoryImpl @Inject constructor(
             lastBackupAtEpochMs = prefs[Keys.LAST_BACKUP_AT_EPOCH_MS] ?: 0L,
             pinnedLaserToDock = prefs[Keys.PINNED_LASER_TO_DOCK] ?: false,
             pinnedShapesToDock = prefs[Keys.PINNED_SHAPES_TO_DOCK] ?: false,
+            alignObjectsEnabled = prefs[Keys.ALIGN_OBJECTS_ENABLED] ?: true,
+            toolbarCustomization = ToolbarCustomization.fromJson(prefs[Keys.TOOLBAR_CUSTOMIZATION_JSON]),
         )
     }
 
@@ -550,6 +630,16 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setPinnedShapesToDock(pinned: Boolean) {
         context.archNoteDataStore.edit { it[Keys.PINNED_SHAPES_TO_DOCK] = pinned }
+    }
+
+    override suspend fun setAlignObjectsEnabled(enabled: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.ALIGN_OBJECTS_ENABLED] = enabled }
+    }
+
+    override suspend fun setToolbarCustomization(customization: ToolbarCustomization) {
+        context.archNoteDataStore.edit {
+            it[Keys.TOOLBAR_CUSTOMIZATION_JSON] = ToolbarCustomization.toJson(customization)
+        }
     }
 }
 
@@ -648,10 +738,20 @@ private fun PageEntity.toDomain() = Page(
     pdfPageIndex = pdfPageIndex,
     marginRightUnits = marginRightUnits,
     marginBottomUnits = marginBottomUnits,
+    isBookmarked = isBookmarked,
+    rotationDegrees = PageRotationMath.normalize(rotationDegrees),
     nextZIndex = nextZIndex,
     contentVersion = contentVersion,
     createdAt = createdAt,
     updatedAt = updatedAt,
+)
+
+private fun OutlineEntryEntity.toDomain() = OutlineEntry(
+    id = id,
+    notebookId = notebookId,
+    pageId = pageId,
+    title = title,
+    createdAt = createdAt,
 )
 
 private const val LEGACY_INK_BLACK_ARGB: Int = 0xFF1C1C1E.toInt()

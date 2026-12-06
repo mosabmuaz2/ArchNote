@@ -1389,6 +1389,7 @@ fun ToolsHubPopover(
     onShapesClick: () -> Unit = {},
     onTogglePinShapes: () -> Unit = {},
     onImageClick: () -> Unit,
+    onStickyNoteClick: () -> Unit = {},
     onPasteClick: () -> Unit,
     onRulerClick: () -> Unit,
     onStampsClick: () -> Unit,
@@ -1462,14 +1463,28 @@ fun ToolsHubPopover(
                 )
             }
 
-            if (hasClipboardContent) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 ToolsHubTile(
-                    icon = ArchNoteIcons.Paste,
-                    label = "Paste",
+                    icon = ArchNoteIcons.StickyNote,
+                    label = "Sticky Note",
                     selected = false,
-                    onClick = onPasteClick,
-                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onStickyNoteClick,
+                    modifier = Modifier.weight(1f),
                 )
+                if (hasClipboardContent) {
+                    ToolsHubTile(
+                        icon = ArchNoteIcons.Paste,
+                        label = "Paste",
+                        selected = false,
+                        onClick = onPasteClick,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
             }
 
             if (isEngineeringMode) {

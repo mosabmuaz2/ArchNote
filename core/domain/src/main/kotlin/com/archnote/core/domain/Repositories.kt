@@ -9,6 +9,7 @@ import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.TriangleLabelOutputMode
 import com.archnote.core.model.Notebook
+import com.archnote.core.model.OutlineEntry
 import com.archnote.core.model.Page
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PdfExportProgress
@@ -23,6 +24,7 @@ import com.archnote.core.model.PressureSensitivity
 import com.archnote.core.model.ScrollingDirection
 import com.archnote.core.model.Subject
 import com.archnote.core.model.TemplateType
+import com.archnote.core.model.ToolbarCustomization
 import com.archnote.core.model.WorkspaceMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +61,13 @@ interface NotebookRepository {
         marginBottomUnits: Float,
         template: TemplateType,
     )
+    suspend fun updatePageBookmarked(pageId: String, isBookmarked: Boolean)
+    suspend fun updatePageRotation(pageId: String, rotationDegrees: Int)
+    suspend fun insertPageAtPosition(page: Page)
+    fun observeOutlineEntries(notebookId: String): Flow<List<OutlineEntry>>
+    suspend fun getOutlineEntries(notebookId: String): List<OutlineEntry>
+    suspend fun addOutlineEntry(notebookId: String, pageId: String, title: String): OutlineEntry
+    suspend fun deleteOutlineEntry(entryId: String)
     suspend fun ensureSeeded(): String
 }
 
@@ -92,6 +101,8 @@ interface SettingsRepository {
     suspend fun setLastBackupAtEpochMs(epochMs: Long)
     suspend fun setPinnedLaserToDock(pinned: Boolean)
     suspend fun setPinnedShapesToDock(pinned: Boolean)
+    suspend fun setAlignObjectsEnabled(enabled: Boolean)
+    suspend fun setToolbarCustomization(customization: ToolbarCustomization)
 }
 
 interface OpenTabRepository {
@@ -136,6 +147,19 @@ interface AppClipboardStore {
     fun set(entry: InternalClipboardEntry)
     fun clear()
     fun current(): InternalClipboardEntry?
+}
+
+data class PageClipboardSnapshot(
+    val sourcePage: Page,
+    val content: PageContent,
+    val copiedAtMs: Long,
+)
+
+interface PageClipboardStore {
+    val snapshot: StateFlow<PageClipboardSnapshot?>
+    fun set(snapshot: PageClipboardSnapshot)
+    fun clear()
+    fun current(): PageClipboardSnapshot?
 }
 
 interface PdfRepository {

@@ -91,6 +91,7 @@ import com.archnote.core.model.PaperType
 import com.archnote.core.model.ScrollingDirection
 import com.archnote.core.model.ShapeToolKind
 import com.archnote.core.model.TemplateType
+import com.archnote.core.sketch.AlignmentGuideLine
 import com.archnote.core.sketch.Point2D
 import com.archnote.core.sketch.Rect2D
 import com.archnote.core.sketch.ShapeState
@@ -238,7 +239,9 @@ fun DrawingSurface(
     shapeFills: ImmutableList<RenderShapeFillItem> = kotlinx.collections.immutable.persistentListOf(),
     images: ImmutableList<RenderImageItem> = kotlinx.collections.immutable.persistentListOf(),
     textBoxes: ImmutableList<RenderTextBoxItem> = kotlinx.collections.immutable.persistentListOf(),
+    stickyNotes: ImmutableList<RenderStickyNoteItem> = kotlinx.collections.immutable.persistentListOf(),
     mathFormulaCards: ImmutableList<RenderMathFormulaCardItem> = kotlinx.collections.immutable.persistentListOf(),
+    alignmentGuidesWorld: ImmutableList<AlignmentGuideLine> = kotlinx.collections.immutable.persistentListOf(),
     editingTextBoxId: String? = null,
     imageBitmapCache: ImageBitmapCache? = null,
     selectedStrokeIds: ImmutableSet<String>,
@@ -264,6 +267,7 @@ fun DrawingSurface(
     templateType: TemplateType,
     pageWidthUnits: Float,
     pageHeightUnits: Float,
+    pageRotationDegrees: Int = 0,
     pdfAbsolutePath: String? = null,
     pdfPageIndex: Int? = null,
     pdfSlideWidthUnits: Float = pageWidthUnits,
@@ -837,13 +841,28 @@ fun DrawingSurface(
 
                 val nativePdfCanvas = drawContext.canvas.nativeCanvas
                 val baseBmp = pdfPageRenderer.getCachedBaseBitmap(pdfAbsolutePath, pdfPageIndex)
+                val normRot = ((pageRotationDegrees % 360) + 360) % 360
+                val isQuarterTurn = normRot == 90 || normRot == 270
+                val drawSlideWPx = if (isQuarterTurn) slideHPx else slideWPx
+                val drawSlideHPx = if (isQuarterTurn) slideWPx else slideHPx
                 if (baseBmp != null) {
-                    pdfDestRect.set(activePageLeftPx, activePageTopPx, activePageLeftPx + slideWPx, activePageTopPx + slideHPx)
-                    nativePdfCanvas.drawBitmap(baseBmp, null, pdfDestRect, pdfBitmapPaint)
+                    if (normRot != 0) {
+                        nativePdfCanvas.save()
+                        val cx = activePageLeftPx + drawSlideWPx * 0.5f
+                        val cy = activePageTopPx + drawSlideHPx * 0.5f
+                        nativePdfCanvas.translate(cx, cy)
+                        nativePdfCanvas.rotate(normRot.toFloat())
+                        pdfDestRect.set(-slideWPx * 0.5f, -slideHPx * 0.5f, slideWPx * 0.5f, slideHPx * 0.5f)
+                        nativePdfCanvas.drawBitmap(baseBmp, null, pdfDestRect, pdfBitmapPaint)
+                        nativePdfCanvas.restore()
+                    } else {
+                        pdfDestRect.set(activePageLeftPx, activePageTopPx, activePageLeftPx + slideWPx, activePageTopPx + slideHPx)
+                        nativePdfCanvas.drawBitmap(baseBmp, null, pdfDestRect, pdfBitmapPaint)
+                    }
                 }
 
-                // Zero-blur high-DPI viewport tile overlay when zoomed past 1.35x
-                if (cameraState.zoom > PdfPageRenderer.HIGH_DPI_ZOOM_THRESHOLD) {
+                // Zero-blur high-DPI viewport tile overlay when zoomed past 1.35x (unrotated fast path)
+                if (normRot == 0 && cameraState.zoom > PdfPageRenderer.HIGH_DPI_ZOOM_THRESHOLD) {
                     val tile = pdfPageRenderer.getActiveHighDpiTile(pdfAbsolutePath, pdfPageIndex)
                     if (tile != null) {
                         pdfDestRect.set(
@@ -1321,6 +1340,21 @@ fun DrawingSurface(
                         }
                     }
 
+                    // Layer 4c-2: Pastel Engineering Sticky Notes (smart dark-paper friendly)
+                    if (stickyNotes.isNotEmpty()) {
+                        stickyNotes.fastForEach { note ->
+                            val isSel = note.id in selectedStrokeIds
+                            if (isSel || (note.maxX >= cullMinX && note.minX <= cullMaxX && note.maxY >= cullMinY && note.minY <= cullMaxY)) {
+                                StickyNoteCanvasRenderer.drawStickyNoteNative(
+                                    nativeCanvas = this,
+                                    item = note,
+                                    paperType = paperType,
+                                    mat = if (isSel && hasDragOffset) selectedMoveMatrix else worldToScreenMatrix,
+                                )
+                            }
+                        }
+                    }
+
                     // Layer 4d: ClassWiz 2D Textbook Math Formula Cards (world-locked via PageViewportTransform)
                     if (mathFormulaCards.isNotEmpty()) {
                         mathFormulaCards.fastForEach { card ->
@@ -1445,6 +1479,32 @@ fun DrawingSurface(
                             radius = handleRadius,
                             center = corner,
                             style = ComposeStrokeStyle(width = 1.5f * density.density),
+                        )
+                    }
+                }
+
+                // Smart Object Alignment magnetic guide lines (Phase 5D)
+                if (alignmentGuidesWorld.isNotEmpty()) {
+                    val guideColor = Color(0xFF00B4D8)
+                    val guideStrokePx = 1.5f * density.density
+                    val guideDash = PathEffect.dashPathEffect(floatArrayOf(8f * density.density, 5f * density.density), 0f)
+                    alignmentGuidesWorld.fastForEach { guide ->
+                        val startPt = if (guide.isVertical) {
+                            Offset(activePageLeftPx + guide.position * scale, activePageTopPx + guide.start * scale)
+                        } else {
+                            Offset(activePageLeftPx + guide.start * scale, activePageTopPx + guide.position * scale)
+                        }
+                        val endPt = if (guide.isVertical) {
+                            Offset(activePageLeftPx + guide.position * scale, activePageTopPx + guide.end * scale)
+                        } else {
+                            Offset(activePageLeftPx + guide.end * scale, activePageTopPx + guide.position * scale)
+                        }
+                        drawLine(
+                            color = guideColor,
+                            start = startPt,
+                            end = endPt,
+                            strokeWidth = guideStrokePx,
+                            pathEffect = guideDash,
                         )
                     }
                 }

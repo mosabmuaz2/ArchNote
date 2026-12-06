@@ -11,6 +11,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.archnote.core.database.dao.MediaDao
 import com.archnote.core.database.dao.NotebookDao
 import com.archnote.core.database.dao.OpenTabDao
+import com.archnote.core.database.dao.OutlineDao
 import com.archnote.core.database.dao.PageContentDao
 import com.archnote.core.database.dao.PageDao
 import com.archnote.core.database.dao.PdfDocumentDao
@@ -23,6 +24,7 @@ import com.archnote.core.database.entity.NotebookEntity
 import com.archnote.core.database.entity.OpenTabEntity
 import com.archnote.core.database.entity.OrganizerEventEntity
 import com.archnote.core.database.entity.OrganizerKeywordEntity
+import com.archnote.core.database.entity.OutlineEntryEntity
 import com.archnote.core.database.entity.PageEntity
 import com.archnote.core.database.entity.PageVariableEntity
 import com.archnote.core.database.entity.PdfDocumentEntity
@@ -31,6 +33,7 @@ import com.archnote.core.database.entity.RecognizedLineEntity
 import com.archnote.core.database.entity.RecognizedLineFts
 import com.archnote.core.database.entity.ShapeEntity
 import com.archnote.core.database.entity.StampEntity
+import com.archnote.core.database.entity.StickyNoteEntity
 import com.archnote.core.database.entity.StrokeEntity
 import com.archnote.core.database.entity.SubjectEntity
 import com.archnote.core.database.entity.TextBoxEntity
@@ -88,8 +91,10 @@ class FloatArrayConverter {
         RecognizedLineFts::class,
         OrganizerKeywordEntity::class,
         OrganizerEventEntity::class,
+        OutlineEntryEntity::class,
+        StickyNoteEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 @TypeConverters(FloatArrayConverter::class)
@@ -102,6 +107,7 @@ abstract class ArchNoteDatabase : RoomDatabase() {
     abstract fun mediaDao(): MediaDao
     abstract fun openTabDao(): OpenTabDao
     abstract fun pdfDocumentDao(): PdfDocumentDao
+    abstract fun outlineDao(): OutlineDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -115,6 +121,50 @@ abstract class ArchNoteDatabase : RoomDatabase() {
                 db.execSQL(
                     "ALTER TABLE notebooks ADD COLUMN scrolling_direction TEXT NOT NULL DEFAULT 'HORIZONTAL'",
                 )
+            }
+        }
+
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pages ADD COLUMN is_bookmarked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE pages ADD COLUMN rotation_degrees INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `outline_entries` (
+                        `id` TEXT NOT NULL,
+                        `notebook_id` TEXT NOT NULL,
+                        `page_id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `created_at` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`notebook_id`) REFERENCES `notebooks`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`page_id`) REFERENCES `pages`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_outline_entries_notebook_id` ON `outline_entries` (`notebook_id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_outline_entries_page_id` ON `outline_entries` (`page_id`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sticky_notes` (
+                        `id` TEXT NOT NULL,
+                        `page_id` TEXT NOT NULL,
+                        `z_index` INTEGER NOT NULL,
+                        `x` REAL NOT NULL,
+                        `y` REAL NOT NULL,
+                        `width` REAL NOT NULL,
+                        `height` REAL NOT NULL,
+                        `rotation_deg` REAL NOT NULL DEFAULT 0,
+                        `text` TEXT NOT NULL,
+                        `color_key` TEXT NOT NULL DEFAULT 'YELLOW',
+                        `font_size_units` REAL NOT NULL DEFAULT 49.3889,
+                        `updated_at` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`page_id`) REFERENCES `pages`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sticky_notes_page_id_z_index` ON `sticky_notes` (`page_id`, `z_index`)")
             }
         }
     }
@@ -319,7 +369,11 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): ArchNoteDatabase =
         Room.databaseBuilder(context, ArchNoteDatabase::class.java, "archnote.db")
-            .addMigrations(ArchNoteDatabase.MIGRATION_1_2, ArchNoteDatabase.MIGRATION_2_3)
+            .addMigrations(
+                ArchNoteDatabase.MIGRATION_1_2,
+                ArchNoteDatabase.MIGRATION_2_3,
+                ArchNoteDatabase.MIGRATION_3_4,
+            )
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .build()
 
@@ -331,4 +385,5 @@ object DatabaseModule {
     @Provides fun provideMediaDao(db: ArchNoteDatabase): MediaDao = db.mediaDao()
     @Provides fun provideOpenTabDao(db: ArchNoteDatabase): OpenTabDao = db.openTabDao()
     @Provides fun providePdfDocumentDao(db: ArchNoteDatabase): PdfDocumentDao = db.pdfDocumentDao()
+    @Provides fun provideOutlineDao(db: ArchNoteDatabase): OutlineDao = db.outlineDao()
 }

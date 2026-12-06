@@ -99,6 +99,8 @@ sealed interface TransientSurface {
     data object ImageInsert : TransientSurface
     data object SelectionBar : TransientSurface
     data object PageMenu : TransientSurface
+    data object MoreMenu : TransientSurface
+    data object BookmarksOutline : TransientSurface
     data object TabPicker : TransientSurface
     data object LaserConfig : TransientSurface
 }

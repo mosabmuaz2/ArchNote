@@ -10,11 +10,13 @@ import com.archnote.core.database.entity.ImageEntity
 import com.archnote.core.database.entity.MediaEntity
 import com.archnote.core.database.entity.NotebookEntity
 import com.archnote.core.database.entity.OpenTabEntity
+import com.archnote.core.database.entity.OutlineEntryEntity
 import com.archnote.core.database.entity.PageEntity
 import com.archnote.core.database.entity.PdfDocumentEntity
 import com.archnote.core.database.entity.PenSlotEntity
 import com.archnote.core.database.entity.ShapeEntity
 import com.archnote.core.database.entity.StampEntity
+import com.archnote.core.database.entity.StickyNoteEntity
 import com.archnote.core.database.entity.StrokeEntity
 import com.archnote.core.database.entity.SubjectEntity
 import com.archnote.core.database.entity.TextBoxEntity
@@ -114,6 +116,12 @@ interface PageDao {
 
     @Query("UPDATE pages SET position = :position WHERE id = :pageId")
     suspend fun updatePosition(pageId: String, position: Int)
+
+    @Query("UPDATE pages SET is_bookmarked = :isBookmarked, updated_at = :now WHERE id = :pageId")
+    suspend fun updateBookmarked(pageId: String, isBookmarked: Boolean, now: Long)
+
+    @Query("UPDATE pages SET rotation_degrees = :rotationDegrees, updated_at = :now WHERE id = :pageId")
+    suspend fun updateRotationDegrees(pageId: String, rotationDegrees: Int, now: Long)
 }
 
 @Dao
@@ -166,6 +174,15 @@ interface PageContentDao {
     @Query("DELETE FROM text_boxes WHERE id IN (:ids)")
     suspend fun deleteTextBoxes(ids: List<String>)
 
+    @Query("SELECT * FROM sticky_notes WHERE page_id = :pageId ORDER BY z_index ASC")
+    suspend fun loadStickyNotes(pageId: String): List<StickyNoteEntity>
+
+    @Upsert
+    suspend fun upsertStickyNotes(stickyNotes: List<StickyNoteEntity>)
+
+    @Query("DELETE FROM sticky_notes WHERE id IN (:ids)")
+    suspend fun deleteStickyNotes(ids: List<String>)
+
     @Transaction
     suspend fun applyContentDiff(
         pageId: String,
@@ -179,6 +196,8 @@ interface PageContentDao {
         imageIdsToDelete: List<String> = emptyList(),
         textBoxesToUpsert: List<TextBoxEntity> = emptyList(),
         textBoxIdsToDelete: List<String> = emptyList(),
+        stickyNotesToUpsert: List<StickyNoteEntity> = emptyList(),
+        stickyNoteIdsToDelete: List<String> = emptyList(),
         nextZIndex: Long,
         now: Long,
     ) {
@@ -187,11 +206,13 @@ interface PageContentDao {
         stampIdsToDelete.chunked(500).forEach { deleteStamps(it) }
         imageIdsToDelete.chunked(500).forEach { deleteImages(it) }
         textBoxIdsToDelete.chunked(500).forEach { deleteTextBoxes(it) }
+        stickyNoteIdsToDelete.chunked(500).forEach { deleteStickyNotes(it) }
         if (strokesToUpsert.isNotEmpty()) upsertStrokes(strokesToUpsert)
         if (shapesToUpsert.isNotEmpty()) upsertShapes(shapesToUpsert)
         if (stampsToUpsert.isNotEmpty()) upsertStamps(stampsToUpsert)
         if (imagesToUpsert.isNotEmpty()) upsertImages(imagesToUpsert)
         if (textBoxesToUpsert.isNotEmpty()) upsertTextBoxes(textBoxesToUpsert)
+        if (stickyNotesToUpsert.isNotEmpty()) upsertStickyNotes(stickyNotesToUpsert)
         bumpPageVersion(pageId, nextZIndex, now)
     }
 
@@ -271,4 +292,19 @@ interface PdfDocumentDao {
 
     @Query("SELECT * FROM pdf_documents WHERE id = :pdfId")
     suspend fun getById(pdfId: String): PdfDocumentEntity?
+}
+
+@Dao
+interface OutlineDao {
+    @Query("SELECT * FROM outline_entries WHERE notebook_id = :notebookId ORDER BY created_at ASC")
+    fun observeByNotebook(notebookId: String): Flow<List<OutlineEntryEntity>>
+
+    @Query("SELECT * FROM outline_entries WHERE notebook_id = :notebookId ORDER BY created_at ASC")
+    suspend fun getByNotebook(notebookId: String): List<OutlineEntryEntity>
+
+    @Upsert
+    suspend fun upsert(entry: OutlineEntryEntity)
+
+    @Query("DELETE FROM outline_entries WHERE id = :entryId")
+    suspend fun deleteById(entryId: String)
 }

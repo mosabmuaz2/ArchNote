@@ -55,6 +55,7 @@ import androidx.lifecycle.viewModelScope
 import com.archnote.core.designsystem.ArchNoteIcons
 import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.ArchNoteSpacing
+import com.archnote.core.designsystem.ArchNoteToolbarCustomizationDialog
 import com.archnote.core.designsystem.ArchNoteTypography
 import com.archnote.core.designsystem.LocalArchNoteColors
 import com.archnote.core.domain.MathModelManager
@@ -67,6 +68,7 @@ import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.PressureSensitivity
+import com.archnote.core.model.ToolbarCustomization
 import com.archnote.core.model.TriangleLabelOutputMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -155,6 +157,18 @@ class SettingsViewModel @Inject constructor(
         settingsRepository.setTriangleLabelOutputMode(mode)
     }
 
+    fun setAlignObjectsEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setAlignObjectsEnabled(enabled)
+    }
+
+    fun setToolbarCustomization(customization: ToolbarCustomization) = viewModelScope.launch {
+        settingsRepository.setToolbarCustomization(customization.normalize())
+    }
+
+    fun resetToolbarCustomization() = viewModelScope.launch {
+        settingsRepository.setToolbarCustomization(ToolbarCustomization.default())
+    }
+
     fun downloadMathModel() = viewModelScope.launch {
         mathModelManager.downloadModel()
     }
@@ -215,6 +229,7 @@ fun SettingsScreen(
     val context = LocalContext.current
 
     var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
+    var showToolbarCustomization by remember { mutableStateOf(false) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
@@ -690,6 +705,62 @@ fun SettingsScreen(
                     }
                 }
             }
+
+            SettingsCard(title = "Toolbar & Object Alignment") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Align Objects", style = ArchNoteTypography.bodyMedium, color = colors.onSurface)
+                        Text(
+                            text = "Magnetic edge & center alignment guides while dragging objects",
+                            style = ArchNoteTypography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.alignObjectsEnabled,
+                        onCheckedChange = viewModel::setAlignObjectsEnabled,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(ArchNoteRadius.radiusSm))
+                        .background(colors.desk.copy(alpha = 0.6f))
+                        .border(1.dp, colors.outlineHairline, RoundedCornerShape(ArchNoteRadius.radiusSm))
+                        .clickable { showToolbarCustomization = true }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Toolbar Customization", style = ArchNoteTypography.bodyMedium, color = colors.onSurface)
+                        Text(
+                            text = "${state.toolbarCustomization.visibleCount()} tools visible on floating dock",
+                            style = ArchNoteTypography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = ArchNoteIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
+        if (showToolbarCustomization) {
+            ArchNoteToolbarCustomizationDialog(
+                customization = state.toolbarCustomization,
+                onUpdateCustomization = viewModel::setToolbarCustomization,
+                onResetToDefault = viewModel::resetToolbarCustomization,
+                onDismiss = { showToolbarCustomization = false },
+            )
         }
 
         // Destructive Confirmation Dialog before restoring backup (DESIGN_SYSTEM Law L-3)

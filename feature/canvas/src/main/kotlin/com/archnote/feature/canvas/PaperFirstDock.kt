@@ -54,6 +54,7 @@ import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.LineStyle
 import com.archnote.core.model.PenSlot
+import com.archnote.core.model.ToolbarToolId
 import com.archnote.core.model.WorkspaceMode
 
 /**
@@ -135,6 +136,14 @@ fun FloatingPenDock(
     onToolsClick: () -> Unit,
     onLaserClick: () -> Unit = {},
     onShapesClick: () -> Unit = {},
+    onTextClick: () -> Unit = {},
+    onImageClick: () -> Unit = {},
+    onStickyNoteClick: () -> Unit = {},
+    onClassWizClick: () -> Unit = {},
+    onRulerClick: () -> Unit = {},
+    onStampsClick: () -> Unit = {},
+    onTriangleHelperClick: () -> Unit = {},
+    isClassWizOpen: Boolean = false,
     onQuickColorClick: (Int) -> Unit,
     onTogglePin: () -> Unit,
     onDockDragStart: () -> Unit = {},
@@ -263,39 +272,47 @@ fun FloatingPenDock(
                 },
             )
 
-            // Fixed-width Core Dock Tools (constant compact count in both Study & Engineering modes)
+            // Customizable Floating Dock Tools (honors Toolbar Customization order & visibility, >= 1 visible)
             val normalizedSlots = remember(state.workspaceMode, state.penSlots) {
                 PenSlotStateReducer.normalize(state.workspaceMode, state.penSlots)
             }
-            val coreTools = remember(state.workspaceMode) {
-                DockLayoutSpec.coreToolsFor(state.workspaceMode)
+            val visibleCustomTools = remember(
+                state.settings.toolbarCustomization,
+                state.settings.pinnedShapesToDock,
+                state.settings.pinnedLaserToDock,
+                state.activeTool,
+            ) {
+                val base = state.settings.toolbarCustomization.visibleDockTools().toMutableList()
+                if ((state.settings.pinnedShapesToDock || state.activeTool == ActiveTool.SHAPES) &&
+                    ToolbarToolId.SHAPES !in base
+                ) {
+                    base.add(ToolbarToolId.SHAPES)
+                }
+                if ((state.settings.pinnedLaserToDock || state.activeTool == ActiveTool.LASER) &&
+                    ToolbarToolId.LASER_POINTER !in base
+                ) {
+                    base.add(ToolbarToolId.LASER_POINTER)
+                }
+                base
             }
-            coreTools.forEach { coreTool ->
-                when (coreTool) {
-                    CoreDockTool.PEN_SLOT_0,
-                    CoreDockTool.PEN_SLOT_1,
-                    CoreDockTool.PEN_SLOT_2,
-                    -> {
-                        val idx = when (coreTool) {
-                            CoreDockTool.PEN_SLOT_0 -> 0
-                            CoreDockTool.PEN_SLOT_1 -> 1
-                            else -> 2
+            visibleCustomTools.forEach { toolId ->
+                when (toolId) {
+                    ToolbarToolId.WRITING_TOOLS -> {
+                        for (idx in 0..2) {
+                            val slot = normalizedSlots[idx]
+                            val tool = PenSlotStateReducer.activeToolForSlot(idx)
+                            val selected = state.activeTool == tool
+                            val displayColor = Color(
+                                displayInkMapper.mapColor(slot.colorArgb, state.effectivePaper, InkLayer.INK),
+                            )
+                            IllustratedPenSlotButton(
+                                slot = slot,
+                                displayColor = displayColor,
+                                selected = selected,
+                                anchor = anchor,
+                                onClick = { onPenSlotClick(idx) },
+                            )
                         }
-                        val slot = normalizedSlots[idx]
-                        val tool = PenSlotStateReducer.activeToolForSlot(idx)
-                        val selected = state.activeTool == tool
-                        val displayColor = Color(
-                            displayInkMapper.mapColor(slot.colorArgb, state.effectivePaper, InkLayer.INK),
-                        )
-                        IllustratedPenSlotButton(
-                            slot = slot,
-                            displayColor = displayColor,
-                            selected = selected,
-                            anchor = anchor,
-                            onClick = { onPenSlotClick(idx) },
-                        )
-                    }
-                    CoreDockTool.HIGHLIGHTER -> {
                         IllustratedHighlighterButton(
                             color = Color(state.highlighterColorArgb),
                             selected = state.activeTool == ActiveTool.HIGHLIGHTER,
@@ -303,7 +320,7 @@ fun FloatingPenDock(
                             onClick = onHighlighterClick,
                         )
                     }
-                    CoreDockTool.ERASER -> {
+                    ToolbarToolId.ERASER -> {
                         IllustratedEraserButton(
                             selected = state.activeTool == ActiveTool.ERASER,
                             eraserLabel = state.eraserSize.label,
@@ -311,48 +328,110 @@ fun FloatingPenDock(
                             onClick = onEraserClick,
                         )
                     }
-                    CoreDockTool.LASSO -> {
+                    ToolbarToolId.LASSO -> {
                         IllustratedLassoButton(
                             selected = state.activeTool == ActiveTool.LASSO,
                             anchor = anchor,
                             onClick = onLassoClick,
                         )
                     }
-                    CoreDockTool.TOOLS_HUB -> {
-                        if (state.settings.pinnedShapesToDock || state.activeTool == ActiveTool.SHAPES) {
-                            DockIconButton(
-                                icon = ArchNoteIcons.ShapesTool,
-                                contentDesc = "Precision shapes tool",
-                                selected = state.activeTool == ActiveTool.SHAPES,
-                                onClick = onShapesClick,
-                                modifier = dockItemPad,
-                            )
-                        }
-                        if (state.settings.pinnedLaserToDock || state.activeTool == ActiveTool.LASER) {
-                            DockIconButton(
-                                icon = ArchNoteIcons.LaserPointer,
-                                contentDesc = "Laser pointer",
-                                selected = state.activeTool == ActiveTool.LASER,
-                                tintOverride = if (state.activeTool == ActiveTool.LASER) Color(0xFFFF2D2D) else null,
-                                onClick = onLaserClick,
-                                modifier = dockItemPad,
-                            )
-                        }
-                        DockSeparator(
-                            isVertical = isVertical,
+                    ToolbarToolId.SHAPES -> {
+                        DockIconButton(
+                            icon = ArchNoteIcons.ShapesTool,
+                            contentDesc = "Precision shapes tool",
+                            selected = state.activeTool == ActiveTool.SHAPES,
+                            onClick = onShapesClick,
                             modifier = dockItemPad,
                         )
+                    }
+                    ToolbarToolId.TEXT -> {
                         DockIconButton(
-                            icon = ArchNoteIcons.ToolsGrid,
-                            contentDesc = "Tools hub",
-                            selected = isToolsHubOpen,
-                            showActiveBadge = hasActiveToolsBadge,
-                            onClick = onToolsClick,
+                            icon = ArchNoteIcons.TextBox,
+                            contentDesc = "Text tool",
+                            selected = state.activeTool == ActiveTool.TEXT,
+                            onClick = onTextClick,
+                            modifier = dockItemPad,
+                        )
+                    }
+                    ToolbarToolId.IMAGES -> {
+                        DockIconButton(
+                            icon = ArchNoteIcons.Image,
+                            contentDesc = "Insert image or capture photo",
+                            selected = false,
+                            onClick = onImageClick,
+                            modifier = dockItemPad,
+                        )
+                    }
+                    ToolbarToolId.STICKY_NOTES -> {
+                        DockIconButton(
+                            icon = ArchNoteIcons.StickyNote,
+                            contentDesc = "Add sticky note",
+                            selected = false,
+                            onClick = onStickyNoteClick,
+                            modifier = dockItemPad,
+                        )
+                    }
+                    ToolbarToolId.LASER_POINTER -> {
+                        DockIconButton(
+                            icon = ArchNoteIcons.LaserPointer,
+                            contentDesc = "Laser pointer",
+                            selected = state.activeTool == ActiveTool.LASER,
+                            tintOverride = if (state.activeTool == ActiveTool.LASER) Color(0xFFFF2D2D) else null,
+                            onClick = onLaserClick,
+                            modifier = dockItemPad,
+                        )
+                    }
+                    ToolbarToolId.CLASSWIZ_CALC -> {
+                        DockIconButton(
+                            icon = ArchNoteIcons.Calculator,
+                            contentDesc = "ClassWiz calculator",
+                            selected = isClassWizOpen,
+                            onClick = onClassWizClick,
+                            modifier = dockItemPad,
+                        )
+                    }
+                    ToolbarToolId.MAGNETIC_RULER -> {
+                        DockIconButton(
+                            icon = ArchNoteIcons.Ruler,
+                            contentDesc = "Magnetic ruler",
+                            selected = state.isRulerVisible,
+                            onClick = onRulerClick,
+                            modifier = dockItemPad,
+                        )
+                    }
+                    ToolbarToolId.ENGINEERING_STAMPS -> {
+                        DockIconButton(
+                            icon = ArchNoteIcons.Stamps,
+                            contentDesc = "Engineering stamps",
+                            selected = false,
+                            onClick = onStampsClick,
+                            modifier = dockItemPad,
+                        )
+                    }
+                    ToolbarToolId.TRIANGLE_HELPER -> {
+                        DockIconButton(
+                            icon = ArchNoteIcons.TriangleHelper,
+                            contentDesc = "Triangle helper",
+                            selected = false,
+                            onClick = onTriangleHelperClick,
                             modifier = dockItemPad,
                         )
                     }
                 }
             }
+
+            DockSeparator(
+                isVertical = isVertical,
+                modifier = dockItemPad,
+            )
+            DockIconButton(
+                icon = ArchNoteIcons.ToolsGrid,
+                contentDesc = "Tools hub",
+                selected = isToolsHubOpen,
+                showActiveBadge = hasActiveToolsBadge,
+                onClick = onToolsClick,
+                modifier = dockItemPad,
+            )
 
             // Built-in Quick Color Swatch Cluster (1-tap color switch without popover)
             if (!isCompact) {
@@ -967,6 +1046,8 @@ fun EditorTopBar(
     onNextPage: () -> Unit = {},
     onAddPage: () -> Unit,
     onExportPdf: () -> Unit = {},
+    onOpenBookmarksOutline: () -> Unit = {},
+    onMoreMenuClick: () -> Unit = {},
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1066,6 +1147,20 @@ fun EditorTopBar(
                 contentDesc = "Export PDF",
                 enabled = true,
                 onClick = onExportPdf,
+            )
+            TopBarIconButton(
+                icon = if (state.isCurrentPageBookmarked) ArchNoteIcons.BookmarkFilled else ArchNoteIcons.BookmarkOutline,
+                contentDesc = "Bookmarks and Outline",
+                enabled = true,
+                tintOverride = if (state.isCurrentPageBookmarked) colors.primary else null,
+                onClick = onOpenBookmarksOutline,
+            )
+            TopBarIconButton(
+                icon = ArchNoteIcons.MoreHoriz,
+                contentDesc = "More document and page actions",
+                enabled = true,
+                tintOverride = if (state.isReadOnlyMode) colors.primary else null,
+                onClick = onMoreMenuClick,
             )
             TopBarIconButton(
                 icon = ArchNoteIcons.Settings,

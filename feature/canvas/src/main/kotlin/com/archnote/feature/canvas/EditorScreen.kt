@@ -725,7 +725,9 @@ private fun EditorCanvasLayer(
         shapeFills = pageState.shapeFills,
         images = pageState.images,
         textBoxes = pageState.textBoxes,
+        stickyNotes = pageState.stickyNotes,
         mathFormulaCards = pageState.mathFormulaCards,
+        alignmentGuidesWorld = pageState.alignmentGuidesWorld,
         editingTextBoxId = pageState.editingTextBoxId,
         imageBitmapCache = viewModel.imageBitmapCache,
         selectedStrokeIds = pageState.selectedStrokeIds,
@@ -751,6 +753,7 @@ private fun EditorCanvasLayer(
         templateType = pageState.template,
         pageWidthUnits = pageState.pageWidthUnits,
         pageHeightUnits = pageState.pageHeightUnits,
+        pageRotationDegrees = pageState.pageRotationDegrees,
         pdfAbsolutePath = pageState.pdfAbsolutePath,
         pdfPageIndex = pageState.pdfPageIndex,
         pdfSlideWidthUnits = pageState.pdfSlideWidthUnits,
@@ -759,14 +762,14 @@ private fun EditorCanvasLayer(
         cameraState = cameraState,
         textureStore = viewModel.textureStore,
         currentWetBrush = wetBrush,
-        isStylusInkingTool = chromeState.isStylusInkingTool,
-        isHighlighterTool = chromeState.isHighlighterTool,
-        isEraserTool = chromeState.isEraserTool,
-        isLassoTool = chromeState.isLassoTool,
-        isTextTool = chromeState.isTextTool,
-        isLaserTool = chromeState.isLaserTool,
+        isStylusInkingTool = !chromeState.isReadOnlyMode && chromeState.isStylusInkingTool,
+        isHighlighterTool = !chromeState.isReadOnlyMode && chromeState.isHighlighterTool,
+        isEraserTool = !chromeState.isReadOnlyMode && chromeState.isEraserTool,
+        isLassoTool = !chromeState.isReadOnlyMode && chromeState.isLassoTool,
+        isTextTool = !chromeState.isReadOnlyMode && chromeState.isTextTool,
+        isLaserTool = !chromeState.isReadOnlyMode && chromeState.isLaserTool,
         laserPointerMode = chromeState.laserPointerMode,
-        isShapesTool = chromeState.isShapesTool,
+        isShapesTool = !chromeState.isReadOnlyMode && chromeState.isShapesTool,
         shapeToolKind = chromeState.shapeToolKind,
         shapeFillEnabled = chromeState.shapeFillEnabled,
         snapToShapesEnabled = chromeState.snapToShapesEnabled,
@@ -1077,6 +1080,11 @@ private fun EditorChromeOverlay(
     var dockDragOffset by remember { mutableStateOf(Offset.Zero) }
     var dockDragStartCenter by remember { mutableStateOf(Offset.Zero) }
     var dockDragTargetAnchor by remember { mutableStateOf(state.settings.dockAnchor) }
+    var showSelectiveClearDialog by remember { mutableStateOf(false) }
+    var showGoToPageDialog by remember { mutableStateOf(false) }
+    var showAddToOutlineDialog by remember { mutableStateOf(false) }
+    var showToolbarCustomizationDialog by remember { mutableStateOf(false) }
+    var showTrashPageConfirmDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.hasSelection) {
         chromeHolder.syncSelectionState(state.hasSelection)
@@ -1188,6 +1196,12 @@ private fun EditorChromeOverlay(
                     chromeHolder.onChromeInteraction()
                     onExportPdf()
                 },
+                onOpenBookmarksOutline = {
+                    chromeHolder.toggleSurface(TransientSurface.BookmarksOutline)
+                },
+                onMoreMenuClick = {
+                    chromeHolder.toggleSurface(TransientSurface.MoreMenu)
+                },
                 onOpenSettings = {
                     chromeHolder.onChromeInteraction()
                     onOpenSettings()
@@ -1208,7 +1222,10 @@ private fun EditorChromeOverlay(
         val safeBottom = if (effectiveAnchor == DockAnchor.BOTTOM) dockClearance else edgeMargin
 
         val surfaceAlignment = when (surface) {
-            TransientSurface.PaperAndTemplate -> AbsoluteAlignment.TopRight
+            TransientSurface.PaperAndTemplate,
+            TransientSurface.MoreMenu,
+            TransientSurface.BookmarksOutline,
+            -> AbsoluteAlignment.TopRight
             TransientSurface.SelectionBar,
             TransientSurface.PageMenu,
             TransientSurface.TabPicker,
@@ -1430,6 +1447,11 @@ private fun EditorChromeOverlay(
                                 viewModel.commitEditingTextBox()
                                 chromeHolder.openSurface(TransientSurface.ImageInsert)
                             },
+                            onStickyNoteClick = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.addStickyNote(getViewportCenterWorld())
+                            },
                             onPasteClick = {
                                 chromeHolder.onChromeInteraction()
                                 chromeHolder.dismissSurface()
@@ -1570,6 +1592,115 @@ private fun EditorChromeOverlay(
                                 chromeHolder.onChromeInteraction()
                                 chromeHolder.dismissSurface()
                                 viewModel.addNewPage()
+                            },
+                        )
+                    }
+                    TransientSurface.MoreMenu -> {
+                        EditorMoreMenuPopover(
+                            pageIndex = state.pageIndex,
+                            pageCount = state.pageCount,
+                            isReadOnlyMode = state.isReadOnlyMode,
+                            isBookmarked = state.isCurrentPageBookmarked,
+                            rotationDegrees = state.currentPageRotationDegrees,
+                            hasCopiedPage = state.hasCopiedPageInClipboard,
+                            alignObjectsEnabled = state.settings.alignObjectsEnabled,
+                            scrollingDirection = state.scrollingDirection,
+                            bookmarkCount = state.bookmarkedPages.size,
+                            outlineCount = state.outlineEntries.size,
+                            onToggleReadOnly = { enabled ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setReadOnlyMode(enabled)
+                                if (enabled) chromeHolder.dismissSurface()
+                            },
+                            onToggleBookmark = {
+                                chromeHolder.onChromeInteraction()
+                                viewModel.toggleBookmarkCurrentPage()
+                            },
+                            onOpenBookmarksAndOutline = {
+                                chromeHolder.openSurface(TransientSurface.BookmarksOutline)
+                            },
+                            onCopyPage = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.copyCurrentPageToClipboard()
+                            },
+                            onPasteCopiedPage = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.pasteCopiedPageAfterCurrent()
+                            },
+                            onDuplicatePage = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.duplicateCurrentPage()
+                            },
+                            onRotatePage = { deltaDeg ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.rotateCurrentPage(deltaDeg)
+                            },
+                            onAddPageToOutline = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                showAddToOutlineDialog = true
+                            },
+                            onChangeTemplate = {
+                                chromeHolder.openSurface(TransientSurface.PaperAndTemplate)
+                            },
+                            onGoToPage = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                showGoToPageDialog = true
+                            },
+                            onDeleteSpecificItems = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                showSelectiveClearDialog = true
+                            },
+                            onClearPage = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.clearCurrentPage()
+                            },
+                            onMoveToTrash = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                if (state.pageCount > 1) {
+                                    showTrashPageConfirmDialog = true
+                                }
+                            },
+                            onToggleAlignObjects = { enabled ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setAlignObjectsEnabled(enabled)
+                            },
+                            onSelectScrollingDirection = { dir ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setScrollingDirection(dir)
+                            },
+                            onOpenToolbarCustomization = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                showToolbarCustomizationDialog = true
+                            },
+                        )
+                    }
+                    TransientSurface.BookmarksOutline -> {
+                        BookmarksOutlinePopover(
+                            bookmarkedPages = state.bookmarkedPages,
+                            outlineEntries = state.outlineEntries,
+                            currentPageIndex = state.pageIndex,
+                            onJumpToPage = { idx ->
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.goToPage(idx)
+                            },
+                            onDeleteOutlineEntry = { entryId ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.deleteOutlineEntry(entryId)
+                            },
+                            onAddCurrentToOutline = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                showAddToOutlineDialog = true
                             },
                         )
                     }
@@ -1768,77 +1899,127 @@ private fun EditorChromeOverlay(
                 .absolutePadding(right = ArchNoteSpacing.space4)
         }
 
-        FloatingPenDock(
-            state = state,
-            isPinned = isPinned,
-            isToolsHubOpen = DockLayoutSpec.isToolsHubOrChildSurface(surface),
-            hasActiveToolsBadge = DockLayoutSpec.hasActivePersistentToolBadge(state, isClassWizOpen),
-            anchor = effectiveAnchor,
-            isCompact = isCompact,
-            displayInkMapper = viewModel.displayInkMapper,
-            onToggleMode = {
-                chromeHolder.onChromeInteraction()
-                chromeHolder.dismissSurface()
-                viewModel.toggleWorkspaceMode()
-            },
-            onPenSlotClick = { idx ->
-                val targetTool = PenSlotStateReducer.activeToolForSlot(idx)
-                if (state.activeTool == targetTool) {
-                    chromeHolder.toggleSurface(TransientSurface.PenConfig(idx))
-                } else {
+        if (state.isReadOnlyMode) {
+            ReadOnlyUnlockPill(
+                onUnlock = {
+                    chromeHolder.onChromeInteraction()
+                    viewModel.setReadOnlyMode(false)
+                },
+                modifier = Modifier
+                    .align(dockAlignment)
+                    .then(dockPaddingModifier)
+                    .registerChromeBounds(chromeBoundsRegistry, "pen_dock"),
+            )
+        } else {
+            FloatingPenDock(
+                state = state,
+                isPinned = isPinned,
+                isToolsHubOpen = DockLayoutSpec.isToolsHubOrChildSurface(surface),
+                hasActiveToolsBadge = DockLayoutSpec.hasActivePersistentToolBadge(state, isClassWizOpen),
+                anchor = effectiveAnchor,
+                isCompact = isCompact,
+                displayInkMapper = viewModel.displayInkMapper,
+                onToggleMode = {
                     chromeHolder.onChromeInteraction()
                     chromeHolder.dismissSurface()
-                    viewModel.selectTool(targetTool)
-                }
-            },
-            onHighlighterClick = {
-                if (state.activeTool == ActiveTool.HIGHLIGHTER) {
-                    chromeHolder.toggleSurface(TransientSurface.HighlighterConfig)
-                } else {
+                    viewModel.toggleWorkspaceMode()
+                },
+                onPenSlotClick = { idx ->
+                    val targetTool = PenSlotStateReducer.activeToolForSlot(idx)
+                    if (state.activeTool == targetTool) {
+                        chromeHolder.toggleSurface(TransientSurface.PenConfig(idx))
+                    } else {
+                        chromeHolder.onChromeInteraction()
+                        chromeHolder.dismissSurface()
+                        viewModel.selectTool(targetTool)
+                    }
+                },
+                onHighlighterClick = {
+                    if (state.activeTool == ActiveTool.HIGHLIGHTER) {
+                        chromeHolder.toggleSurface(TransientSurface.HighlighterConfig)
+                    } else {
+                        chromeHolder.onChromeInteraction()
+                        chromeHolder.dismissSurface()
+                        viewModel.selectTool(ActiveTool.HIGHLIGHTER)
+                    }
+                },
+                onEraserClick = {
+                    if (state.activeTool == ActiveTool.ERASER) {
+                        chromeHolder.toggleSurface(TransientSurface.EraserConfig)
+                    } else {
+                        chromeHolder.onChromeInteraction()
+                        chromeHolder.dismissSurface()
+                        viewModel.selectTool(ActiveTool.ERASER)
+                    }
+                },
+                onLassoClick = {
                     chromeHolder.onChromeInteraction()
                     chromeHolder.dismissSurface()
-                    viewModel.selectTool(ActiveTool.HIGHLIGHTER)
-                }
-            },
-            onEraserClick = {
-                if (state.activeTool == ActiveTool.ERASER) {
-                    chromeHolder.toggleSurface(TransientSurface.EraserConfig)
-                } else {
+                    viewModel.selectTool(ActiveTool.LASSO)
+                },
+                onToolsClick = {
+                    if (DockLayoutSpec.isToolsHubOrChildSurface(surface)) {
+                        chromeHolder.dismissSurface()
+                    } else {
+                        chromeHolder.openSurface(TransientSurface.ToolsHub)
+                    }
+                },
+                onLaserClick = {
+                    if (state.activeTool == ActiveTool.LASER) {
+                        chromeHolder.toggleSurface(TransientSurface.LaserConfig)
+                    } else {
+                        chromeHolder.onChromeInteraction()
+                        chromeHolder.dismissSurface()
+                        viewModel.selectTool(ActiveTool.LASER)
+                    }
+                },
+                onShapesClick = {
                     chromeHolder.onChromeInteraction()
                     chromeHolder.dismissSurface()
-                    viewModel.selectTool(ActiveTool.ERASER)
-                }
-            },
-            onLassoClick = {
-                chromeHolder.onChromeInteraction()
-                chromeHolder.dismissSurface()
-                viewModel.selectTool(ActiveTool.LASSO)
-            },
-            onToolsClick = {
-                if (DockLayoutSpec.isToolsHubOrChildSurface(surface)) {
-                    chromeHolder.dismissSurface()
-                } else {
-                    chromeHolder.openSurface(TransientSurface.ToolsHub)
-                }
-            },
-            onLaserClick = {
-                if (state.activeTool == ActiveTool.LASER) {
-                    chromeHolder.toggleSurface(TransientSurface.LaserConfig)
-                } else {
+                    viewModel.selectTool(ActiveTool.SHAPES)
+                },
+                onTextClick = {
                     chromeHolder.onChromeInteraction()
                     chromeHolder.dismissSurface()
-                    viewModel.selectTool(ActiveTool.LASER)
-                }
-            },
-            onShapesClick = {
-                chromeHolder.onChromeInteraction()
-                chromeHolder.dismissSurface()
-                viewModel.selectTool(ActiveTool.SHAPES)
-            },
-            onQuickColorClick = { argb ->
-                chromeHolder.onChromeInteraction()
-                viewModel.selectQuickColor(argb)
-            },
+                    viewModel.selectTool(ActiveTool.TEXT)
+                },
+                onImageClick = {
+                    viewModel.commitEditingTextBox()
+                    chromeHolder.openSurface(TransientSurface.ImageInsert)
+                },
+                onStickyNoteClick = {
+                    chromeHolder.onChromeInteraction()
+                    chromeHolder.dismissSurface()
+                    viewModel.addStickyNote(getViewportCenterWorld())
+                },
+                onClassWizClick = {
+                    chromeHolder.onChromeInteraction()
+                    chromeHolder.dismissSurface()
+                    viewModel.commitEditingTextBox()
+                    if (effectiveAnchor == DockAnchor.RIGHT) {
+                        classWizOnRight = false
+                    } else if (effectiveAnchor == DockAnchor.LEFT) {
+                        classWizOnRight = true
+                    }
+                    isClassWizOpen = !isClassWizOpen
+                    isClassWizMinimized = false
+                },
+                onRulerClick = {
+                    chromeHolder.onChromeInteraction()
+                    chromeHolder.dismissSurface()
+                    viewModel.toggleRuler(getViewportCenterWorld())
+                },
+                onStampsClick = {
+                    chromeHolder.openSurface(TransientSurface.StampPicker)
+                },
+                onTriangleHelperClick = {
+                    chromeHolder.openSurface(TransientSurface.TriangleHelper)
+                },
+                isClassWizOpen = isClassWizOpen,
+                onQuickColorClick = { argb ->
+                    chromeHolder.onChromeInteraction()
+                    viewModel.selectQuickColor(argb)
+                },
             onTogglePin = {
                 chromeHolder.togglePin(state.workspaceMode)
             },
@@ -1895,11 +2076,91 @@ private fun EditorChromeOverlay(
                 .then(
                     if (!isRetreated) Modifier.registerChromeBounds(chromeBoundsRegistry, "pen_dock") else Modifier,
                 ),
-        )
+            )
+        }
+
+        // Phase 5D Modal Dialogs (Selective Clear, Go to Page, Add to Outline, Toolbar Customization, Sticky Note, Trash Confirm)
+        if (showSelectiveClearDialog) {
+            SelectiveClearDialog(
+                counts = state.selectiveClearCounts,
+                onConfirm = { categories ->
+                    showSelectiveClearDialog = false
+                    viewModel.deleteSpecificItems(categories)
+                },
+                onDismiss = { showSelectiveClearDialog = false },
+            )
+        }
+        if (showGoToPageDialog) {
+            GoToPageDialog(
+                currentPageIndex = state.pageIndex,
+                pageCount = state.pageCount,
+                onJumpToPage = { idx ->
+                    showGoToPageDialog = false
+                    viewModel.goToPage(idx)
+                },
+                onDismiss = { showGoToPageDialog = false },
+            )
+        }
+        if (showAddToOutlineDialog) {
+            AddToOutlineDialog(
+                pageIndex = state.pageIndex,
+                onConfirm = { title ->
+                    showAddToOutlineDialog = false
+                    viewModel.addCurrentPageToOutline(title)
+                },
+                onDismiss = { showAddToOutlineDialog = false },
+            )
+        }
+        if (showToolbarCustomizationDialog) {
+            ToolbarCustomizationDialog(
+                customization = state.settings.toolbarCustomization,
+                onUpdateCustomization = viewModel::setToolbarCustomization,
+                onResetToDefault = viewModel::resetToolbarCustomization,
+                onDismiss = { showToolbarCustomizationDialog = false },
+            )
+        }
+        if (showTrashPageConfirmDialog) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showTrashPageConfirmDialog = false },
+                title = { androidx.compose.material3.Text("Move Page to Trash?") },
+                text = {
+                    androidx.compose.material3.Text(
+                        "Delete Page ${state.pageIndex + 1} from \"${state.notebookTitle.ifBlank { "this notebook" }}\"?",
+                    )
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            showTrashPageConfirmDialog = false
+                            viewModel.deleteCurrentPage()
+                        },
+                    ) {
+                        androidx.compose.material3.Text("Delete", color = Color(0xFFD32F2F))
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { showTrashPageConfirmDialog = false }) {
+                        androidx.compose.material3.Text("Cancel")
+                    }
+                },
+            )
+        }
+        val editingNote = state.editingStickyNote
+        if (editingNote != null) {
+            StickyNoteEditorDialog(
+                note = editingNote,
+                paperType = state.effectivePaper,
+                onUpdateText = { t -> viewModel.updateEditingStickyNote(text = t) },
+                onUpdateColor = { c -> viewModel.updateEditingStickyNote(color = c) },
+                onUpdateSize = { w, h -> viewModel.updateEditingStickyNote(widthUnits = w, heightUnits = h) },
+                onDelete = { viewModel.deleteStickyNote(editingNote.id) },
+                onDone = { viewModel.commitEditingStickyNote() },
+            )
+        }
 
         // Retreated Edge Handle: sits >= 20 dp above navigationBars / gesture bar so it never
         // triggers system Home swipe and remains clearly visible on light & dark paper.
-        if (isRetreated || handleAlpha > 0.01f) {
+        if (!state.isReadOnlyMode && (isRetreated || handleAlpha > 0.01f)) {
             val handlePadding = when (effectiveAnchor) {
                 DockAnchor.BOTTOM -> Modifier
                     .windowInsetsPadding(

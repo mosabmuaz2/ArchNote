@@ -361,6 +361,8 @@ data class Page(
     val pdfPageIndex: Int? = null,
     val marginRightUnits: Float = 0f,
     val marginBottomUnits: Float = 0f,
+    val isBookmarked: Boolean = false,
+    val rotationDegrees: Int = 0,
     val nextZIndex: Long = 1L,
     val contentVersion: Long = 0L,
     val createdAt: Long = 0L,
@@ -370,9 +372,23 @@ data class Page(
         get() = !pdfAssetPath.isNullOrBlank() && pdfPageIndex != null
 
     val logicalWidthUnits: Float
-        get() = widthUnits + marginRightUnits.coerceAtLeast(0f)
+        get() = PageRotationMath.effectiveDimensions(
+            baseWidthUnits = widthUnits + marginRightUnits.coerceAtLeast(0f),
+            baseHeightUnits = heightUnits + marginBottomUnits.coerceAtLeast(0f),
+            rotationDegrees = rotationDegrees,
+        ).first
 
     val logicalHeightUnits: Float
+        get() = PageRotationMath.effectiveDimensions(
+            baseWidthUnits = widthUnits + marginRightUnits.coerceAtLeast(0f),
+            baseHeightUnits = heightUnits + marginBottomUnits.coerceAtLeast(0f),
+            rotationDegrees = rotationDegrees,
+        ).second
+
+    val unrotatedLogicalWidthUnits: Float
+        get() = widthUnits + marginRightUnits.coerceAtLeast(0f)
+
+    val unrotatedLogicalHeightUnits: Float
         get() = heightUnits + marginBottomUnits.coerceAtLeast(0f)
 
     val marginExpansionMode: PdfMarginExpansionMode
@@ -411,6 +427,8 @@ data class AppSettings(
     val lastBackupAtEpochMs: Long = 0L,
     val pinnedLaserToDock: Boolean = false,
     val pinnedShapesToDock: Boolean = false,
+    val alignObjectsEnabled: Boolean = true,
+    val toolbarCustomization: ToolbarCustomization = ToolbarCustomization.default(),
 )
 
 object SeedIds {

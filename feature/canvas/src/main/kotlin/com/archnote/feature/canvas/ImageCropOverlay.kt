@@ -101,27 +101,21 @@ fun ImageInsertPopover(
             verticalArrangement = Arrangement.spacedBy(ArchNoteSpacing.space2),
         ) {
             Text(
-                text = "Insert Image",
+                text = "Images",
                 style = ArchNoteTypography.labelMedium,
                 color = colors.onSurfaceVariant,
             )
             ImageSourceRow(
                 icon = ArchNoteIcons.Image,
-                label = "Gallery",
-                subtitle = "Photos & diagrams",
+                label = "Insert an Image",
+                subtitle = "Gallery & files",
                 onClick = onGalleryClick,
             )
             ImageSourceRow(
                 icon = ArchNoteIcons.Camera,
-                label = "Camera",
-                subtitle = "Capture whiteboard or slide",
+                label = "Capture Photo",
+                subtitle = "Photograph whiteboard or slide",
                 onClick = onCameraClick,
-            )
-            ImageSourceRow(
-                icon = ArchNoteIcons.Paste,
-                label = "Paste Image",
-                subtitle = "From system clipboard",
-                onClick = onPasteClick,
             )
         }
     }

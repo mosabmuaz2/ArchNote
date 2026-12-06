@@ -11,6 +11,7 @@ import com.archnote.core.domain.BackupRepository
 import com.archnote.core.domain.MediaRepository
 import com.archnote.core.domain.NotebookRepository
 import com.archnote.core.domain.OpenTabRepository
+import com.archnote.core.domain.PageClipboardStore
 import com.archnote.core.domain.PageRepository
 import com.archnote.core.domain.PdfRepository
 import com.archnote.core.domain.PenSlotRepository
@@ -56,6 +57,10 @@ abstract class DataBindingsModule {
     @Binds
     @Singleton
     abstract fun bindClipboardStore(impl: AppClipboardStoreImpl): AppClipboardStore
+
+    @Binds
+    @Singleton
+    abstract fun bindPageClipboardStore(impl: PageClipboardStoreImpl): PageClipboardStore
 
     @Binds
     @Singleton

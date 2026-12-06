@@ -9,6 +9,7 @@ import com.archnote.core.domain.EngineeringStamp
 import com.archnote.core.domain.InkStroke
 import com.archnote.core.domain.PageDiff
 import com.archnote.core.domain.PlacedImage
+import com.archnote.core.domain.StickyNoteElement
 import com.archnote.core.domain.TextBox
 import com.archnote.core.domain.VectorShape
 import com.archnote.core.ink.StrokeCodec
@@ -148,6 +149,14 @@ class PageWriteQueue @Inject constructor(
             batch.textBoxDeletes.remove(tb.id)
             batch.textBoxUpserts[tb.id] = tb
         }
+        for (removedId in diff.removedStickyNoteIds) {
+            batch.stickyNoteUpserts.remove(removedId)
+            batch.stickyNoteDeletes.add(removedId)
+        }
+        for (sn in diff.addedStickyNotes + diff.updatedStickyNotes) {
+            batch.stickyNoteDeletes.remove(sn.id)
+            batch.stickyNoteUpserts[sn.id] = sn
+        }
     }
 
     private suspend fun persistBatch(batch: MutablePageBatch) {
@@ -158,10 +167,11 @@ class PageWriteQueue @Inject constructor(
                 batch.stampUpserts.values.map { StampMapping.toEntity(batch.pageId, it) },
             )
         }
-        val (imageEntities, textBoxEntities) = withContext(defaultDispatcher) {
-            Pair(
+        val (imageEntities, textBoxEntities, stickyNoteEntities) = withContext(defaultDispatcher) {
+            Triple(
                 batch.imageUpserts.values.map { ImageMapping.toEntity(batch.pageId, it) },
                 batch.textBoxUpserts.values.map { TextBoxMapping.toEntity(batch.pageId, it) },
+                batch.stickyNoteUpserts.values.map { StickyNoteMapping.toEntity(batch.pageId, it) },
             )
         }
         withContext(ioDispatcher) {
@@ -177,6 +187,8 @@ class PageWriteQueue @Inject constructor(
                 imageIdsToDelete = batch.imageDeletes.toList(),
                 textBoxesToUpsert = textBoxEntities,
                 textBoxIdsToDelete = batch.textBoxDeletes.toList(),
+                stickyNotesToUpsert = stickyNoteEntities,
+                stickyNoteIdsToDelete = batch.stickyNoteDeletes.toList(),
                 nextZIndex = batch.nextZIndex,
                 now = clock.nowMillis(),
             )
@@ -215,6 +227,8 @@ class PageWriteQueue @Inject constructor(
         val imageDeletes: LinkedHashSet<String> = LinkedHashSet(),
         val textBoxUpserts: LinkedHashMap<String, TextBox> = LinkedHashMap(),
         val textBoxDeletes: LinkedHashSet<String> = LinkedHashSet(),
+        val stickyNoteUpserts: LinkedHashMap<String, StickyNoteElement> = LinkedHashMap(),
+        val stickyNoteDeletes: LinkedHashSet<String> = LinkedHashSet(),
     )
 
     companion object {
