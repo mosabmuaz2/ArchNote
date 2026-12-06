@@ -198,6 +198,7 @@ data class VerticalPageRenderData(
     val shapeFills: ImmutableList<RenderShapeFillItem> = kotlinx.collections.immutable.persistentListOf(),
     val images: ImmutableList<RenderImageItem> = kotlinx.collections.immutable.persistentListOf(),
     val textBoxes: ImmutableList<RenderTextBoxItem> = kotlinx.collections.immutable.persistentListOf(),
+    val stickyNotes: ImmutableList<RenderStickyNoteItem> = kotlinx.collections.immutable.persistentListOf(),
     val mathFormulaCards: ImmutableList<RenderMathFormulaCardItem> = kotlinx.collections.immutable.persistentListOf(),
     val stampLabels: ImmutableList<RenderStampLabel> = kotlinx.collections.immutable.persistentListOf(),
     val effectivePaper: PaperType = PaperType.WARM_IVORY,
@@ -297,6 +298,7 @@ fun DrawingSurface(
     onActivateVerticalPage: (Int) -> Unit = {},
     eraserRadiusUnits: Float,
     onStrokesFinished: (List<Stroke>) -> List<Stroke>?,
+    onStrokesFinishedForPage: ((List<Stroke>, String) -> List<Stroke>?)? = null,
     onShapeSnapped: (RecognizedShape) -> Stroke?,
     onTextToolTap: (Point2D) -> Unit = {},
     onRulerManipulateStart: () -> Unit,
@@ -508,6 +510,7 @@ fun DrawingSurface(
     val latestOnTextToolTap by rememberUpdatedState(onTextToolTap)
     val latestWetBrush by rememberUpdatedState(currentWetBrush)
     val latestOnFinished by rememberUpdatedState(onStrokesFinished)
+    val latestOnFinishedForPage by rememberUpdatedState(onStrokesFinishedForPage)
     val latestOnInkOrEraseDown by rememberUpdatedState(onInkOrEraseDown)
     val latestOnStylusDown by rememberUpdatedState(onStylusDown)
     val latestOnEraseStart by rememberUpdatedState(onEraseStart)
@@ -666,7 +669,7 @@ fun DrawingSurface(
         }
 
         // Single source of truth pointer-to-world matrix for InProgressStrokes wet ink
-        val pointerToWorldMatrix = remember(
+        val pointerToWorldPair = remember(
             cameraState.settledVersion,
             cameraState.pxPerUnit,
             isVerticalMode,
@@ -674,8 +677,12 @@ fun DrawingSurface(
             pageIndex,
             verticalStackLayout,
         ) {
-            activePageTransform().toPointerEventToWorldComposeMatrix()
+            val tx = activePageTransform()
+            tx to tx.toPointerEventToWorldComposeMatrix()
         }
+        val pointerToWorldMatrix = pointerToWorldPair.second
+        val latestWetTransform by rememberUpdatedState(pointerToWorldPair.first)
+        val strokeStartWetTransformRef = remember { mutableStateOf<PageViewportTransform?>(null) }
 
         // Layers 1..5: Paper, Template, Clipped Behind-Ink Highlighters, Clipped Dry Ink, Overlays
         Canvas(
@@ -854,8 +861,25 @@ fun DrawingSurface(
                                         }
                                     }
                                 }
+                                snap.stampLabels.fastForEach { label ->
+                                    val scr = vTx.projectStampLabelScreen(
+                                        worldX = label.worldX,
+                                        worldY = label.worldY,
+                                    )
+                                    val textPx = (label.fontSizeUnits * scale).coerceIn(8f * density.density, 96f * density.density)
+                                    stampLabelPaint.textSize = textPx
+                                    stampLabelPaint.color = label.colorArgb
+                                    withSave {
+                                        translate(scr.x, scr.y)
+                                        if (label.rotationDeg != 0f) rotate(label.rotationDeg)
+                                        drawText(label.text, 0f, textPx * 0.15f, stampLabelPaint)
+                                    }
+                                }
                                 snap.textBoxes.fastForEach { tb ->
                                     TextBoxCanvasRenderer.drawTextBoxNative(this, tb, worldToScreenMatrix)
+                                }
+                                snap.stickyNotes.fastForEach { note ->
+                                    StickyNoteCanvasRenderer.drawStickyNoteNative(this, note, vPaper, worldToScreenMatrix)
                                 }
                                 snap.mathFormulaCards.fastForEach { card ->
                                     MathFormulaCardRenderer.drawCardNative(this, card, worldToScreenMatrix)
@@ -1345,7 +1369,6 @@ fun DrawingSurface(
                     // Layer 4b: Engineering stamp parametric labels (Maßlinie measurement, X-Y axis labels/ticks)
                     // Drawn on untransformed screen-space nativeCanvas using single-projection worldToScreen!
                     if (stampLabels.isNotEmpty()) {
-                        val viewportTransform = cameraState.currentTransform(pageWidthUnits, pageHeightUnits)
                         stampLabelBgPaint.color = archColors.primaryContainer.copy(alpha = 0.85f).toArgb()
                         stampLabels.fastForEach { label ->
                             val isSelectedStamp = label.stampId in selectedStrokeIds
@@ -1354,7 +1377,7 @@ fun DrawingSurface(
                             val lx = label.worldX + dragX
                             val ly = label.worldY + dragY
                             if (lx in cullMinX..cullMaxX && ly in cullMinY..cullMaxY) {
-                                val scr = viewportTransform.projectStampLabelScreen(
+                                val scr = activeTx.projectStampLabelScreen(
                                     worldX = label.worldX,
                                     worldY = label.worldY,
                                     dragOffsetWorldX = dragX,
@@ -1435,10 +1458,10 @@ fun DrawingSurface(
             // Layer 5: Lasso polygon, Selection bounding box, & Eraser cursor (draw-phase only)
             if (activeLassoPolygonWorld.size >= 2) {
                 lassoPath.reset()
-                val first = cameraState.worldToScreen(activeLassoPolygonWorld[0].x, activeLassoPolygonWorld[0].y)
+                val first = activeTx.worldToScreenOffset(activeLassoPolygonWorld[0].x, activeLassoPolygonWorld[0].y)
                 lassoPath.moveTo(first.x, first.y)
                 for (i in 1 until activeLassoPolygonWorld.size) {
-                    val pt = cameraState.worldToScreen(activeLassoPolygonWorld[i].x, activeLassoPolygonWorld[i].y)
+                    val pt = activeTx.worldToScreenOffset(activeLassoPolygonWorld[i].x, activeLassoPolygonWorld[i].y)
                     lassoPath.lineTo(pt.x, pt.y)
                 }
                 lassoPath.close()
@@ -1452,23 +1475,23 @@ fun DrawingSurface(
 
             if (selectionBoundsWorld != null) {
                 val moved = selectionBoundsWorld.translated(lassoDragOffsetWorld.x, lassoDragOffsetWorld.y)
-                val tl = cameraState.worldToScreen(moved.left, moved.top)
-                val br = cameraState.worldToScreen(moved.right, moved.bottom)
+                val tl = activeTx.worldToScreenOffset(moved.left, moved.top)
+                val br = activeTx.worldToScreenOffset(moved.right, moved.bottom)
                 val boxSize = Size((br.x - tl.x).coerceAtLeast(4f), (br.y - tl.y).coerceAtLeast(4f))
                 if (isSingleImageSelected && handleItemsWorld.size == 4) {
-                    val c0 = cameraState.worldToScreen(
+                    val c0 = activeTx.worldToScreenOffset(
                         handleItemsWorld[0].positionWorld.x + lassoDragOffsetWorld.x,
                         handleItemsWorld[0].positionWorld.y + lassoDragOffsetWorld.y,
                     )
-                    val c1 = cameraState.worldToScreen(
+                    val c1 = activeTx.worldToScreenOffset(
                         handleItemsWorld[1].positionWorld.x + lassoDragOffsetWorld.x,
                         handleItemsWorld[1].positionWorld.y + lassoDragOffsetWorld.y,
                     )
-                    val c2 = cameraState.worldToScreen(
+                    val c2 = activeTx.worldToScreenOffset(
                         handleItemsWorld[2].positionWorld.x + lassoDragOffsetWorld.x,
                         handleItemsWorld[2].positionWorld.y + lassoDragOffsetWorld.y,
                     )
-                    val c3 = cameraState.worldToScreen(
+                    val c3 = activeTx.worldToScreenOffset(
                         handleItemsWorld[3].positionWorld.x + lassoDragOffsetWorld.x,
                         handleItemsWorld[3].positionWorld.y + lassoDragOffsetWorld.y,
                     )
@@ -1497,7 +1520,7 @@ fun DrawingSurface(
                 val handleRadius = 6f * density.density
                 if (handleItemsWorld.isNotEmpty()) {
                     handleItemsWorld.forEach { h ->
-                        val scr = cameraState.worldToScreen(
+                        val scr = activeTx.worldToScreenOffset(
                             h.positionWorld.x + lassoDragOffsetWorld.x,
                             h.positionWorld.y + lassoDragOffsetWorld.y,
                         )
@@ -1523,7 +1546,7 @@ fun DrawingSurface(
                 } else {
                     val corners = if (shapeHandlesWorld.isNotEmpty()) {
                         shapeHandlesWorld.map {
-                            cameraState.worldToScreen(it.x + lassoDragOffsetWorld.x, it.y + lassoDragOffsetWorld.y)
+                            activeTx.worldToScreenOffset(it.x + lassoDragOffsetWorld.x, it.y + lassoDragOffsetWorld.y)
                         }
                     } else {
                         listOf(
@@ -1620,7 +1643,7 @@ fun DrawingSurface(
                         dragOffsetWorld = lassoDragOffsetWorld,
                         rotationHandleWorld = rotationHandleWorld,
                         showExternalControls = showExternalControls,
-                        cameraState = cameraState,
+                        pageTransform = activeTx,
                         viewportWidth = size.width,
                         viewportHeight = size.height,
                         densityPx = density.density,
@@ -1828,9 +1851,41 @@ fun DrawingSurface(
                     } else {
                         finished
                     }
+                    // Resolve target page and exact page-local world transform (zero double-offset / zero clip-out)
+                    val wetTx = strokeStartWetTransformRef.value ?: latestWetTransform
+                    strokeStartWetTransformRef.value = null
+                    val vLayout = latestVerticalLayout
+                    val resolvedTarget = if (latestScrollingDirection == ScrollingDirection.VERTICAL &&
+                        vLayout != null &&
+                        vLayout.pageCount > 0 &&
+                        finalStrokes.isNotEmpty()
+                    ) {
+                        val samplePt = GeometryStrokeFactory.strokeInputPoints(finalStrokes.first()).firstOrNull()
+                        vLayout.resolveFinishedStrokeTarget(
+                            wetSamplePoint = samplePt,
+                            wetTransform = wetTx,
+                            fallbackPageId = latestPageId,
+                            panX = cameraState.panX,
+                            panY = cameraState.panY,
+                            pxPerUnit = cameraState.pxPerUnit,
+                            zoom = cameraState.zoom,
+                        )
+                    } else {
+                        null
+                    }
+                    val targetPageId = resolvedTarget?.pageId ?: latestPageId
+                    val targetTx = resolvedTarget?.targetTransform ?: activePageTransform()
+                    val reprojectedStrokes = finalStrokes.map { stroke ->
+                        GeometryStrokeFactory.reprojectStrokeBetweenTransforms(
+                            stroke = stroke,
+                            fromTransform = wetTx,
+                            toTransform = targetTx,
+                        )
+                    }
                     // Synchronous same-frame Snapshot State handoff (ZERO flicker!)
-                    val committedDisplayStrokes = latestOnFinished(finalStrokes)
-                    if (committedDisplayStrokes != null) {
+                    val committedDisplayStrokes = latestOnFinishedForPage?.invoke(reprojectedStrokes, targetPageId)
+                        ?: latestOnFinished(reprojectedStrokes)
+                    if (committedDisplayStrokes != null && targetPageId == latestPageId) {
                         val curStyle = latestActiveLineStyle
                         val curColorArgb = latestActiveStrokeColor.toArgb()
                         val curWidthUnits = latestActiveStrokeWidth
@@ -1890,8 +1945,8 @@ fun DrawingSurface(
                         val vp = latestViewportSize
 
                         if (latestIsSingleStampSelected || latestIsSingleImageSelected || latestIsSingleTextBoxSelected) {
-                            val tl = cameraState.worldToScreen(bounds.left, bounds.top)
-                            val br = cameraState.worldToScreen(bounds.right, bounds.bottom)
+                            val tl = activeTx.worldToScreenOffset(bounds.left, bounds.top)
+                            val br = activeTx.worldToScreenOffset(bounds.right, bounds.bottom)
                             val sideOffsetPx = 42f * density.density
                             val placeOnLeft = (br.x + sideOffsetPx + 24f * density.density) > vp.width.toFloat()
                             val moveScr = Offset(
@@ -1909,7 +1964,7 @@ fun DrawingSurface(
                                 dragOffsetWorld = Point2D(0f, 0f),
                                 rotationHandleWorld = null,
                                 showExternalControls = true,
-                                cameraState = cameraState,
+                                pageTransform = activeTx,
                                 viewportWidth = vp.width.toFloat(),
                                 viewportHeight = vp.height.toFloat(),
                                 densityPx = density.density,
@@ -1966,6 +2021,7 @@ fun DrawingSurface(
                             laserPointerState.onUp(latestLaserMode)
                         },
                         onStylusDownAt = { pos ->
+                            strokeStartWetTransformRef.value = latestWetTransform
                             val vLayout = latestVerticalLayout
                             if (latestScrollingDirection == ScrollingDirection.VERTICAL && vLayout != null) {
                                 val hit = vLayout.hitTestScreenPoint(
@@ -1976,7 +2032,7 @@ fun DrawingSurface(
                                     pxPerUnit = cameraState.pxPerUnit,
                                     zoom = cameraState.zoom,
                                 )
-                                if (hit != null && hit.pageIndex != latestPageIndex) {
+                                if (hit != null && hit.pageId != latestPageId) {
                                     latestOnActivateVerticalPage(hit.pageIndex)
                                 }
                             }
@@ -2465,7 +2521,7 @@ private fun computeRotationHandleScreen(
     dragOffsetWorld: Point2D,
     rotationHandleWorld: Point2D?,
     showExternalControls: Boolean,
-    cameraState: CameraState,
+    pageTransform: PageViewportTransform,
     viewportWidth: Float,
     viewportHeight: Float,
     densityPx: Float,
@@ -2474,19 +2530,19 @@ private fun computeRotationHandleScreen(
     val maxX = (viewportWidth - marginPx).coerceAtLeast(marginPx)
     val maxY = (viewportHeight - marginPx).coerceAtLeast(marginPx)
     if (isSingleImageSelected && handleItemsWorld.size == 4) {
-        val c0 = cameraState.worldToScreen(
+        val c0 = pageTransform.worldToScreenOffset(
             handleItemsWorld[0].positionWorld.x + dragOffsetWorld.x,
             handleItemsWorld[0].positionWorld.y + dragOffsetWorld.y,
         )
-        val c1 = cameraState.worldToScreen(
+        val c1 = pageTransform.worldToScreenOffset(
             handleItemsWorld[1].positionWorld.x + dragOffsetWorld.x,
             handleItemsWorld[1].positionWorld.y + dragOffsetWorld.y,
         )
-        val c2 = cameraState.worldToScreen(
+        val c2 = pageTransform.worldToScreenOffset(
             handleItemsWorld[2].positionWorld.x + dragOffsetWorld.x,
             handleItemsWorld[2].positionWorld.y + dragOffsetWorld.y,
         )
-        val c3 = cameraState.worldToScreen(
+        val c3 = pageTransform.worldToScreenOffset(
             handleItemsWorld[3].positionWorld.x + dragOffsetWorld.x,
             handleItemsWorld[3].positionWorld.y + dragOffsetWorld.y,
         )
@@ -2504,7 +2560,7 @@ private fun computeRotationHandleScreen(
     val rotScreen = if (showExternalControls || rotationHandleWorld == null) {
         Offset(topCenter.x.coerceIn(marginPx, maxX), (tl.y - 38f * densityPx).coerceIn(marginPx, maxY))
     } else {
-        cameraState.worldToScreen(
+        pageTransform.worldToScreenOffset(
             rotationHandleWorld.x + dragOffsetWorld.x,
             rotationHandleWorld.y + dragOffsetWorld.y,
         )

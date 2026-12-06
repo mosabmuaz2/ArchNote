@@ -245,6 +245,52 @@ object GeometryStrokeFactory {
     }
 
     /**
+     * Reprojects a finished wet [stroke] recorded under [fromTransform] into exact page-local
+     * `0.1 mm` coordinates of [toTransform] via `screen = fromTransform.worldToScreen(w)` then
+     * `w' = toTransform.screenToWorld(screen)`. Zero double-offset and preserves all stylus telemetry.
+     */
+    @OptIn(ExperimentalInkCustomBrushApi::class)
+    fun reprojectStrokeBetweenTransforms(
+        stroke: Stroke,
+        fromTransform: PageViewportTransform,
+        toTransform: PageViewportTransform,
+    ): Stroke {
+        val fromScale = fromTransform.scale
+        val toScale = toTransform.scale
+        val sameScale = kotlin.math.abs(fromScale - toScale) < 1e-4f
+        if (sameScale) {
+            val dxWorld = (fromTransform.pageLeftPx - toTransform.pageLeftPx) / toScale
+            val dyWorld = (fromTransform.pageTopPx - toTransform.pageTopPx) / toScale
+            if (kotlin.math.abs(dxWorld) < 1e-3f && kotlin.math.abs(dyWorld) < 1e-3f) {
+                return stroke
+            }
+            return translateStroke(stroke, dxWorld, dyWorld)
+        }
+        val src = stroke.inputs
+        if (src.isEmpty()) return stroke
+        val dst = MutableStrokeInputBatch()
+        dst.setNoiseSeed(src.getNoiseSeed())
+        val scratch = StrokeInput()
+        for (i in 0 until src.size) {
+            src.populate(i, scratch)
+            val screenPt = fromTransform.worldToScreen(scratch.x, scratch.y)
+            val targetPt = toTransform.screenToWorld(screenPt.x, screenPt.y)
+            scratch.update(
+                x = targetPt.x,
+                y = targetPt.y,
+                elapsedTimeMillis = scratch.elapsedTimeMillis,
+                toolType = scratch.toolType,
+                strokeUnitLengthCm = scratch.strokeUnitLengthCm,
+                pressure = scratch.pressure,
+                tiltRadians = scratch.tiltRadians,
+                orientationRadians = scratch.orientationRadians,
+            )
+            dst.add(scratch)
+        }
+        return Stroke(brush = stroke.brush, inputs = dst.toImmutable())
+    }
+
+    /**
      * Applies zero-phase adaptive 1€ stroke stabilization to a completed [stroke] while preserving
      * noise seed, tool type, unit length, timestamps, tilt, and orientation.
      */

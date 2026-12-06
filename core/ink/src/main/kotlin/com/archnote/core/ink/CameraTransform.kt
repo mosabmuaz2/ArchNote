@@ -74,6 +74,15 @@ data class PageViewportTransform(
     }
 
     /**
+     * Reprojects a page-local world point from `this` transform into [target]'s page-local world
+     * space via exact screen-space invariance (`target.worldToScreen(out) == this.worldToScreen(point)`).
+     */
+    fun reprojectPointTo(point: Point2D, target: PageViewportTransform): Point2D {
+        val screenPt = worldToScreen(point.x, point.y)
+        return target.screenToWorld(screenPt.x, screenPt.y)
+    }
+
+    /**
      * Projects a world-space text box origin and dimensions ONCE into exact screen pixels —
      * single source of truth matching dry ink with zero density or double-pan parallax.
      */

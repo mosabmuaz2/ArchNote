@@ -143,13 +143,55 @@ fun EditorScreen(
     val chromeHolder = remember(chromeScope) { ChromeStateHolder(chromeScope) }
     val chromeBoundsRegistry = remember { ChromeBoundsRegistry() }
     val viewportSizeHolder = remember { ViewportSizeHolder() }
-    val getViewportCenterWorld = remember(cameraState, viewportSizeHolder) {
+    val activePageTransformProvider = remember(viewModel, cameraState) {
+        {
+            val pState = viewModel.pageRenderState.value
+            val vLayout = pState.verticalStackLayout
+            if (pState.scrollingDirection == ScrollingDirection.VERTICAL && vLayout != null && vLayout.pageCount > 0) {
+                vLayout.pageViewportTransformForPageId(
+                    pageId = pState.pageId,
+                    panX = cameraState.panX,
+                    panY = cameraState.panY,
+                    pxPerUnit = cameraState.pxPerUnit,
+                    zoom = cameraState.zoom,
+                ) ?: cameraState.currentTransform(pState.pageWidthUnits, pState.pageHeightUnits)
+            } else {
+                cameraState.currentTransform(pState.pageWidthUnits, pState.pageHeightUnits)
+            }
+        }
+    }
+    val getViewportCenterWorld = remember(viewModel, cameraState, viewportSizeHolder) {
         {
             val sz = viewportSizeHolder.size
+            val pState = viewModel.pageRenderState.value
+            val vLayout = pState.verticalStackLayout
             if (sz.width > 0 && sz.height > 0) {
-                cameraState.screenToWorld(sz.width * 0.5f, sz.height * 0.5f)
+                if (pState.scrollingDirection == ScrollingDirection.VERTICAL && vLayout != null && vLayout.pageCount > 0) {
+                    val hit = vLayout.viewportCenterInPageLocal(
+                        viewportWidthPx = sz.width.toFloat(),
+                        viewportHeightPx = sz.height.toFloat(),
+                        panX = cameraState.panX,
+                        panY = cameraState.panY,
+                        pxPerUnit = cameraState.pxPerUnit,
+                        zoom = cameraState.zoom,
+                    )
+                    if (hit != null) {
+                        if (hit.pageId != pState.pageId) {
+                            viewModel.activateVerticalPageForInput(hit.pageIndex)
+                        }
+                        hit.localWorldPoint
+                    } else {
+                        Point2D(pState.pageWidthUnits * 0.5f, pState.pageHeightUnits * 0.5f)
+                    }
+                } else {
+                    val raw = cameraState.screenToWorld(sz.width * 0.5f, sz.height * 0.5f)
+                    Point2D(
+                        x = raw.x.coerceIn(40f, (pState.pageWidthUnits - 40f).coerceAtLeast(40f)),
+                        y = raw.y.coerceIn(40f, (pState.pageHeightUnits - 40f).coerceAtLeast(40f)),
+                    )
+                }
             } else {
-                Point2D(1050f, 1485f)
+                Point2D(pState.pageWidthUnits * 0.5f, pState.pageHeightUnits * 0.5f)
             }
         }
     }
@@ -448,6 +490,7 @@ fun EditorScreen(
                     chromeBoundsRegistry = chromeBoundsRegistry,
                     onFieldValueChange = viewModel::onEditingTextFieldValueChange,
                     onMeasuredHeightUnits = viewModel::updateEditingTextHeight,
+                    pageTransformProvider = activePageTransformProvider,
                 )
             }
 
@@ -793,6 +836,7 @@ private fun EditorCanvasLayer(
         onActivateVerticalPage = viewModel::activateVerticalPageForInput,
         eraserRadiusUnits = chromeState.eraserSize.radiusUnits,
         onStrokesFinished = viewModel::onStrokesFinished,
+        onStrokesFinishedForPage = viewModel::onStrokesFinishedForPage,
         onShapeSnapped = viewModel::onShapeSnapped,
         onTextToolTap = viewModel::onTextToolTapWorld,
         onRulerManipulateStart = {
@@ -873,6 +917,7 @@ private fun Modifier.anchorNearSelectionBounds(
     bounds: Rect2D,
     dragOffsetWorld: Point2D,
     cameraState: CameraState,
+    pageState: PageRenderState,
     chromeBoundsRegistry: ChromeBoundsRegistry,
     viewportSizeHolder: ViewportSizeHolder,
     pillSize: IntSize,
@@ -897,8 +942,20 @@ private fun Modifier.anchorNearSelectionBounds(
     return this.offset {
         val vp = viewportSizeHolder.size
         val moved = bounds.translated(dragOffsetWorld.x, dragOffsetWorld.y)
-        val tl = cameraState.worldToScreen(moved.left, moved.top)
-        val br = cameraState.worldToScreen(moved.right, moved.bottom)
+        val vLayout = pageState.verticalStackLayout
+        val tx = if (pageState.scrollingDirection == ScrollingDirection.VERTICAL && vLayout != null && vLayout.pageCount > 0) {
+            vLayout.pageViewportTransformForPageId(
+                pageId = pageState.pageId,
+                panX = cameraState.panX,
+                panY = cameraState.panY,
+                pxPerUnit = cameraState.pxPerUnit,
+                zoom = cameraState.zoom,
+            ) ?: cameraState.currentTransform(pageState.pageWidthUnits, pageState.pageHeightUnits)
+        } else {
+            cameraState.currentTransform(pageState.pageWidthUnits, pageState.pageHeightUnits)
+        }
+        val tl = tx.worldToScreenOffset(moved.left, moved.top)
+        val br = tx.worldToScreenOffset(moved.right, moved.bottom)
         val exclusions = chromeBoundsRegistry.exclusionRectsInCanvas(
             excludeKeys = setOf(pillKey, "active_text_editor"),
         ).map { ScreenRect(it.left, it.top, it.right, it.bottom) }
@@ -956,6 +1013,7 @@ private fun SelectedStampActionOverlay(
                         bounds = bounds,
                         dragOffsetWorld = pageState.lassoDragOffsetWorld,
                         cameraState = cameraState,
+                        pageState = pageState,
                         chromeBoundsRegistry = chromeBoundsRegistry,
                         viewportSizeHolder = viewportSizeHolder,
                         pillSize = pillSize,
@@ -1012,6 +1070,7 @@ private fun SelectedImageActionOverlay(
                         bounds = bounds,
                         dragOffsetWorld = pageState.lassoDragOffsetWorld,
                         cameraState = cameraState,
+                        pageState = pageState,
                         chromeBoundsRegistry = chromeBoundsRegistry,
                         viewportSizeHolder = viewportSizeHolder,
                         pillSize = pillSize,
@@ -1055,6 +1114,7 @@ private fun SelectedTextBoxActionOverlay(
                         bounds = bounds,
                         dragOffsetWorld = pageState.lassoDragOffsetWorld,
                         cameraState = cameraState,
+                        pageState = pageState,
                         chromeBoundsRegistry = chromeBoundsRegistry,
                         viewportSizeHolder = viewportSizeHolder,
                         pillSize = pillSize,

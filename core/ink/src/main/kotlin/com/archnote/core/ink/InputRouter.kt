@@ -308,7 +308,11 @@ class InputRouterState(
         }
 
         // Finger / touch / mouse: NEVER falls through to wet ink!
-        allowNextStylusBrush = false
+        // Only clear allowNextStylusBrush when no stylus pointer is actively down so a simultaneous
+        // palm contact in the same PointerEvent cannot suppress InProgressStrokes.nextBrush for the stylus.
+        if (activeStylusPointers.isEmpty()) {
+            allowNextStylusBrush = false
+        }
         val inCooldown = isInStylusGraceWindow(nowMs)
         val touchMajorMm = extractTouchMajorMm(motionEvent, change)
         val isCanceled = isMotionEventCanceled(motionEvent)
@@ -496,10 +500,10 @@ class InputRouterState(
 
             val route = if (isNewDown) {
                 var r = if (activeHandlePointerId != null) {
-                    allowNextStylusBrush = false
+                    if (activeStylusPointers.isEmpty()) allowNextStylusBrush = false
                     PointerRoute.IGNORED_PALM_OR_GRACE
                 } else if (callbacks.isPointInChromeOverlay(change.position)) {
-                    allowNextStylusBrush = false
+                    if (activeStylusPointers.isEmpty()) allowNextStylusBrush = false
                     PointerRoute.CHROME_BLOCKED
                 } else {
                     if (change.type == PointerType.Stylus || change.type == PointerType.Eraser) {

@@ -96,6 +96,7 @@ fun ActiveTextBoxEditorOverlay(
     chromeBoundsRegistry: ChromeBoundsRegistry,
     onFieldValueChange: (TextFieldValue) -> Unit,
     onMeasuredHeightUnits: (Float) -> Unit,
+    pageTransformProvider: (() -> com.archnote.core.ink.PageViewportTransform)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
@@ -142,7 +143,8 @@ fun ActiveTextBoxEditorOverlay(
     Box(
         modifier = modifier
             .absoluteOffset {
-                val tlPx = cameraState.worldToScreen(session.x, session.y)
+                val tlPx = pageTransformProvider?.invoke()?.worldToScreenOffset(session.x, session.y)
+                    ?: cameraState.worldToScreen(session.x, session.y)
                 IntOffset(tlPx.x.roundToInt(), tlPx.y.roundToInt())
             }
             .width(widthDp)

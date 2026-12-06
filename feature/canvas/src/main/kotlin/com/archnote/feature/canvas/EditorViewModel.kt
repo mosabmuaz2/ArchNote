@@ -1123,6 +1123,30 @@ class EditorViewModel @Inject constructor(
         val selTextBoxInfo = selectedTextBoxInfoFor(content, currentSel)
         val selSummary = selectionSummaryFor(content, currentSel)
         _pageRenderState.update { current ->
+            val updatedSnapshots = if (current.scrollingDirection == ScrollingDirection.VERTICAL && page != null) {
+                val snap = VerticalPageRenderData(
+                    pageId = page.id,
+                    pageIndex = page.position,
+                    strokes = published.strokes,
+                    shapeFills = published.shapeFills,
+                    images = published.images,
+                    textBoxes = published.textBoxes,
+                    stickyNotes = published.stickyNotes,
+                    mathFormulaCards = published.mathFormulaCards,
+                    stampLabels = published.stampLabels,
+                    effectivePaper = paper,
+                    template = page.template,
+                    pageWidthUnits = page.logicalWidthUnits,
+                    pageHeightUnits = page.logicalHeightUnits,
+                    pdfAbsolutePath = pdfRepository.resolvePdfAbsolutePath(page.pdfAssetPath),
+                    pdfPageIndex = page.pdfPageIndex,
+                    pdfSlideWidthUnits = page.widthUnits,
+                    pdfSlideHeightUnits = page.heightUnits,
+                )
+                current.verticalPageSnapshots + (page.id to snap)
+            } else {
+                current.verticalPageSnapshots
+            }
             current.copy(
                 pageId = page?.id.orEmpty(),
                 strokesRevision = current.strokesRevision + 1L,
@@ -1149,6 +1173,7 @@ class EditorViewModel @Inject constructor(
                 pdfPageIndex = page?.pdfPageIndex,
                 pdfSlideWidthUnits = page?.widthUnits ?: WorldUnits.A4_WIDTH_UNITS,
                 pdfSlideHeightUnits = page?.heightUnits ?: WorldUnits.A4_HEIGHT_UNITS,
+                verticalPageSnapshots = updatedSnapshots,
                 selectionBoundsWorld = if (updateSelectionBounds) updatedSelectionBounds else current.selectionBoundsWorld,
                 lassoDragOffsetWorld = if (resetLassoDragOffset) Point2D(0f, 0f) else current.lassoDragOffsetWorld,
                 alignmentGuidesWorld = if (resetLassoDragOffset) persistentListOf() else current.alignmentGuidesWorld,
@@ -1246,6 +1271,7 @@ class EditorViewModel @Inject constructor(
     }
 
     private var verticalPrefetchJob: Job? = null
+    private var verticalActivateJob: Job? = null
 
     private fun rebuildVerticalStackLayout(direction: ScrollingDirection = _chromeState.value.scrollingDirection) {
         val layout = if (direction == ScrollingDirection.VERTICAL) {
@@ -1278,8 +1304,18 @@ class EditorViewModel @Inject constructor(
 
     fun onVerticalVisiblePagesChanged(visibleRange: IntRange, dominantIndex: Int) {
         if (_chromeState.value.scrollingDirection != ScrollingDirection.VERTICAL) return
-        if (dominantIndex in pages.indices && dominantIndex != _chromeState.value.pageIndex) {
-            _chromeState.update { it.copy(pageIndex = dominantIndex) }
+        if (dominantIndex in pages.indices) {
+            if (dominantIndex != _chromeState.value.pageIndex) {
+                _chromeState.update { it.copy(pageIndex = dominantIndex) }
+            }
+            val dominantPage = pages[dominantIndex]
+            val chrome = _chromeState.value
+            if (dominantPage.id != activePage?.id &&
+                chrome.editingTextBox == null &&
+                chrome.editingStickyNote == null
+            ) {
+                activateVerticalPageForInput(dominantIndex)
+            }
         }
         val targetPages = visibleRange.mapNotNull { pages.getOrNull(it) }
         val keepIds = targetPages.map { it.id }.toSet()
@@ -1294,19 +1330,24 @@ class EditorViewModel @Inject constructor(
 
         verticalPrefetchJob?.cancel()
         verticalPrefetchJob = viewModelScope.launch {
-            val currentMap = _pageRenderState.value.verticalPageSnapshots
-            val nextMap = LinkedHashMap<String, VerticalPageRenderData>()
-            for ((k, v) in currentMap) {
-                if (k in keepIds) nextMap[k] = v
-            }
             val paper = computeEffectivePaper()
+            val loadedSnaps = LinkedHashMap<String, VerticalPageRenderData>()
+            val existingBefore = _pageRenderState.value.verticalPageSnapshots
             for (p in targetPages) {
-                if (nextMap.containsKey(p.id)) continue
+                if (existingBefore.containsKey(p.id)) continue
                 val loaded = pageRepository.loadPageContent(p.id)
-                val snap = buildVerticalPageSnapshot(p, loaded, p.paperOverride ?: paper)
-                nextMap[p.id] = snap
+                loadedSnaps[p.id] = buildVerticalPageSnapshot(p, loaded, p.paperOverride ?: paper)
             }
-            _pageRenderState.update { it.copy(verticalPageSnapshots = nextMap) }
+            _pageRenderState.update { current ->
+                val merged = LinkedHashMap<String, VerticalPageRenderData>()
+                for ((k, v) in current.verticalPageSnapshots) {
+                    if (k in keepIds || k == activePage?.id) merged[k] = v
+                }
+                for ((k, v) in loadedSnaps) {
+                    if (!merged.containsKey(k)) merged[k] = v
+                }
+                current.copy(verticalPageSnapshots = merged.toMap())
+            }
         }
     }
 
@@ -1315,10 +1356,14 @@ class EditorViewModel @Inject constructor(
         val target = pages[pageIndex]
         if (target.id == activePage?.id) return
         commitEditingTextBox()
-        viewModelScope.launch {
+        commitEditingStickyNote()
+        verticalActivateJob?.cancel()
+        verticalActivateJob = viewModelScope.launch {
             pendingPageInsertJob?.join()
             pageRepository.flush()
-            openPageAt(pageIndex)
+            if (pages.getOrNull(pageIndex)?.id == target.id && activePage?.id != target.id) {
+                openPageAt(pageIndex)
+            }
         }
     }
 
@@ -1447,6 +1492,49 @@ class EditorViewModel @Inject constructor(
             .sortedBy { it.zIndex }
             .mapNotNull { it.toMathFormulaCardRenderItem(paper) }
             .toImmutableList()
+        val stickyNoteItems = content.stickyNotes
+            .sortedBy { it.zIndex }
+            .map { note ->
+                RenderStickyNoteItem(
+                    id = note.id,
+                    zIndex = note.zIndex,
+                    x = note.x,
+                    y = note.y,
+                    width = note.width,
+                    height = note.height,
+                    rotationDeg = note.rotationDeg,
+                    text = note.text,
+                    color = note.color,
+                    fontSizeUnits = note.fontSizeUnits,
+                    minX = note.bounds.xMin,
+                    minY = note.bounds.yMin,
+                    maxX = note.bounds.xMax,
+                    maxY = note.bounds.yMax,
+                )
+            }.toImmutableList()
+        val stampLabelsList = content.stamps.flatMap { stamp ->
+            val displayColorArgb = displayInkMapper.mapColor(stamp.trueColorArgb, paper, InkLayer.INK)
+            val contrastColorArgb = TriangleLabelColorPolicy.displayLabelColorFor(stamp.trueColorArgb, paper)
+            StampLibrary.worldLabels(
+                kind = stamp.kind,
+                anchor = stamp.anchor,
+                rotationDeg = stamp.rotationDeg,
+                scale = stamp.scale,
+                mirrored = stamp.mirrored,
+                params = stamp.params,
+            ).map { lbl ->
+                RenderStampLabel(
+                    stampId = stamp.id,
+                    text = lbl.text,
+                    worldX = lbl.position.x,
+                    worldY = lbl.position.y,
+                    rotationDeg = lbl.rotationDeg,
+                    fontSizeUnits = lbl.fontSizeUnits,
+                    colorArgb = if (lbl.useHighContrastColor) contrastColorArgb else displayColorArgb,
+                    isInteractiveLabel = lbl.isInteractiveLabel,
+                )
+            }
+        }.toImmutableList()
 
         VerticalPageRenderData(
             pageId = page.id,
@@ -1455,7 +1543,9 @@ class EditorViewModel @Inject constructor(
             shapeFills = shapeFills,
             images = images,
             textBoxes = textBoxes,
+            stickyNotes = stickyNoteItems,
             mathFormulaCards = mathCards,
+            stampLabels = stampLabelsList,
             effectivePaper = paper,
             template = page.template,
             pageWidthUnits = page.logicalWidthUnits,
@@ -1911,6 +2001,162 @@ class EditorViewModel @Inject constructor(
      * stroke (Law D-1), commits to Room via PageWriteQueue, and returns display-mapped strokes for
      * the flicker-free pending buffer (or `null` when consumed by Scribble-to-Erase).
      */
+    /**
+     * Routes finished strokes to [targetPageId] (vertical scroll multi-page safe):
+     * - When [targetPageId] matches `activePage`, delegates synchronously to [onStrokesFinished].
+     * - When [targetPageId] targets another visible page in vertical scroll mode, immediately updates
+     *   that page's observable snapshot in `_pageRenderState.verticalPageSnapshots`, persists to Room,
+     *   and switches `activePage` to that page so strokes NEVER vanish or get misrouted to Page 0.
+     */
+    fun onStrokesFinishedForPage(finishedStrokes: List<Stroke>, targetPageId: String): List<Stroke>? {
+        if (finishedStrokes.isEmpty()) return null
+        val currentActive = activePage
+        if (targetPageId.isBlank() || currentActive == null || targetPageId == currentActive.id) {
+            return onStrokesFinished(finishedStrokes)
+        }
+        val targetIdx = pages.indexOfFirst { it.id == targetPageId }
+        if (targetIdx < 0) {
+            return onStrokesFinished(finishedStrokes)
+        }
+        val targetPage = pages[targetIdx]
+        val state = _chromeState.value
+        val now = clock.nowMillis()
+        val (kind, lineStyle, trueColorArgb, sizeUnits, layer) = when (state.activeTool) {
+            ActiveTool.HIGHLIGHTER -> Tuple5(
+                BrushKind.HIGHLIGHTER,
+                LineStyle.SOLID,
+                state.highlighterColorArgb,
+                state.highlighterSizeUnits,
+                InkLayer.HIGHLIGHT,
+            )
+            else -> {
+                val slot = state.activePenSlot ?: return null
+                Tuple5(
+                    slot.brushKind,
+                    slot.effectiveLineStyle(),
+                    slot.colorArgb,
+                    slot.sizeUnits,
+                    InkLayer.INK,
+                )
+            }
+        }
+        val familyId = brushRegistry.resolveFamilyId(kind, lineStyle, state.settings.pressureSensitivity)
+        val epsilon = brushRegistry.epsilonFor(kind, sizeUnits)
+        val stabilization = if (layer == InkLayer.INK) state.settings.strokeStabilization else 0
+        val targetPaper = targetPage.paperOverride ?: computeEffectivePaper()
+        var targetZ = targetPage.nextZIndex.coerceAtLeast(1L)
+        val displayStrokes = ArrayList<Stroke>(finishedStrokes.size)
+        val newRenderItems = ArrayList<RenderStrokeItem>(finishedStrokes.size)
+        val newInkStrokes = finishedStrokes.map { rawStroke ->
+            val stabilizedStroke = if (stabilization > 0) {
+                GeometryStrokeFactory.stabilizeStroke(rawStroke, stabilization)
+            } else {
+                rawStroke
+            }
+            val trueStroke = if (targetPaper == PaperType.SMART_DARK) {
+                stabilizedStroke.copy(brush = stabilizedStroke.brush.copyWithComposeColor(Color(trueColorArgb)))
+            } else {
+                stabilizedStroke
+            }
+            val rawBox = trueStroke.shape.computeBoundingBox()
+            val box = if (rawBox != null) {
+                ImmutableBox.fromTwoPoints(
+                    ImmutableVec(rawBox.xMin, rawBox.yMin),
+                    ImmutableVec(rawBox.xMax, rawBox.yMax),
+                )
+            } else {
+                ImmutableBox.fromCenterAndDimensions(ImmutableVec(0f, 0f), 1f, 1f)
+            }
+            val z = targetZ++
+            val id = UuidV7.next(now + z)
+            val disp = displayInkMapper.mapStroke(id, trueStroke, trueColorArgb, targetPaper, layer)
+            displayStrokes.add(disp)
+            val needsDash = (layer == InkLayer.INK) &&
+                (lineStyle == LineStyle.DASHED || lineStyle == LineStyle.DASH_DOT)
+            val dashPts = if (needsDash) GeometryStrokeFactory.strokeInputPoints(disp).toImmutableList() else null
+            newRenderItems.add(
+                RenderStrokeItem(
+                    id = id,
+                    displayStroke = disp,
+                    layer = layer,
+                    minX = box.xMin,
+                    minY = box.yMin,
+                    maxX = box.xMax,
+                    maxY = box.yMax,
+                    zIndex = z,
+                    lineStyle = if (needsDash) lineStyle else LineStyle.SOLID,
+                    displayColorArgb = if (needsDash) disp.brush.colorIntArgb else 0,
+                    strokeWidthUnits = if (needsDash) sizeUnits else 0f,
+                    dashPolyline = dashPts,
+                ),
+            )
+            InkStroke(
+                id = id,
+                zIndex = z,
+                bounds = box,
+                stroke = trueStroke,
+                brushKind = kind,
+                brushFamilyId = familyId,
+                trueColorArgb = trueColorArgb,
+                sizeUnits = sizeUnits,
+                epsilon = epsilon,
+                lineStyle = lineStyle,
+                layer = layer,
+                createdAt = now,
+            )
+        }
+        pages = pages.mapIndexed { idx, p ->
+            if (idx == targetIdx) targetPage.copy(nextZIndex = targetZ) else p
+        }
+        // Immediately reflect on targetPage's observable vertical snapshot (zero flicker!)
+        _pageRenderState.update { current ->
+            val prevSnap = current.verticalPageSnapshots[targetPage.id] ?: VerticalPageRenderData(
+                pageId = targetPage.id,
+                pageIndex = targetPage.position,
+                effectivePaper = targetPaper,
+                template = targetPage.template,
+                pageWidthUnits = targetPage.logicalWidthUnits,
+                pageHeightUnits = targetPage.logicalHeightUnits,
+                pdfAbsolutePath = pdfRepository.resolvePdfAbsolutePath(targetPage.pdfAssetPath),
+                pdfPageIndex = targetPage.pdfPageIndex,
+                pdfSlideWidthUnits = targetPage.widthUnits,
+                pdfSlideHeightUnits = targetPage.heightUnits,
+            )
+            val updatedSnap = prevSnap.copy(
+                strokes = (prevSnap.strokes + newRenderItems).sortedBy { it.zIndex }.toImmutableList(),
+            )
+            current.copy(
+                strokesRevision = current.strokesRevision + 1L,
+                verticalPageSnapshots = current.verticalPageSnapshots + (targetPage.id to updatedSnap),
+            )
+        }
+        verticalActivateJob?.cancel()
+        verticalActivateJob = viewModelScope.launch {
+            pendingPageInsertJob?.join()
+            val before = pageRepository.loadPageContent(targetPage.id)
+            val maxExistingZ = maxOf(
+                before.strokes.maxOfOrNull { it.zIndex } ?: 0L,
+                before.shapes.maxOfOrNull { it.zIndex } ?: 0L,
+                before.stamps.maxOfOrNull { it.zIndex } ?: 0L,
+                before.images.maxOfOrNull { it.zIndex } ?: 0L,
+                before.textBoxes.maxOfOrNull { it.zIndex } ?: 0L,
+                before.stickyNotes.maxOfOrNull { it.zIndex } ?: 0L,
+            )
+            val finalNextZ = maxOf(targetZ, maxExistingZ + newInkStrokes.size + 1L)
+            val after = before.copy(strokes = before.strokes.addAll(newInkStrokes))
+            val diff = PageDiff.between(
+                pageId = targetPage.id,
+                previous = before,
+                current = after,
+                nextZIndex = finalNextZ,
+            )
+            pageRepository.enqueueDiff(diff)
+            pageRepository.flush()
+            openPageAt(targetIdx)
+        }
+        return displayStrokes
+    }
+
     fun onStrokesFinished(finishedStrokes: List<Stroke>): List<Stroke>? {
         if (finishedStrokes.isEmpty()) return null
         val page = activePage ?: return null
@@ -2320,11 +2566,11 @@ class EditorViewModel @Inject constructor(
             ?: state.penSlots.firstOrNull()?.colorArgb
             ?: ArchNoteInkPalette.INK_BLACK
         val trueColor = if (rawColor == ArchNoteInkPalette.HIGHLIGHT_LEMON) ArchNoteInkPalette.INK_BLACK else rawColor
-        val boxW = TextBoxDefaults.DEFAULT_WIDTH_UNITS.coerceAtMost((page.widthUnits - 80f).coerceAtLeast(220f))
+        val boxW = TextBoxDefaults.DEFAULT_WIDTH_UNITS.coerceAtMost((page.logicalWidthUnits - 80f).coerceAtLeast(220f))
         val fontSize = TextBoxDefaults.DEFAULT_FONT_SIZE_UNITS
         val boxH = TextBoxDefaults.DEFAULT_HEIGHT_UNITS
-        val bx = (worldPoint.x - 40f).coerceIn(40f, (page.widthUnits - boxW - 40f).coerceAtLeast(40f))
-        val by = (worldPoint.y - fontSize * 0.7f).coerceIn(40f, (page.heightUnits - boxH - 40f).coerceAtLeast(40f))
+        val bx = (worldPoint.x - 40f).coerceIn(40f, (page.logicalWidthUnits - boxW - 40f).coerceAtLeast(40f))
+        val by = (worldPoint.y - fontSize * 0.7f).coerceIn(40f, (page.logicalHeightUnits - boxH - 40f).coerceAtLeast(40f))
         val now = clock.nowMillis()
         val z = nextZIndex++
         val newBox = rebuildTextBox(
@@ -2725,8 +2971,8 @@ class EditorViewModel @Inject constructor(
             sizeUnits = sizeUnits,
         )
 
-        val pageW = page.widthUnits
-        val pageH = page.heightUnits
+        val pageW = page.logicalWidthUnits
+        val pageH = page.logicalHeightUnits
         val anchor = Point2D(
             viewportCenterWorld.x.coerceIn(120f, (pageW - 120f).coerceAtLeast(120f)),
             viewportCenterWorld.y.coerceIn(120f, (pageH - 120f).coerceAtLeast(120f)),
@@ -6196,11 +6442,11 @@ class EditorViewModel @Inject constructor(
         val (widthUnits, heightUnits) = MathFormulaCardRenderer.measureWorldSize(payload)
         val halfW = widthUnits * 0.5f
         val halfH = heightUnits * 0.5f
-        val marginX = (halfW + 40f).coerceAtMost(page.widthUnits * 0.45f)
-        val marginY = (halfH + 40f).coerceAtMost(page.heightUnits * 0.45f)
+        val marginX = (halfW + 40f).coerceAtMost(page.logicalWidthUnits * 0.45f)
+        val marginY = (halfH + 40f).coerceAtMost(page.logicalHeightUnits * 0.45f)
         val anchor = Point2D(
-            viewportCenterWorld.x.coerceIn(marginX, (page.widthUnits - marginX).coerceAtLeast(marginX)),
-            viewportCenterWorld.y.coerceIn(marginY, (page.heightUnits - marginY).coerceAtLeast(marginY)),
+            viewportCenterWorld.x.coerceIn(marginX, (page.logicalWidthUnits - marginX).coerceAtLeast(marginX)),
+            viewportCenterWorld.y.coerceIn(marginY, (page.logicalHeightUnits - marginY).coerceAtLeast(marginY)),
         )
 
         val params = StampParams(

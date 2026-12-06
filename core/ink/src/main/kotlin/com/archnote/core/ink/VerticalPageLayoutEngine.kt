@@ -58,6 +58,16 @@ data class VerticalPageHit(
 )
 
 /**
+ * Resolved target page and transform for a finished wet stroke in continuous vertical scroll mode.
+ */
+@Immutable
+data class VerticalStrokeTarget(
+    val pageId: String,
+    val pageIndex: Int,
+    val targetTransform: PageViewportTransform,
+)
+
+/**
  * Pure, immutable, JVM-testable continuous vertical page stack layout engine (Phase 5C).
  *
  * Guarantees:
@@ -214,6 +224,83 @@ data class VerticalStackLayout(
             localWorldPoint = localWorld,
             pageTransform = transform,
         )
+    }
+
+    /**
+     * Resolves the exact target page for a finished wet stroke whose coordinates were recorded
+     * under [wetTransform]. Projects [wetSamplePoint] back to screen space using [wetTransform],
+     * hit-tests against the cumulative vertical page rectangles, and NEVER returns null when
+     * [frames] is non-empty (falls back cleanly to [fallbackPageId] or the dominant visible page).
+     */
+    fun resolveFinishedStrokeTarget(
+        wetSamplePoint: Point2D?,
+        wetTransform: PageViewportTransform,
+        fallbackPageId: String,
+        panX: Float,
+        panY: Float,
+        pxPerUnit: Float,
+        zoom: Float,
+    ): VerticalStrokeTarget? {
+        if (frames.isEmpty()) return null
+        if (wetSamplePoint != null) {
+            val screenPt = wetTransform.worldToScreen(wetSamplePoint.x, wetSamplePoint.y)
+            val hit = hitTestScreenPoint(
+                screenX = screenPt.x,
+                screenY = screenPt.y,
+                panX = panX,
+                panY = panY,
+                pxPerUnit = pxPerUnit,
+                zoom = zoom,
+            )
+            if (hit != null) {
+                return VerticalStrokeTarget(
+                    pageId = hit.pageId,
+                    pageIndex = hit.pageIndex,
+                    targetTransform = hit.pageTransform,
+                )
+            }
+        }
+        val fallbackIdx = indexOfPageId(fallbackPageId).takeIf { it >= 0 } ?: 0
+        val fallbackFrame = frames[fallbackIdx]
+        val fallbackTx = pageViewportTransform(fallbackIdx, panX, panY, pxPerUnit, zoom) ?: wetTransform
+        return VerticalStrokeTarget(
+            pageId = fallbackFrame.pageId,
+            pageIndex = fallbackFrame.pageIndex,
+            targetTransform = fallbackTx,
+        )
+    }
+
+    /**
+     * Computes the viewport center in page-local `0.1 mm` coordinates of the currently visible
+     * page at `(viewportWidthPx * 0.5f, viewportHeightPx * 0.5f)`, clamped strictly inside that
+     * page's `[marginUnits .. width - marginUnits, marginUnits .. height - marginUnits]` bounds
+     * so newly inserted elements (Sticky Notes, Text Boxes, Stamps, Images, Formula Cards) never
+     * spawn off-page or hidden on Page 0.
+     */
+    fun viewportCenterInPageLocal(
+        viewportWidthPx: Float,
+        viewportHeightPx: Float,
+        panX: Float,
+        panY: Float,
+        pxPerUnit: Float,
+        zoom: Float,
+        marginUnits: Float = 40f,
+    ): VerticalPageHit? {
+        if (frames.isEmpty() || viewportWidthPx <= 0f || viewportHeightPx <= 0f) return null
+        val hit = hitTestScreenPoint(
+            screenX = viewportWidthPx * 0.5f,
+            screenY = viewportHeightPx * 0.5f,
+            panX = panX,
+            panY = panY,
+            pxPerUnit = pxPerUnit,
+            zoom = zoom,
+        ) ?: return null
+        val frame = frames[hit.pageIndex.coerceIn(0, frames.lastIndex)]
+        val safeMarginX = marginUnits.coerceIn(0f, frame.widthUnits * 0.45f)
+        val safeMarginY = marginUnits.coerceIn(0f, frame.heightUnits * 0.45f)
+        val clampedX = hit.localWorldPoint.x.coerceIn(safeMarginX, (frame.widthUnits - safeMarginX).coerceAtLeast(safeMarginX))
+        val clampedY = hit.localWorldPoint.y.coerceIn(safeMarginY, (frame.heightUnits - safeMarginY).coerceAtLeast(safeMarginY))
+        return hit.copy(localWorldPoint = Point2D(clampedX, clampedY))
     }
 
     /**
