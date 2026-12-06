@@ -203,6 +203,7 @@ data class VerticalPageRenderData(
     val stampLabels: ImmutableList<RenderStampLabel> = kotlinx.collections.immutable.persistentListOf(),
     val effectivePaper: PaperType = PaperType.WARM_IVORY,
     val template: TemplateType = TemplateType.GRID_5MM,
+    val spacingMm: Float? = null,
     val pageWidthUnits: Float = com.archnote.core.model.WorldUnits.A4_WIDTH_UNITS,
     val pageHeightUnits: Float = com.archnote.core.model.WorldUnits.A4_HEIGHT_UNITS,
     val pdfAbsolutePath: String? = null,
@@ -268,6 +269,7 @@ fun DrawingSurface(
     activeStrokeWidthUnits: Float = 3.5f,
     paperType: PaperType,
     templateType: TemplateType,
+    templateSpacingMm: Float? = null,
     pageWidthUnits: Float,
     pageHeightUnits: Float,
     pageRotationDegrees: Int = 0,
@@ -792,6 +794,7 @@ fun DrawingSurface(
                             panY = vTop,
                             palette = vPalette,
                             template = vTemplate,
+                            spacingMm = snap?.spacingMm ?: templateSpacingMm,
                         )
                     } else {
                         drawPageAndTemplate(
@@ -802,6 +805,7 @@ fun DrawingSurface(
                             panY = vTop,
                             palette = vPalette,
                             template = vTemplate,
+                            spacingMm = snap?.spacingMm ?: templateSpacingMm,
                         )
                     }
 
@@ -971,6 +975,7 @@ fun DrawingSurface(
                     panY = activePageTopPx,
                     palette = paperPalette,
                     template = templateType,
+                    spacingMm = templateSpacingMm,
                 )
             } else {
                 drawPageAndTemplate(
@@ -981,6 +986,7 @@ fun DrawingSurface(
                     panY = activePageTopPx,
                     palette = paperPalette,
                     template = templateType,
+                    spacingMm = templateSpacingMm,
                 )
             }
 

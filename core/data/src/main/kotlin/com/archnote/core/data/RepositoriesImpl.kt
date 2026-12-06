@@ -51,9 +51,14 @@ import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.TriangleLabelOutputMode
 import com.archnote.core.model.Notebook
+import com.archnote.core.model.NotebookCoverCatalog
 import com.archnote.core.model.OutlineEntry
 import com.archnote.core.model.Page
+import com.archnote.core.model.PageManagerMath
 import com.archnote.core.model.PageRotationMath
+import com.archnote.core.model.PaperOrientation
+import com.archnote.core.model.PaperSize
+import com.archnote.core.model.PaperSpacingConfig
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PenSlot
 import com.archnote.core.model.PersistedOpenTab
@@ -192,10 +197,22 @@ class NotebookRepositoryImpl @Inject constructor(
         template: TemplateType,
         mode: WorkspaceMode,
         isQuickNote: Boolean,
+        coverStyleId: String,
+        paperSize: PaperSize,
+        paperOrientation: PaperOrientation,
+        lineSpacingMm: Float,
+        gridSpacingMm: Float,
     ): Notebook = withContext(ioDispatcher) {
         ensureSeeded()
         val now = clock.nowMillis()
         val nbId = UuidV7.next(now)
+        val (pageW, pageH) = paperSize.dimensionsWorldUnits(paperOrientation)
+        val initialSpacing = PaperSpacingConfig.effectiveSpacingMm(
+            template = template,
+            pageSpacingMm = null,
+            notebookLineSpacingMm = lineSpacingMm,
+            notebookGridSpacingMm = gridSpacingMm,
+        ).takeIf { it > 0f }
         val entity = NotebookEntity(
             id = nbId,
             subjectId = subjectId,
@@ -204,6 +221,11 @@ class NotebookRepositoryImpl @Inject constructor(
             alwaysLight = false,
             defaultTemplate = template.name,
             workspaceMode = mode.name,
+            coverStyleId = coverStyleId,
+            defaultPaperSize = paperSize.name,
+            defaultPaperOrientation = paperOrientation.name,
+            defaultLineSpacingMm = lineSpacingMm,
+            defaultGridSpacingMm = gridSpacingMm,
             sourcePdfId = null,
             isQuickNote = isQuickNote,
             isArchived = false,
@@ -218,8 +240,9 @@ class NotebookRepositoryImpl @Inject constructor(
             position = 0,
             template = template.name,
             paperOverride = null,
-            widthUnits = WorldUnits.A4_WIDTH_UNITS,
-            heightUnits = WorldUnits.A4_HEIGHT_UNITS,
+            widthUnits = pageW,
+            heightUnits = pageH,
+            spacingMm = initialSpacing,
             pdfId = null,
             pdfPageIndex = null,
             marginRightUnits = 0f,
@@ -232,6 +255,27 @@ class NotebookRepositoryImpl @Inject constructor(
         )
         pageDao.upsert(firstPage)
         entity.toDomain()
+    }
+
+    override suspend fun updateNotebookCover(notebookId: String, coverStyleId: String) = withContext(ioDispatcher) {
+        notebookDao.updateCoverStyle(notebookId, coverStyleId, clock.nowMillis())
+    }
+
+    override suspend fun updateNotebookPaperDefaults(
+        notebookId: String,
+        paperSize: PaperSize,
+        orientation: PaperOrientation,
+        lineSpacingMm: Float,
+        gridSpacingMm: Float,
+    ) = withContext(ioDispatcher) {
+        notebookDao.updatePaperDefaults(
+            notebookId = notebookId,
+            paperSize = paperSize.name,
+            orientation = orientation.name,
+            lineSpacingMm = lineSpacingMm,
+            gridSpacingMm = gridSpacingMm,
+            now = clock.nowMillis(),
+        )
     }
 
     override suspend fun renameNotebook(notebookId: String, newTitle: String) = withContext(ioDispatcher) {
@@ -285,16 +329,27 @@ class NotebookRepositoryImpl @Inject constructor(
 
     override suspend fun addPage(notebookId: String, template: TemplateType): Page = withContext(ioDispatcher) {
         val now = clock.nowMillis()
+        val notebook = notebookDao.getById(notebookId)?.toDomain()
         val existing = pageDao.getByNotebook(notebookId)
         val nextPos = (existing.maxOfOrNull { it.position } ?: -1) + 1
+        val paperSize = notebook?.defaultPaperSize ?: PaperSize.A4
+        val orientation = notebook?.defaultPaperOrientation ?: PaperOrientation.PORTRAIT
+        val (pageW, pageH) = paperSize.dimensionsWorldUnits(orientation)
+        val spacing = PaperSpacingConfig.effectiveSpacingMm(
+            template = template,
+            pageSpacingMm = null,
+            notebookLineSpacingMm = notebook?.defaultLineSpacingMm ?: PaperSpacingConfig.DEFAULT_RULED_MM,
+            notebookGridSpacingMm = notebook?.defaultGridSpacingMm ?: PaperSpacingConfig.DEFAULT_GRID_MM,
+        ).takeIf { it > 0f }
         val page = PageEntity(
             id = UuidV7.next(now),
             notebookId = notebookId,
             position = nextPos,
             template = template.name,
             paperOverride = null,
-            widthUnits = WorldUnits.A4_WIDTH_UNITS,
-            heightUnits = WorldUnits.A4_HEIGHT_UNITS,
+            widthUnits = pageW,
+            heightUnits = pageH,
+            spacingMm = spacing,
             pdfId = null,
             pdfPageIndex = null,
             marginRightUnits = 0f,
@@ -319,6 +374,7 @@ class NotebookRepositoryImpl @Inject constructor(
                 paperOverride = page.paperOverride?.name,
                 widthUnits = page.widthUnits,
                 heightUnits = page.heightUnits,
+                spacingMm = page.spacingMm,
                 pdfId = page.pdfId,
                 pdfAssetPath = page.pdfAssetPath,
                 pdfPageIndex = page.pdfPageIndex,
@@ -393,6 +449,144 @@ class NotebookRepositoryImpl @Inject constructor(
         pageDao.updateRotationDegrees(pageId, PageRotationMath.normalize(rotationDegrees), clock.nowMillis())
     }
 
+    override suspend fun updatePagePaperConfig(
+        pageId: String,
+        widthUnits: Float,
+        heightUnits: Float,
+        template: TemplateType,
+        paperOverride: PaperType?,
+        spacingMm: Float?,
+    ) = withContext(ioDispatcher) {
+        pageDao.updatePaperConfig(
+            pageId = pageId,
+            widthUnits = widthUnits.coerceAtLeast(100f),
+            heightUnits = heightUnits.coerceAtLeast(100f),
+            template = template.name,
+            paperOverride = paperOverride?.name,
+            spacingMm = spacingMm?.takeIf { it > 0f },
+            now = clock.nowMillis(),
+        )
+    }
+
+    override suspend fun applyPaperConfigToAllNonPdfPages(
+        notebookId: String,
+        paperSize: PaperSize,
+        orientation: PaperOrientation,
+        template: TemplateType,
+        paperType: PaperType,
+        spacingMm: Float?,
+    ) = withContext(ioDispatcher) {
+        val now = clock.nowMillis()
+        val (w, h) = paperSize.dimensionsWorldUnits(orientation)
+        val notebook = notebookDao.getById(notebookId)?.toDomain()
+        val nextLineSpacing = if (PaperSpacingConfig.familyFor(template) == com.archnote.core.model.TemplateSpacingFamily.RULED && spacingMm != null && spacingMm > 0f) {
+            spacingMm
+        } else {
+            notebook?.defaultLineSpacingMm ?: PaperSpacingConfig.DEFAULT_RULED_MM
+        }
+        val nextGridSpacing = if (PaperSpacingConfig.familyFor(template) == com.archnote.core.model.TemplateSpacingFamily.GRID && spacingMm != null && spacingMm > 0f) {
+            spacingMm
+        } else {
+            notebook?.defaultGridSpacingMm ?: PaperSpacingConfig.DEFAULT_GRID_MM
+        }
+        notebookDao.updatePaperType(notebookId, paperType.name, now)
+        notebookDao.updateDefaultTemplate(notebookId, template.name, now)
+        notebookDao.updatePaperDefaults(
+            notebookId = notebookId,
+            paperSize = paperSize.name,
+            orientation = orientation.name,
+            lineSpacingMm = nextLineSpacing,
+            gridSpacingMm = nextGridSpacing,
+            now = now,
+        )
+        pageDao.updatePaperConfigForAllNonPdfPages(
+            notebookId = notebookId,
+            widthUnits = w,
+            heightUnits = h,
+            template = template.name,
+            paperOverride = null,
+            spacingMm = spacingMm?.takeIf { it > 0f },
+            now = now,
+        )
+    }
+
+    override suspend fun addPagesBulk(
+        notebookId: String,
+        count: Int,
+        template: TemplateType,
+        paperSize: PaperSize,
+        orientation: PaperOrientation,
+        spacingMm: Float?,
+        insertAtPosition: Int,
+    ): List<Page> = withContext(ioDispatcher) {
+        val safeCount = count.coerceIn(1, 200)
+        val now = clock.nowMillis()
+        val existing = pageDao.getByNotebook(notebookId).sortedBy { it.position }
+        val insertPos = insertAtPosition.coerceIn(0, existing.size)
+        val (w, h) = paperSize.dimensionsWorldUnits(orientation)
+
+        // Shift trailing pages down from highest index first to respect UNIQUE(notebook_id, position)
+        for (i in existing.lastIndex downTo insertPos) {
+            pageDao.updatePosition(existing[i].id, i + safeCount)
+        }
+
+        val newEntities = (0 until safeCount).map { offset ->
+            PageEntity(
+                id = UuidV7.next(now + offset.toLong()),
+                notebookId = notebookId,
+                position = insertPos + offset,
+                template = template.name,
+                paperOverride = null,
+                widthUnits = w,
+                heightUnits = h,
+                spacingMm = spacingMm?.takeIf { it > 0f },
+                pdfId = null,
+                pdfAssetPath = null,
+                pdfPageIndex = null,
+                marginRightUnits = 0f,
+                marginBottomUnits = 0f,
+                nextZIndex = 1L,
+                contentVersion = 0L,
+                indexedVersion = 0L,
+                createdAt = now,
+                updatedAt = now,
+            )
+        }
+        pageDao.upsertAll(newEntities)
+        newEntities.map { it.toDomain() }
+    }
+
+    override suspend fun reorderPages(notebookId: String, orderedPageIds: List<String>) = withContext(ioDispatcher) {
+        val existing = pageDao.getByNotebook(notebookId).map { it.toDomain() }
+        if (existing.size <= 1) return@withContext
+        val normalized = PageManagerMath.reorderAndNormalize(existing, orderedPageIds)
+        pageDao.reorderPositions(normalized.map { it.id })
+    }
+
+    override suspend fun deletePages(notebookId: String, pageIds: Set<String>): Int = withContext(ioDispatcher) {
+        if (pageIds.isEmpty()) return@withContext 0
+        val existing = pageDao.getByNotebook(notebookId).map { it.toDomain() }
+        if (existing.size <= 1) return@withContext 0
+        val remaining = PageManagerMath.deleteWithGuardAndNormalize(existing, pageIds)
+        val remainingIds = remaining.mapTo(HashSet()) { it.id }
+        val idsToActuallyDelete = existing.map { it.id }.filterNot { it in remainingIds }
+        if (idsToActuallyDelete.isEmpty()) return@withContext 0
+        idsToActuallyDelete.chunked(500).forEach { chunk ->
+            pageDao.deleteByIds(chunk)
+        }
+        pageDao.reorderPositions(remaining.map { it.id })
+        idsToActuallyDelete.size
+    }
+
+    override suspend fun rotatePages(pageIds: List<String>, deltaDegrees: Int) = withContext(ioDispatcher) {
+        val now = clock.nowMillis()
+        for (id in pageIds) {
+            val page = pageDao.getById(id) ?: continue
+            val next = PageRotationMath.normalize(page.rotationDegrees + deltaDegrees)
+            pageDao.updateRotationDegrees(id, next, now)
+        }
+    }
+
     override suspend fun insertPageAtPosition(page: Page) = withContext(ioDispatcher) {
         val existing = pageDao.getByNotebook(page.notebookId).sortedBy { it.position }
         val insertPos = page.position.coerceIn(0, existing.size)
@@ -409,6 +603,7 @@ class NotebookRepositoryImpl @Inject constructor(
                 paperOverride = page.paperOverride?.name,
                 widthUnits = page.widthUnits,
                 heightUnits = page.heightUnits,
+                spacingMm = page.spacingMm,
                 pdfId = page.pdfId,
                 pdfAssetPath = page.pdfAssetPath,
                 pdfPageIndex = page.pdfPageIndex,
@@ -829,6 +1024,11 @@ private fun NotebookEntity.toDomain() = Notebook(
     defaultTemplate = enumOrDefault(defaultTemplate, TemplateType.GRID_5MM),
     workspaceMode = enumOrDefault(workspaceMode, WorkspaceMode.STUDY),
     scrollingDirection = enumOrDefault(scrollingDirection, com.archnote.core.model.ScrollingDirection.HORIZONTAL),
+    coverStyleId = coverStyleId,
+    defaultPaperSize = enumOrDefault(defaultPaperSize, PaperSize.A4),
+    defaultPaperOrientation = enumOrDefault(defaultPaperOrientation, PaperOrientation.PORTRAIT),
+    defaultLineSpacingMm = defaultLineSpacingMm.takeIf { it > 0f } ?: PaperSpacingConfig.DEFAULT_RULED_MM,
+    defaultGridSpacingMm = defaultGridSpacingMm.takeIf { it > 0f } ?: PaperSpacingConfig.DEFAULT_GRID_MM,
     sourcePdfId = sourcePdfId,
     isQuickNote = isQuickNote,
     isArchived = isArchived,
@@ -847,6 +1047,7 @@ private fun PageEntity.toDomain() = Page(
     paperOverride = paperOverride?.let { enumOrDefault(it, PaperType.WARM_IVORY) },
     widthUnits = widthUnits,
     heightUnits = heightUnits,
+    spacingMm = spacingMm,
     pdfId = pdfId,
     pdfAssetPath = pdfAssetPath,
     pdfPageIndex = pdfPageIndex,

@@ -98,6 +98,7 @@ import com.archnote.core.designsystem.ArchNoteMotion
 import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.ArchNoteSpacing
 import com.archnote.core.designsystem.ArchNoteTypography
+import com.archnote.core.designsystem.CreateNotebookSheet
 import com.archnote.core.designsystem.LocalArchNoteColors
 import com.archnote.core.designsystem.PdfExportCompletedDialog
 import com.archnote.core.designsystem.PdfExportProgressDialog
@@ -244,11 +245,19 @@ fun EditorScreen(
         }
     }
 
+    var pendingSelectedExportPageIds by remember { mutableStateOf<List<String>?>(null) }
+
     val pdfExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf"),
     ) { uri ->
+        val selectedIds = pendingSelectedExportPageIds
+        pendingSelectedExportPageIds = null
         if (uri != null) {
-            viewModel.exportActiveNotebookToPdf(uri.toString())
+            if (!selectedIds.isNullOrEmpty()) {
+                viewModel.exportSelectedPagesToPdf(selectedIds, uri.toString())
+            } else {
+                viewModel.exportActiveNotebookToPdf(uri.toString())
+            }
         }
     }
 
@@ -463,11 +472,22 @@ fun EditorScreen(
                 onExportPdf = {
                     chromeHolder.dismissSurface()
                     viewModel.commitEditingTextBox()
+                    pendingSelectedExportPageIds = null
                     val safeName = chromeStateForOverlay.notebookTitle
                         .trim()
                         .ifBlank { "ArchNote" }
                         .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
                     pdfExportLauncher.launch("$safeName.pdf")
+                },
+                onExportSelectedPagesPdf = { selectedIds ->
+                    chromeHolder.dismissSurface()
+                    viewModel.commitEditingTextBox()
+                    pendingSelectedExportPageIds = selectedIds
+                    val safeName = chromeStateForOverlay.notebookTitle
+                        .trim()
+                        .ifBlank { "ArchNote" }
+                        .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
+                    pdfExportLauncher.launch("${safeName}_selected.pdf")
                 },
             )
 
@@ -806,6 +826,7 @@ private fun EditorCanvasLayer(
         activeStrokeWidthUnits = activeStrokeWidthUnits,
         paperType = pageState.effectivePaper,
         templateType = pageState.template,
+        templateSpacingMm = pageState.templateSpacingMm,
         pageWidthUnits = pageState.pageWidthUnits,
         pageHeightUnits = pageState.pageHeightUnits,
         pageRotationDegrees = pageState.pageRotationDegrees,
@@ -1143,8 +1164,11 @@ private fun EditorChromeOverlay(
     onOpenSettings: () -> Unit,
     onImportPdf: () -> Unit,
     onExportPdf: () -> Unit,
+    onExportSelectedPagesPdf: (List<String>) -> Unit = {},
 ) {
     val state by viewModel.chromeState.collectAsStateWithLifecycle()
+    val allSubjects by viewModel.allSubjects.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val classWizState by viewModel.classWizState.collectAsStateWithLifecycle()
     val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
     val density = LocalDensity.current
@@ -1160,6 +1184,8 @@ private fun EditorChromeOverlay(
     var showAddToOutlineDialog by remember { mutableStateOf(false) }
     var showToolbarCustomizationDialog by remember { mutableStateOf(false) }
     var showTrashPageConfirmDialog by remember { mutableStateOf(false) }
+    var showPageManagerGrid by remember { mutableStateOf(false) }
+    var showCreateNotebookSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.hasSelection) {
         chromeHolder.syncSelectionState(state.hasSelection)
@@ -1275,6 +1301,11 @@ private fun EditorChromeOverlay(
                 },
                 onPaperClick = { chromeHolder.toggleSurface(TransientSurface.PaperAndTemplate) },
                 onPageIndicatorClick = { chromeHolder.toggleSurface(TransientSurface.PageMenu) },
+                onOpenPageManager = {
+                    chromeHolder.onChromeInteraction()
+                    chromeHolder.dismissSurface()
+                    showPageManagerGrid = true
+                },
                 onPrevPage = {
                     chromeHolder.onChromeInteraction()
                     viewModel.goToPage(state.pageIndex - 1)
@@ -1593,6 +1624,9 @@ private fun EditorChromeOverlay(
                         PaperAndTemplatePopover(
                             currentPaper = state.effectivePaper,
                             currentTemplate = state.template,
+                            currentPaperSize = state.currentPaperSize,
+                            currentOrientation = state.currentPaperOrientation,
+                            currentSpacingMm = state.currentSpacingMm,
                             onSelectPaper = { paper ->
                                 chromeHolder.onChromeInteraction()
                                 viewModel.setPaperType(paper)
@@ -1600,6 +1634,17 @@ private fun EditorChromeOverlay(
                             onSelectTemplate = { tpl ->
                                 chromeHolder.onChromeInteraction()
                                 viewModel.setTemplateType(tpl)
+                            },
+                            onApplyPaperConfig = { paperSize, orientation, tpl, paper, spacingMm, scope ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.applyPaperConfiguration(
+                                    paperSize = paperSize,
+                                    orientation = orientation,
+                                    template = tpl,
+                                    paperType = paper,
+                                    spacingMm = spacingMm,
+                                    scope = scope,
+                                )
                             },
                             scrollingDirection = state.scrollingDirection,
                             onSelectScrollingDirection = { dir ->
@@ -1869,6 +1914,26 @@ private fun EditorChromeOverlay(
                             onChangeTemplate = {
                                 chromeHolder.openSurface(TransientSurface.PaperAndTemplate)
                             },
+                            onManagePages = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                showPageManagerGrid = true
+                            },
+                            onPrintAllPages = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.printNotebook(context, pageIds = null)
+                            },
+                            onPrintCurrentPage = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                val currentId = state.pages.getOrNull(state.pageIndex)?.id
+                                if (currentId != null) {
+                                    viewModel.printNotebook(context, pageIds = listOf(currentId))
+                                } else {
+                                    viewModel.printNotebook(context, pageIds = null)
+                                }
+                            },
                             onGoToPage = {
                                 chromeHolder.onChromeInteraction()
                                 chromeHolder.dismissSurface()
@@ -1940,7 +2005,7 @@ private fun EditorChromeOverlay(
                             onCreateNewNotebook = {
                                 chromeHolder.onChromeInteraction()
                                 chromeHolder.dismissSurface()
-                                viewModel.createNewNotebookInTab()
+                                showCreateNotebookSheet = true
                             },
                             onImportPdf = {
                                 chromeHolder.onChromeInteraction()
@@ -2365,6 +2430,38 @@ private fun EditorChromeOverlay(
                     androidx.compose.material3.TextButton(onClick = { showTrashPageConfirmDialog = false }) {
                         androidx.compose.material3.Text("Cancel")
                     }
+                },
+            )
+        }
+        if (showPageManagerGrid) {
+            PageManagerGridScreen(
+                notebook = state.activeNotebook,
+                pages = state.pages,
+                activePageIndex = state.pageIndex,
+                onDismiss = { showPageManagerGrid = false },
+                onJumpToPage = { idx -> viewModel.goToPage(idx) },
+                onBulkAddPages = { req -> viewModel.bulkAddPages(req) },
+                onMovePage = { from, to -> viewModel.movePage(from, to) },
+                onToggleBookmark = { pageId -> viewModel.togglePageBookmarkById(pageId) },
+                onDuplicatePages = { ids -> viewModel.duplicatePagesByIds(ids) },
+                onRotatePages = { ids, deg -> viewModel.rotatePagesByIds(ids, deg) },
+                onPrintPages = { ids -> viewModel.printNotebook(context, pageIds = ids) },
+                onExportSelectedPdf = { ids -> onExportSelectedPagesPdf(ids) },
+                onDeletePages = { ids -> viewModel.deletePagesByIds(ids) },
+            )
+        }
+        if (showCreateNotebookSheet) {
+            CreateNotebookSheet(
+                subjects = allSubjects,
+                initialSubjectId = state.activeNotebook?.subjectId,
+                initialPaperType = state.effectivePaper,
+                initialPaperSize = state.currentPaperSize,
+                initialOrientation = state.currentPaperOrientation,
+                initialTemplate = state.template,
+                onDismiss = { showCreateNotebookSheet = false },
+                onConfirmCreate = { req ->
+                    showCreateNotebookSheet = false
+                    viewModel.createNotebookInNewTab(req)
                 },
             )
         }

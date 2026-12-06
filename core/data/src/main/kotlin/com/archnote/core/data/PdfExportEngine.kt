@@ -26,6 +26,7 @@ import com.archnote.core.model.MathFormulaCardCodec
 import com.archnote.core.model.MathFormulaCardPayload
 import com.archnote.core.model.NaturalMathNode
 import com.archnote.core.model.Page
+import com.archnote.core.model.PaperSpacingConfig
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PdfExportProgress
 import com.archnote.core.model.PdfMarginExpansionMode
@@ -241,6 +242,7 @@ object PdfExportEngine {
                         exportPaper = exportPaper,
                         template = page.template,
                         mode = layout.mode,
+                        spacingMm = page.spacingMm,
                     )
                 }
             } else {
@@ -252,6 +254,7 @@ object PdfExportEngine {
                     totalHeightPt = totalHeightPt,
                     exportPaper = exportPaper,
                     template = page.template,
+                    spacingMm = page.spacingMm,
                 )
             }
 
@@ -314,6 +317,7 @@ object PdfExportEngine {
         exportPaper: PaperType,
         template: TemplateType,
         mode: PdfMarginExpansionMode,
+        spacingMm: Float? = null,
     ) {
         val palette = PaperPalettes.forPaper(exportPaper)
         val xPt = marginRect.left * WORLD_TO_PT
@@ -332,9 +336,12 @@ object PdfExportEngine {
         val minorArgb = colorToArgb(palette.minorLine)
         val majorArgb = colorToArgb(palette.majorLine)
 
+        val resolvedStepUnits = PaperSpacingConfig.mmToWorldUnits(
+            PaperSpacingConfig.effectiveSpacingMm(template, spacingMm),
+        )
         when (template) {
             TemplateType.GRID_5MM -> {
-                val step = 50f // 5 mm
+                val step = resolvedStepUnits.coerceAtLeast(10f)
                 val startX = ceil(marginRect.left / step).toInt()
                 val endX = (marginRect.right / step).toInt()
                 for (i in startX..endX) {
@@ -370,7 +377,7 @@ object PdfExportEngine {
                 }
             }
             TemplateType.LINED_8MM -> {
-                val step = 80f // 8 mm
+                val step = resolvedStepUnits.coerceAtLeast(20f)
                 var wy = marginRect.top + step
                 while (wy < marginRect.bottom) {
                     val py = totalHeightPt - wy * WORLD_TO_PT
@@ -406,6 +413,7 @@ object PdfExportEngine {
         totalHeightPt: Float,
         exportPaper: PaperType,
         template: TemplateType,
+        spacingMm: Float? = null,
     ) {
         val palette = PaperPalettes.forPaper(exportPaper)
         val wPt = pageWidthUnits * WORLD_TO_PT
@@ -420,9 +428,12 @@ object PdfExportEngine {
         val minorArgb = colorToArgb(palette.minorLine)
         val majorArgb = colorToArgb(palette.majorLine)
 
+        val resolvedStepUnits = PaperSpacingConfig.mmToWorldUnits(
+            PaperSpacingConfig.effectiveSpacingMm(template, spacingMm),
+        )
         when (template) {
             TemplateType.GRID_5MM -> {
-                val step = 50f
+                val step = resolvedStepUnits.coerceAtLeast(10f)
                 var i = 1
                 while (i * step < pageWidthUnits) {
                     val isMajor = i % 5 == 0
@@ -439,7 +450,8 @@ object PdfExportEngine {
                 }
             }
             TemplateType.MILLIMETER -> {
-                val step = 10f
+                val medStep = resolvedStepUnits.coerceAtLeast(25f)
+                val step = medStep / 5f
                 var i = 1
                 while (i * step < pageWidthUnits) {
                     val is10 = i % 10 == 0
@@ -468,7 +480,7 @@ object PdfExportEngine {
                 }
             }
             TemplateType.DOT_5MM -> {
-                val step = 50f
+                val step = resolvedStepUnits.coerceAtLeast(10f)
                 setFillArgb(cs, majorArgb)
                 val r = 0.55f
                 var wy = step
@@ -485,7 +497,7 @@ object PdfExportEngine {
                 cs.fill()
             }
             TemplateType.LINED_8MM -> {
-                val step = 80f
+                val step = resolvedStepUnits.coerceAtLeast(20f)
                 val topMargin = 200f
                 val leftMargin = 250f
                 var wy = topMargin
@@ -501,11 +513,12 @@ object PdfExportEngine {
                 val headerY = totalHeightPt - 250f * WORLD_TO_PT
                 val summaryY = totalHeightPt - (pageHeightUnits * 0.82f) * WORLD_TO_PT
                 val cueX = (pageWidthUnits * 0.30f) * WORLD_TO_PT
-                var wy = 250f + 80f
+                val noteStep = resolvedStepUnits.coerceAtLeast(20f)
+                var wy = 250f + noteStep
                 while (wy < pageHeightUnits * 0.82f) {
                     val py = totalHeightPt - wy * WORLD_TO_PT
                     drawPdfLine(cs, cueX, py, wPt, py, minorArgb, 0.35f)
-                    wy += 80f
+                    wy += noteStep
                 }
                 drawPdfLine(cs, 0f, headerY, wPt, headerY, majorArgb, 0.75f)
                 drawPdfLine(cs, 0f, summaryY, wPt, summaryY, majorArgb, 0.75f)
@@ -514,17 +527,18 @@ object PdfExportEngine {
             TemplateType.VOCAB_2COL -> {
                 val headerY = totalHeightPt - 180f * WORLD_TO_PT
                 val centerX = wPt * 0.5f
-                var wy = 180f + 90f
+                val lineStep = resolvedStepUnits.coerceAtLeast(20f)
+                var wy = 180f + lineStep
                 while (wy < pageHeightUnits) {
                     val py = totalHeightPt - wy * WORLD_TO_PT
                     drawPdfLine(cs, 0f, py, wPt, py, minorArgb, 0.35f)
-                    wy += 90f
+                    wy += lineStep
                 }
                 drawPdfLine(cs, 0f, headerY, wPt, headerY, majorArgb, 0.75f)
                 drawPdfLine(cs, centerX, 0f, centerX, hPt, majorArgb, 0.75f)
             }
             TemplateType.ISOMETRIC_30 -> {
-                val perpStep = 50f
+                val perpStep = resolvedStepUnits.coerceAtLeast(10f)
                 val dxVert = perpStep / (sqrt(3f) * 0.5f)
                 var i = 1
                 while (i * dxVert < pageWidthUnits) {

@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import com.archnote.core.designsystem.PaperPalette
+import com.archnote.core.model.PaperSpacingConfig
 import com.archnote.core.model.TemplateType
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -27,6 +28,7 @@ object PaperTemplateRenderer {
         panY: Float,
         palette: PaperPalette,
         template: TemplateType,
+        spacingMm: Float? = null,
     ) {
         val left = panX
         val top = panY
@@ -67,10 +69,15 @@ object PaperTemplateRenderer {
             val visWorldRight = ((size.width - panX) / scale).coerceIn(0f, pageWidthUnits)
             val visWorldBottom = ((size.height - panY) / scale).coerceIn(0f, pageHeightUnits)
 
+            val resolvedSpacingMm = PaperSpacingConfig.effectiveSpacingMm(
+                template = template,
+                pageSpacingMm = spacingMm,
+            )
+            val resolvedStepUnits = PaperSpacingConfig.mmToWorldUnits(resolvedSpacingMm)
+
             when (template) {
                 TemplateType.GRID_5MM -> {
-                    val minorStep = 50f // 5 mm
-                    val majorStep = 250f // 25 mm
+                    val minorStep = resolvedStepUnits.coerceAtLeast(10f)
                     val drawMinor = minorStep * scale >= minSpacingPx
                     val majorEvery = 5
 
@@ -110,10 +117,11 @@ object PaperTemplateRenderer {
                 }
 
                 TemplateType.MILLIMETER -> {
-                    // Classic 3-tier technical millimeter grid: 1 mm faint, 5 mm medium, 10 mm major
-                    val step1mm = 10f
+                    // Scaled 3-tier technical millimeter grid: sub = gridStep/5, medium = gridStep, major = gridStep*2
+                    val medStep = resolvedStepUnits.coerceAtLeast(25f)
+                    val step1mm = medStep / 5f
                     val draw1mm = step1mm * scale >= minSpacingPx
-                    val draw5mm = 50f * scale >= minSpacingPx
+                    val draw5mm = medStep * scale >= minSpacingPx
                     val subStrokePx = (0.55f * density).coerceAtLeast(0.75f)
                     val medStrokePx = (0.85f * density).coerceAtLeast(1.05f)
                     val subColor = palette.minorLine.copy(alpha = palette.minorLine.alpha * 0.65f)
@@ -176,7 +184,7 @@ object PaperTemplateRenderer {
                 }
 
                 TemplateType.DOT_5MM -> {
-                    val step = 50f // 5 mm
+                    val step = resolvedStepUnits.coerceAtLeast(10f)
                     val actualStep = if (step * scale >= minSpacingPx) step else step * 2f
                     val dotRadius = (0.9f * density).coerceAtLeast(1.2f)
                     val startX = ceil(visWorldLeft / actualStep).toInt().coerceAtLeast(1)
@@ -202,7 +210,7 @@ object PaperTemplateRenderer {
                 }
 
                 TemplateType.LINED_8MM -> {
-                    val step = 80f // 8 mm
+                    val step = resolvedStepUnits.coerceAtLeast(20f)
                     val topMargin = 200f // 20 mm
                     val leftMargin = 250f // 25 mm
 
@@ -238,7 +246,7 @@ object PaperTemplateRenderer {
                     val summaryTopWorld = pageHeightUnits * 0.82f // bottom ~18%
                     val cueDividerWorld = pageWidthUnits * 0.30f // left ~30%
                     val dateDividerWorld = (pageWidthUnits - 450f).coerceAtLeast(cueDividerWorld + 200f)
-                    val noteStep = 80f // 8 mm
+                    val noteStep = resolvedStepUnits.coerceAtLeast(20f)
                     val pageLeftClip = left.coerceAtLeast(0f)
                     val pageRightClip = (left + widthPx).coerceAtMost(size.width)
                     val headerSy = headerBottomWorld * scale + panY
@@ -312,7 +320,7 @@ object PaperTemplateRenderer {
                     // Two-Column Study / Languages: top header strip (18 mm), centered vertical divider,
                     // crisp 9 mm ruled lines across both columns.
                     val headerBottomWorld = 180f // 18 mm
-                    val lineStep = 90f // 9 mm
+                    val lineStep = resolvedStepUnits.coerceAtLeast(20f)
                     val centerDividerWorld = pageWidthUnits * 0.5f
                     val pageLeftClip = left.coerceAtLeast(0f)
                     val pageRightClip = (left + widthPx).coerceAtMost(size.width)
@@ -353,8 +361,8 @@ object PaperTemplateRenderer {
                 }
 
                 TemplateType.ISOMETRIC_30 -> {
-                    // Lines at 90°, 30°, and 150° with 5 mm (50 units) perpendicular spacing, major every 25 mm
-                    val perpStep = 50f
+                    // Lines at 90°, 30°, and 150° with configurable perpendicular spacing, major every 5 lines
+                    val perpStep = resolvedStepUnits.coerceAtLeast(10f)
                     val drawMinor = perpStep * scale >= minSpacingPx
                     val dxVert = perpStep / (sqrt(3f) * 0.5f) // vertical spacing along x = step / cos(30°)
                     val tan30 = 1f / sqrt(3f) // ~0.57735
@@ -435,6 +443,7 @@ object PaperTemplateRenderer {
         panY: Float,
         palette: PaperPalette,
         template: TemplateType,
+        spacingMm: Float? = null,
     ) {
         val hasRight = totalWidthUnits > slideWidthUnits + 0.5f
         val hasBottom = totalHeightUnits > slideHeightUnits + 0.5f
@@ -472,10 +481,13 @@ object PaperTemplateRenderer {
             val visWorldRight = ((clipR - panX) / scale).coerceIn(mWorldLeft, mWorldRight)
             val visWorldBottom = ((clipB - panY) / scale).coerceIn(mWorldTop, mWorldBottom)
 
+            val resolvedStepUnits = PaperSpacingConfig.mmToWorldUnits(
+                PaperSpacingConfig.effectiveSpacingMm(template, spacingMm),
+            )
             clipRect(clipL, clipT, clipR, clipB) {
                 when (template) {
                     TemplateType.GRID_5MM -> {
-                        val step = 50f
+                        val step = resolvedStepUnits.coerceAtLeast(10f)
                         val drawMinor = step * scale >= minSpacingPx
                         val startX = floor((visWorldLeft - mWorldLeft) / step).toInt().coerceAtLeast(1)
                         val endX = ceil((visWorldRight - mWorldLeft) / step).toInt()
@@ -509,7 +521,7 @@ object PaperTemplateRenderer {
                         }
                     }
                     TemplateType.LINED_8MM -> {
-                        val step = 80f
+                        val step = resolvedStepUnits.coerceAtLeast(20f)
                         if (step * scale >= minSpacingPx) {
                             val startY = floor((visWorldTop - mWorldTop) / step).toInt().coerceAtLeast(1)
                             val endY = ceil((visWorldBottom - mWorldTop) / step).toInt()

@@ -137,6 +137,13 @@ import com.archnote.core.model.PdfMarginExpansionMode
 import com.archnote.core.model.PdfMarginPattern
 import com.archnote.core.model.PdfPageLayoutMath
 import com.archnote.core.model.PenSlot
+import com.archnote.core.designsystem.CreateNotebookRequest
+import com.archnote.core.model.PageInsertPosition
+import com.archnote.core.model.PageManagerMath
+import com.archnote.core.model.PaperApplyScope
+import com.archnote.core.model.PaperOrientation
+import com.archnote.core.model.PaperSize
+import com.archnote.core.model.PaperSpacingConfig
 import com.archnote.core.model.Subject
 import com.archnote.core.model.ShapeKind
 import com.archnote.core.model.StampKind
@@ -282,6 +289,7 @@ data class PageRenderState(
     val stampLabels: ImmutableList<RenderStampLabel> = persistentListOf(),
     val effectivePaper: PaperType = PaperType.WARM_IVORY,
     val template: TemplateType = TemplateType.GRID_5MM,
+    val templateSpacingMm: Float? = null,
     val pageWidthUnits: Float = WorldUnits.A4_WIDTH_UNITS,
     val pageHeightUnits: Float = WorldUnits.A4_HEIGHT_UNITS,
     val pageRotationDegrees: Int = 0,
@@ -370,6 +378,11 @@ data class EditorChromeUiState(
     val documentSearchQuery: String = "",
     val documentSearchHits: ImmutableList<InDocumentSearchHit> = persistentListOf(),
     val documentSearchCurrentIndex: Int = 0,
+    val activeNotebook: Notebook? = null,
+    val pages: ImmutableList<Page> = persistentListOf(),
+    val currentPaperSize: PaperSize = PaperSize.A4,
+    val currentPaperOrientation: PaperOrientation = PaperOrientation.PORTRAIT,
+    val currentSpacingMm: Float = PaperSpacingConfig.DEFAULT_GRID_MM,
 ) {
     val activePenSlot: PenSlot?
         get() = when (activeTool) {
@@ -788,6 +801,25 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    fun createNotebookInNewTab(request: CreateNotebookRequest) {
+        viewModelScope.launch {
+            val subject = _allSubjects.value.firstOrNull { it.id == request.subjectId }
+            val created = notebookRepository.createNotebook(
+                subjectId = request.subjectId,
+                title = request.title,
+                paperType = request.paperType,
+                template = request.template,
+                mode = subject?.defaultMode ?: activeNotebook?.workspaceMode ?: WorkspaceMode.STUDY,
+                coverStyleId = request.coverStyleId,
+                paperSize = request.paperSize,
+                paperOrientation = request.orientation,
+                lineSpacingMm = request.lineSpacingMm,
+                gridSpacingMm = request.gridSpacingMm,
+            )
+            switchToNotebookInternal(created.id, saveCurrentFirst = true)
+        }
+    }
+
     /**
      * Closes the given tab. Returns `true` if that was the last open tab and the editor
      * should navigate back to the Library.
@@ -933,12 +965,19 @@ class EditorViewModel @Inject constructor(
         }
 
         val effectivePaper = computeEffectivePaper()
+        val (detectedSize, detectedOrient) = PaperSize.detectFromWorldUnits(page.widthUnits, page.heightUnits)
+        val effectiveSpacing = page.effectiveSpacingMm(activeNotebook)
         _chromeState.update {
             it.copy(
                 pageIndex = clamped,
                 pageCount = pages.size,
+                activeNotebook = activeNotebook,
+                pages = pages.toImmutableList(),
                 template = page.template,
                 effectivePaper = effectivePaper,
+                currentPaperSize = detectedSize,
+                currentPaperOrientation = detectedOrient,
+                currentSpacingMm = effectiveSpacing,
                 canUndo = history.canUndo,
                 canRedo = history.canRedo,
                 isRulerVisible = false,
@@ -1173,6 +1212,7 @@ class EditorViewModel @Inject constructor(
                     stampLabels = published.stampLabels,
                     effectivePaper = paper,
                     template = page.template,
+                    spacingMm = page.effectiveSpacingMm(activeNotebook),
                     pageWidthUnits = page.logicalWidthUnits,
                     pageHeightUnits = page.logicalHeightUnits,
                     pdfAbsolutePath = pdfRepository.resolvePdfAbsolutePath(page.pdfAssetPath),
@@ -1203,6 +1243,7 @@ class EditorViewModel @Inject constructor(
                 rotationHandleWorld = rotationHandleFor(content, current.selectedStrokeIds),
                 effectivePaper = paper,
                 template = page?.template ?: current.template,
+                templateSpacingMm = page?.effectiveSpacingMm(activeNotebook),
                 pageWidthUnits = page?.logicalWidthUnits ?: WorldUnits.A4_WIDTH_UNITS,
                 pageHeightUnits = page?.logicalHeightUnits ?: WorldUnits.A4_HEIGHT_UNITS,
                 pageRotationDegrees = page?.rotationDegrees ?: 0,
@@ -1585,6 +1626,7 @@ class EditorViewModel @Inject constructor(
             stampLabels = stampLabelsList,
             effectivePaper = paper,
             template = page.template,
+            spacingMm = page.effectiveSpacingMm(activeNotebook),
             pageWidthUnits = page.logicalWidthUnits,
             pageHeightUnits = page.logicalHeightUnits,
             pdfAbsolutePath = pdfRepository.resolvePdfAbsolutePath(page.pdfAssetPath),
@@ -1743,10 +1785,322 @@ class EditorViewModel @Inject constructor(
         val page = activePage ?: return
         activePage = page.copy(template = template)
         pages = pages.map { if (it.id == page.id) activePage!! else it }
-        _chromeState.update { it.copy(template = template) }
+        _chromeState.update { it.copy(template = template, pages = pages.toImmutableList()) }
         _pageRenderState.update { it.copy(template = template) }
         viewModelScope.launch {
             notebookRepository.updatePageTemplate(page.id, template)
+        }
+    }
+
+    fun applyPaperConfiguration(
+        paperSize: PaperSize,
+        orientation: PaperOrientation,
+        template: TemplateType,
+        paperType: PaperType,
+        spacingMm: Float?,
+        scope: PaperApplyScope,
+    ) {
+        val nb = activeNotebook ?: return
+        val page = activePage ?: return
+        val (targetW, targetH) = if (page.isPdfBacked) {
+            page.widthUnits to page.heightUnits
+        } else {
+            paperSize.dimensionsWorldUnits(orientation)
+        }
+        val effectiveSpacing = PaperSpacingConfig.effectiveSpacingMm(
+            template = template,
+            pageSpacingMm = spacingMm,
+            notebookLineSpacingMm = nb.defaultLineSpacingMm,
+            notebookGridSpacingMm = nb.defaultGridSpacingMm,
+        )
+        val persistedSpacing = effectiveSpacing.takeIf { it > 0f }
+
+        if (scope == PaperApplyScope.ALL_NON_PDF_PAGES && !page.isPdfBacked) {
+            val nextLineSpacing = if (PaperSpacingConfig.familyFor(template) == com.archnote.core.model.TemplateSpacingFamily.RULED && persistedSpacing != null) {
+                persistedSpacing
+            } else {
+                nb.defaultLineSpacingMm
+            }
+            val nextGridSpacing = if (PaperSpacingConfig.familyFor(template) == com.archnote.core.model.TemplateSpacingFamily.GRID && persistedSpacing != null) {
+                persistedSpacing
+            } else {
+                nb.defaultGridSpacingMm
+            }
+            val updatedNb = nb.copy(
+                paperType = paperType,
+                defaultTemplate = template,
+                defaultPaperSize = paperSize,
+                defaultPaperOrientation = orientation,
+                defaultLineSpacingMm = nextLineSpacing,
+                defaultGridSpacingMm = nextGridSpacing,
+            )
+            activeNotebook = updatedNb
+            pages = pages.map { p ->
+                if (p.isPdfBacked) p else p.copy(
+                    widthUnits = targetW,
+                    heightUnits = targetH,
+                    template = template,
+                    paperOverride = null,
+                    spacingMm = persistedSpacing,
+                )
+            }
+            activePage = pages.firstOrNull { it.id == page.id } ?: activePage
+            _chromeState.update {
+                it.copy(
+                    activeNotebook = updatedNb,
+                    pages = pages.toImmutableList(),
+                    notebookPaper = paperType,
+                    effectivePaper = paperType,
+                    template = template,
+                    currentPaperSize = paperSize,
+                    currentPaperOrientation = orientation,
+                    currentSpacingMm = effectiveSpacing,
+                )
+            }
+            viewModelScope.launch {
+                notebookRepository.applyPaperConfigToAllNonPdfPages(
+                    notebookId = nb.id,
+                    paperSize = paperSize,
+                    orientation = orientation,
+                    template = template,
+                    paperType = paperType,
+                    spacingMm = persistedSpacing,
+                )
+                rebuildVerticalStackLayout(_chromeState.value.scrollingDirection)
+                publishRenderState(history.current, paperType)
+            }
+        } else {
+            val updatedPage = page.copy(
+                widthUnits = targetW,
+                heightUnits = targetH,
+                template = template,
+                paperOverride = paperType,
+                spacingMm = persistedSpacing,
+            )
+            activePage = updatedPage
+            pages = pages.map { if (it.id == updatedPage.id) updatedPage else it }
+            _chromeState.update {
+                it.copy(
+                    pages = pages.toImmutableList(),
+                    effectivePaper = paperType,
+                    template = template,
+                    currentPaperSize = paperSize,
+                    currentPaperOrientation = orientation,
+                    currentSpacingMm = effectiveSpacing,
+                )
+            }
+            viewModelScope.launch {
+                notebookRepository.updatePagePaperConfig(
+                    pageId = updatedPage.id,
+                    widthUnits = targetW,
+                    heightUnits = targetH,
+                    template = template,
+                    paperOverride = paperType,
+                    spacingMm = persistedSpacing,
+                )
+                rebuildVerticalStackLayout(_chromeState.value.scrollingDirection)
+                publishRenderState(history.current, paperType)
+            }
+        }
+        rebuildWetBrush()
+    }
+
+    fun bulkAddPages(request: BulkAddPagesRequest) {
+        val nb = activeNotebook ?: return
+        val currentIdx = _chromeState.value.pageIndex
+        commitEditingTextBox()
+        commitEditingStickyNote()
+        viewModelScope.launch {
+            pendingPageInsertJob?.join()
+            pageRepository.flush()
+            val insertPos = PageManagerMath.resolveInsertIndex(
+                existingCount = pages.size,
+                currentPageIndex = currentIdx,
+                position = request.insertPosition,
+            )
+            notebookRepository.addPagesBulk(
+                notebookId = nb.id,
+                count = request.count,
+                template = request.template,
+                paperSize = request.paperSize,
+                orientation = request.orientation,
+                spacingMm = request.spacingMm,
+                insertAtPosition = insertPos,
+            )
+            pages = notebookRepository.getPages(nb.id)
+            rebuildVerticalStackLayout(_chromeState.value.scrollingDirection)
+            openPageAt(insertPos.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
+            showTransientMessage("Added ${request.count} page${if (request.count == 1) "" else "s"}")
+        }
+    }
+
+    fun movePage(fromIndex: Int, toIndex: Int) {
+        val nb = activeNotebook ?: return
+        if (fromIndex == toIndex || fromIndex !in pages.indices || toIndex !in pages.indices) return
+        val activeId = activePage?.id
+        val reordered = PageManagerMath.movePage(pages, fromIndex, toIndex)
+        pages = reordered
+        val newActiveIdx = reordered.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+        activePage = reordered.getOrNull(newActiveIdx)
+        _chromeState.update {
+            it.copy(
+                pages = reordered.toImmutableList(),
+                pageIndex = newActiveIdx,
+                pageCount = reordered.size,
+            )
+        }
+        viewModelScope.launch {
+            notebookRepository.reorderPages(nb.id, reordered.map { it.id })
+            rebuildVerticalStackLayout(_chromeState.value.scrollingDirection)
+            publishBookmarksAndOutline()
+        }
+    }
+
+    fun togglePageBookmarkById(pageId: String) {
+        val target = pages.firstOrNull { it.id == pageId } ?: return
+        val next = !target.isBookmarked
+        val updated = target.copy(isBookmarked = next)
+        pages = pages.map { if (it.id == pageId) updated else it }
+        if (activePage?.id == pageId) {
+            activePage = updated
+        }
+        _chromeState.update {
+            it.copy(
+                pages = pages.toImmutableList(),
+                isCurrentPageBookmarked = activePage?.isBookmarked ?: it.isCurrentPageBookmarked,
+            )
+        }
+        viewModelScope.launch {
+            notebookRepository.updatePageBookmarked(pageId, next)
+            publishBookmarksAndOutline()
+        }
+    }
+
+    fun duplicatePagesByIds(pageIds: List<String>) {
+        val nb = activeNotebook ?: return
+        if (pageIds.isEmpty()) return
+        commitEditingTextBox()
+        commitEditingStickyNote()
+        viewModelScope.launch {
+            pendingPageInsertJob?.join()
+            pageRepository.flush()
+            val idSet = pageIds.toHashSet()
+            val toClone = pages.filter { it.id in idSet }
+            if (toClone.isEmpty()) return@launch
+            var insertPos = (toClone.maxOf { it.position } + 1).coerceAtMost(pages.size)
+            for (src in toClone) {
+                val now = clock.nowMillis()
+                val newPageId = UuidV7.next(now)
+                val clonedPage = src.copy(
+                    id = newPageId,
+                    position = insertPos,
+                    isBookmarked = false,
+                    createdAt = now,
+                    updatedAt = now,
+                )
+                notebookRepository.insertPageAtPosition(clonedPage)
+                val srcContent = if (src.id == activePage?.id) history.current else pageRepository.loadPageContent(src.id)
+                val clonedContent = clonePageContentWithFreshIds(srcContent, now)
+                if (!clonedContent.isEmpty) {
+                    val diff = PageDiff.between(
+                        pageId = newPageId,
+                        previous = PageContent(),
+                        current = clonedContent,
+                        nextZIndex = clonedPage.nextZIndex,
+                    )
+                    pageRepository.enqueueDiff(diff)
+                    pageRepository.flush()
+                }
+                insertPos++
+            }
+            pages = notebookRepository.getPages(nb.id)
+            rebuildVerticalStackLayout(_chromeState.value.scrollingDirection)
+            _chromeState.update { it.copy(pages = pages.toImmutableList(), pageCount = pages.size) }
+            publishBookmarksAndOutline()
+            showTransientMessage("Duplicated ${toClone.size} page${if (toClone.size == 1) "" else "s"}")
+        }
+    }
+
+    fun rotatePagesByIds(pageIds: List<String>, deltaDegrees: Int) {
+        if (pageIds.isEmpty()) return
+        val idSet = pageIds.toHashSet()
+        pages = pages.map { p ->
+            if (p.id in idSet) p.copy(rotationDegrees = PageRotationMath.rotate(p.rotationDegrees, deltaDegrees)) else p
+        }
+        val cur = activePage?.let { ap -> pages.firstOrNull { it.id == ap.id } }
+        if (cur != null) activePage = cur
+        _chromeState.update {
+            it.copy(
+                pages = pages.toImmutableList(),
+                currentPageRotationDegrees = cur?.rotationDegrees ?: it.currentPageRotationDegrees,
+            )
+        }
+        viewModelScope.launch {
+            notebookRepository.rotatePages(pageIds, deltaDegrees)
+            rebuildVerticalStackLayout(_chromeState.value.scrollingDirection)
+            publishRenderState(history.current, _pageRenderState.value.effectivePaper)
+        }
+    }
+
+    fun deletePagesByIds(pageIds: Set<String>) {
+        val nb = activeNotebook ?: return
+        if (pageIds.isEmpty() || pages.size <= 1) return
+        commitEditingTextBox()
+        commitEditingStickyNote()
+        viewModelScope.launch {
+            pendingPageInsertJob?.join()
+            pageRepository.flush()
+            val deleted = notebookRepository.deletePages(nb.id, pageIds)
+            pages = notebookRepository.getPages(nb.id)
+            rebuildVerticalStackLayout(_chromeState.value.scrollingDirection)
+            val nextIdx = _chromeState.value.pageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+            openPageAt(nextIdx)
+            showTransientMessage("Deleted $deleted page${if (deleted == 1) "" else "s"}")
+        }
+    }
+
+    fun printNotebook(activityContext: Context, pageIds: List<String>? = null) {
+        val nb = activeNotebook ?: return
+        commitEditingTextBox()
+        commitEditingStickyNote()
+        viewModelScope.launch {
+            pageRepository.flush()
+            pdfRepository.printNotebook(activityContext, nb.id, pageIds)
+                .onFailure { err ->
+                    showTransientMessage(err.message ?: "Unable to start printing.")
+                }
+        }
+    }
+
+    fun exportSelectedPagesToPdf(pageIds: List<String>, destinationUriString: String) {
+        val nb = activeNotebook ?: return
+        if (pageIds.isEmpty()) return
+        viewModelScope.launch {
+            _chromeState.update {
+                it.copy(
+                    pdfExportProgress = PdfExportProgress(0, pageIds.size, "Preparing PDF export…"),
+                    completedPdfExportUri = null,
+                )
+            }
+            val result = pdfRepository.exportSelectedPagesToPdf(
+                notebookId = nb.id,
+                pageIds = pageIds,
+                destinationUriString = destinationUriString,
+            ) { progress ->
+                _chromeState.update { it.copy(pdfExportProgress = progress) }
+            }
+            result.onSuccess { exportedCount ->
+                _chromeState.update {
+                    it.copy(
+                        pdfExportProgress = null,
+                        completedPdfExportUri = destinationUriString,
+                    )
+                }
+                showTransientMessage("Exported $exportedCount selected pages as vector PDF")
+            }.onFailure { err ->
+                _chromeState.update { it.copy(pdfExportProgress = null) }
+                showTransientMessage(err.message ?: "PDF export failed.")
+            }
         }
     }
 

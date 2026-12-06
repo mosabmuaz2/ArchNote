@@ -1,5 +1,6 @@
 package com.archnote.core.domain
 
+import android.content.Context
 import com.archnote.core.model.AppSettings
 import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.EraserSize
@@ -9,10 +10,13 @@ import com.archnote.core.model.InDocumentSearchHit
 import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.MathModelStatus
-import com.archnote.core.model.TriangleLabelOutputMode
 import com.archnote.core.model.Notebook
+import com.archnote.core.model.NotebookCoverCatalog
 import com.archnote.core.model.OutlineEntry
 import com.archnote.core.model.Page
+import com.archnote.core.model.PaperOrientation
+import com.archnote.core.model.PaperSize
+import com.archnote.core.model.PaperSpacingConfig
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PdfExportProgress
 import com.archnote.core.model.PdfImportPreview
@@ -27,6 +31,7 @@ import com.archnote.core.model.ScrollingDirection
 import com.archnote.core.model.Subject
 import com.archnote.core.model.TemplateType
 import com.archnote.core.model.ToolbarCustomization
+import com.archnote.core.model.TriangleLabelOutputMode
 import com.archnote.core.model.WorkspaceMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,7 +54,20 @@ interface NotebookRepository {
         template: TemplateType = TemplateType.GRID_5MM,
         mode: WorkspaceMode = WorkspaceMode.STUDY,
         isQuickNote: Boolean = false,
+        coverStyleId: String = NotebookCoverCatalog.DEFAULT_NOTEBOOK_COVER_ID,
+        paperSize: PaperSize = PaperSize.A4,
+        paperOrientation: PaperOrientation = PaperOrientation.PORTRAIT,
+        lineSpacingMm: Float = PaperSpacingConfig.DEFAULT_RULED_MM,
+        gridSpacingMm: Float = PaperSpacingConfig.DEFAULT_GRID_MM,
     ): Notebook
+    suspend fun updateNotebookCover(notebookId: String, coverStyleId: String)
+    suspend fun updateNotebookPaperDefaults(
+        notebookId: String,
+        paperSize: PaperSize,
+        orientation: PaperOrientation,
+        lineSpacingMm: Float,
+        gridSpacingMm: Float,
+    )
     suspend fun renameNotebook(notebookId: String, newTitle: String)
     suspend fun moveNotebookToSubject(notebookId: String, subjectId: String)
     suspend fun toggleNotebookFavorite(notebookId: String, isFavorite: Boolean)
@@ -82,6 +100,34 @@ interface NotebookRepository {
     )
     suspend fun updatePageBookmarked(pageId: String, isBookmarked: Boolean)
     suspend fun updatePageRotation(pageId: String, rotationDegrees: Int)
+    suspend fun updatePagePaperConfig(
+        pageId: String,
+        widthUnits: Float,
+        heightUnits: Float,
+        template: TemplateType,
+        paperOverride: PaperType?,
+        spacingMm: Float?,
+    )
+    suspend fun applyPaperConfigToAllNonPdfPages(
+        notebookId: String,
+        paperSize: PaperSize,
+        orientation: PaperOrientation,
+        template: TemplateType,
+        paperType: PaperType,
+        spacingMm: Float?,
+    )
+    suspend fun addPagesBulk(
+        notebookId: String,
+        count: Int,
+        template: TemplateType,
+        paperSize: PaperSize,
+        orientation: PaperOrientation,
+        spacingMm: Float?,
+        insertAtPosition: Int,
+    ): List<Page>
+    suspend fun reorderPages(notebookId: String, orderedPageIds: List<String>)
+    suspend fun deletePages(notebookId: String, pageIds: Set<String>): Int
+    suspend fun rotatePages(pageIds: List<String>, deltaDegrees: Int)
     suspend fun insertPageAtPosition(page: Page)
     fun observeOutlineEntries(notebookId: String): Flow<List<OutlineEntry>>
     suspend fun getOutlineEntries(notebookId: String): List<OutlineEntry>
@@ -218,6 +264,17 @@ interface PdfRepository {
         destinationUriString: String,
         onProgress: (PdfExportProgress) -> Unit = {},
     ): Result<Int>
+    suspend fun exportSelectedPagesToPdf(
+        notebookId: String,
+        pageIds: List<String>,
+        destinationUriString: String,
+        onProgress: (PdfExportProgress) -> Unit = {},
+    ): Result<Int>
+    suspend fun printNotebook(
+        activityContext: Context,
+        notebookId: String,
+        pageIds: List<String>? = null,
+    ): Result<Unit>
     fun resolvePdfAbsolutePath(pdfAssetPath: String?): String?
     suspend fun readPageDimensionsWorldUnits(pdfAbsolutePath: String): List<Pair<Float, Float>>
 }

@@ -1066,4 +1066,47 @@ object ArchNoteIcons {
             }
         }
     }
+
+    /** Crisp 4-square grid icon for Thumbnail Page Manager. */
+    val PageGrid: ImageVector by lazy {
+        icon("PageGrid") {
+            strokePath {
+                // Top-left square
+                moveTo(4f, 4f); horizontalLineTo(10f); verticalLineTo(10f); horizontalLineTo(4f); close()
+                // Top-right square
+                moveTo(14f, 4f); horizontalLineTo(20f); verticalLineTo(10f); horizontalLineTo(14f); close()
+                // Bottom-left square
+                moveTo(4f, 14f); horizontalLineTo(10f); verticalLineTo(20f); horizontalLineTo(4f); close()
+                // Bottom-right square
+                moveTo(14f, 14f); horizontalLineTo(20f); verticalLineTo(20f); horizontalLineTo(14f); close()
+            }
+        }
+    }
+
+    /** Clean vector printer icon for Native Vector Printing. */
+    val Print: ImageVector by lazy {
+        icon("Print") {
+            strokePath {
+                moveTo(6f, 9f); verticalLineTo(4f); horizontalLineTo(18f); verticalLineTo(9f)
+                moveTo(6f, 17f); horizontalLineTo(4f); verticalLineTo(11f)
+                quadTo(4f, 9f, 6f, 9f); horizontalLineTo(18f)
+                quadTo(20f, 9f, 20f, 11f); verticalLineTo(17f); horizontalLineTo(18f)
+                moveTo(6f, 14f); horizontalLineTo(18f); verticalLineTo(20f); horizontalLineTo(6f); close()
+            }
+        }
+    }
+
+    val CoverBook: ImageVector by lazy {
+        icon("CoverBook") {
+            strokePath {
+                moveTo(5f, 3.5f); horizontalLineTo(18f)
+                quadTo(19.5f, 3.5f, 19.5f, 5f); verticalLineTo(19f)
+                quadTo(19.5f, 20.5f, 18f, 20.5f); horizontalLineTo(5f)
+                close()
+                moveTo(8.5f, 3.5f); verticalLineTo(20.5f)
+                moveTo(11.5f, 8.5f); horizontalLineTo(16.5f)
+                moveTo(11.5f, 11.5f); horizontalLineTo(15f)
+            }
+        }
+    }
 }

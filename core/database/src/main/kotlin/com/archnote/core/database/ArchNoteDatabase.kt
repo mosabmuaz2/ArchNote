@@ -95,7 +95,7 @@ class FloatArrayConverter {
         OutlineEntryEntity::class,
         StickyNoteEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 @TypeConverters(FloatArrayConverter::class)
@@ -175,6 +175,30 @@ abstract class ArchNoteDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE subjects ADD COLUMN parent_id TEXT DEFAULT NULL")
                 db.execSQL("ALTER TABLE notebooks ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE notebooks ADD COLUMN deleted_at INTEGER DEFAULT NULL")
+            }
+        }
+
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE notebooks ADD COLUMN cover_style_id TEXT NOT NULL DEFAULT 'classic_blueprint_navy'",
+                )
+                db.execSQL(
+                    "UPDATE notebooks SET cover_style_id = 'none' WHERE source_pdf_id IS NOT NULL",
+                )
+                db.execSQL(
+                    "ALTER TABLE notebooks ADD COLUMN default_paper_size TEXT NOT NULL DEFAULT 'A4'",
+                )
+                db.execSQL(
+                    "ALTER TABLE notebooks ADD COLUMN default_paper_orientation TEXT NOT NULL DEFAULT 'PORTRAIT'",
+                )
+                db.execSQL(
+                    "ALTER TABLE notebooks ADD COLUMN default_line_spacing_mm REAL NOT NULL DEFAULT 7.0",
+                )
+                db.execSQL(
+                    "ALTER TABLE notebooks ADD COLUMN default_grid_spacing_mm REAL NOT NULL DEFAULT 5.0",
+                )
+                db.execSQL("ALTER TABLE pages ADD COLUMN spacing_mm REAL DEFAULT NULL")
             }
         }
     }
@@ -384,6 +408,7 @@ object DatabaseModule {
                 ArchNoteDatabase.MIGRATION_2_3,
                 ArchNoteDatabase.MIGRATION_3_4,
                 ArchNoteDatabase.MIGRATION_4_5,
+                ArchNoteDatabase.MIGRATION_5_6,
             )
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .build()

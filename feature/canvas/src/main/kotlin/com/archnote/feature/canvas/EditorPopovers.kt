@@ -73,6 +73,10 @@ import com.archnote.core.model.LineStyle
 import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.MathModelStatus
+import com.archnote.core.model.PaperApplyScope
+import com.archnote.core.model.PaperOrientation
+import com.archnote.core.model.PaperSize
+import com.archnote.core.model.PaperSpacingConfig
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PdfMarginExpansionMode
 import com.archnote.core.model.PdfMarginPattern
@@ -80,6 +84,7 @@ import com.archnote.core.model.PenSlot
 import com.archnote.core.model.PressureSensitivity
 import com.archnote.core.model.ScrollingDirection
 import com.archnote.core.model.ShapeToolKind
+import com.archnote.core.model.TemplateSpacingFamily
 import com.archnote.core.model.TemplateType
 import kotlin.math.roundToInt
 
@@ -475,6 +480,20 @@ fun PaperAndTemplatePopover(
     currentTemplate: TemplateType,
     onSelectPaper: (PaperType) -> Unit,
     onSelectTemplate: (TemplateType) -> Unit,
+    currentPaperSize: PaperSize = PaperSize.A4,
+    currentOrientation: PaperOrientation = PaperOrientation.PORTRAIT,
+    currentSpacingMm: Float = PaperSpacingConfig.defaultSpacingMm(currentTemplate),
+    onApplyPaperConfig: (
+        paperSize: PaperSize,
+        orientation: PaperOrientation,
+        template: TemplateType,
+        paperType: PaperType,
+        spacingMm: Float?,
+        scope: PaperApplyScope,
+    ) -> Unit = { _, _, tpl, paper, _, _ ->
+        onSelectPaper(paper)
+        onSelectTemplate(tpl)
+    },
     scrollingDirection: ScrollingDirection = ScrollingDirection.HORIZONTAL,
     onSelectScrollingDirection: (ScrollingDirection) -> Unit = {},
     isPdfPage: Boolean = false,
@@ -483,15 +502,54 @@ fun PaperAndTemplatePopover(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
+    var applyScope by remember { mutableStateOf(PaperApplyScope.CURRENT_PAGE) }
+
     ArchNoteGlassSurface(
-        modifier = modifier.widthIn(max = ArchNoteSpacing.popoverMaxWidth),
+        modifier = modifier
+            .widthIn(min = 320.dp, max = 388.dp)
+            .heightIn(max = 560.dp),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
         surfaceColor = colors.surfacePopover,
     ) {
         Column(
-            modifier = Modifier.padding(ArchNoteSpacing.space4),
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(ArchNoteSpacing.space4),
             verticalArrangement = Arrangement.spacedBy(ArchNoteSpacing.space3),
         ) {
+            if (!isPdfPage) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PaperApplyScope.entries.forEach { scope ->
+                        val selected = scope == applyScope
+                        val shape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(shape)
+                                .background(if (selected) colors.primaryContainer else colors.desk.copy(alpha = 0.55f))
+                                .border(
+                                    1.dp,
+                                    if (selected) colors.primary else colors.outlineHairline,
+                                    shape,
+                                )
+                                .clickable { applyScope = scope }
+                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = scope.label,
+                                style = ArchNoteTypography.labelSmall,
+                                color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
             Text("Paper Palette", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -509,7 +567,16 @@ fun PaperAndTemplatePopover(
                                 color = if (selected) colors.primary else colors.outlineHairline,
                                 shape = RoundedCornerShape(ArchNoteRadius.radiusSm),
                             )
-                            .clickable { onSelectPaper(paper) }
+                            .clickable {
+                                onApplyPaperConfig(
+                                    currentPaperSize,
+                                    currentOrientation,
+                                    currentTemplate,
+                                    paper,
+                                    currentSpacingMm.takeIf { it > 0f },
+                                    applyScope,
+                                )
+                            }
                             .padding(6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -534,6 +601,65 @@ fun PaperAndTemplatePopover(
                             maxLines = 1,
                             softWrap = false,
                         )
+                    }
+                }
+            }
+
+            if (!isPdfPage) {
+                Text("Paper Size & Orientation", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PaperSize.entries.forEach { sz ->
+                        CompactChip(
+                            label = sz.shortLabel,
+                            selected = sz == currentPaperSize,
+                            onClick = {
+                                onApplyPaperConfig(
+                                    sz,
+                                    currentOrientation,
+                                    currentTemplate,
+                                    currentPaper,
+                                    currentSpacingMm.takeIf { it > 0f },
+                                    applyScope,
+                                )
+                            },
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PaperOrientation.entries.forEach { orient ->
+                        val selected = orient == currentOrientation
+                        val shape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(shape)
+                                .background(if (selected) colors.primaryContainer else colors.desk.copy(alpha = 0.55f))
+                                .border(1.dp, if (selected) colors.primary else colors.outlineHairline, shape)
+                                .clickable {
+                                    onApplyPaperConfig(
+                                        currentPaperSize,
+                                        orient,
+                                        currentTemplate,
+                                        currentPaper,
+                                        currentSpacingMm.takeIf { it > 0f },
+                                        applyScope,
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = orient.displayName,
+                                style = ArchNoteTypography.labelMedium,
+                                color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+                            )
+                        }
                     }
                 }
             }
@@ -629,7 +755,21 @@ fun PaperAndTemplatePopover(
                     CompactChip(
                         label = tpl.displayName,
                         selected = tpl == currentTemplate,
-                        onClick = { onSelectTemplate(tpl) },
+                        onClick = {
+                            val nextSpacing = if (PaperSpacingConfig.familyFor(tpl) == PaperSpacingConfig.familyFor(currentTemplate)) {
+                                currentSpacingMm.takeIf { it > 0f }
+                            } else {
+                                PaperSpacingConfig.defaultSpacingMm(tpl).takeIf { it > 0f }
+                            }
+                            onApplyPaperConfig(
+                                currentPaperSize,
+                                currentOrientation,
+                                tpl,
+                                currentPaper,
+                                nextSpacing,
+                                applyScope,
+                            )
+                        },
                     )
                 }
             }
@@ -649,8 +789,107 @@ fun PaperAndTemplatePopover(
                     CompactChip(
                         label = tpl.displayName,
                         selected = tpl == currentTemplate,
-                        onClick = { onSelectTemplate(tpl) },
+                        onClick = {
+                            val nextSpacing = if (PaperSpacingConfig.familyFor(tpl) == PaperSpacingConfig.familyFor(currentTemplate)) {
+                                currentSpacingMm.takeIf { it > 0f }
+                            } else {
+                                PaperSpacingConfig.defaultSpacingMm(tpl).takeIf { it > 0f }
+                            }
+                            onApplyPaperConfig(
+                                currentPaperSize,
+                                currentOrientation,
+                                tpl,
+                                currentPaper,
+                                nextSpacing,
+                                applyScope,
+                            )
+                        },
                     )
+                }
+            }
+
+            val spacingFamily = PaperSpacingConfig.familyFor(currentTemplate)
+            if (spacingFamily != TemplateSpacingFamily.NONE) {
+                val effectiveSpacing = if (currentSpacingMm > 0f) {
+                    currentSpacingMm
+                } else {
+                    PaperSpacingConfig.defaultSpacingMm(currentTemplate)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (spacingFamily == TemplateSpacingFamily.RULED) {
+                            "Line Spacing · ${PaperSpacingConfig.formatMm(effectiveSpacing)}"
+                        } else {
+                            "Grid Scale · ${PaperSpacingConfig.formatMm(effectiveSpacing)}"
+                        },
+                        style = ArchNoteTypography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    if (spacingFamily == TemplateSpacingFamily.RULED) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            CompactChip(
+                                label = "−0.5",
+                                selected = false,
+                                onClick = {
+                                    val next = PaperSpacingConfig.clampSpacingMm(
+                                        currentTemplate,
+                                        effectiveSpacing - PaperSpacingConfig.RULED_FINE_STEP_MM,
+                                    )
+                                    onApplyPaperConfig(
+                                        currentPaperSize,
+                                        currentOrientation,
+                                        currentTemplate,
+                                        currentPaper,
+                                        next,
+                                        applyScope,
+                                    )
+                                },
+                            )
+                            CompactChip(
+                                label = "+0.5",
+                                selected = false,
+                                onClick = {
+                                    val next = PaperSpacingConfig.clampSpacingMm(
+                                        currentTemplate,
+                                        effectiveSpacing + PaperSpacingConfig.RULED_FINE_STEP_MM,
+                                    )
+                                    onApplyPaperConfig(
+                                        currentPaperSize,
+                                        currentOrientation,
+                                        currentTemplate,
+                                        currentPaper,
+                                        next,
+                                        applyScope,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PaperSpacingConfig.presetsFor(currentTemplate).forEach { preset ->
+                        CompactChip(
+                            label = preset.label,
+                            selected = kotlin.math.abs(effectiveSpacing - preset.spacingMm) < 0.05f,
+                            onClick = {
+                                onApplyPaperConfig(
+                                    currentPaperSize,
+                                    currentOrientation,
+                                    currentTemplate,
+                                    currentPaper,
+                                    preset.spacingMm,
+                                    applyScope,
+                                )
+                            },
+                        )
+                    }
                 }
             }
         }

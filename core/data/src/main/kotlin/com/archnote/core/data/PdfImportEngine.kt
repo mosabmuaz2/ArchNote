@@ -181,6 +181,7 @@ class PdfImportEngine @Inject constructor(
                     defaultTemplate = marginTemplate.name,
                     workspaceMode = WorkspaceMode.STUDY.name,
                     scrollingDirection = ScrollingDirection.VERTICAL.name,
+                    coverStyleId = com.archnote.core.model.NotebookCoverCatalog.DEFAULT_PDF_COVER_ID,
                     sourcePdfId = pdfId,
                     isQuickNote = false,
                     isArchived = false,

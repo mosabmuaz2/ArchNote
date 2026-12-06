@@ -109,6 +109,26 @@ interface NotebookDao {
     @Query("UPDATE notebooks SET scrolling_direction = :direction, updated_at = :now WHERE id = :notebookId")
     suspend fun updateScrollingDirection(notebookId: String, direction: String, now: Long)
 
+    @Query("UPDATE notebooks SET cover_style_id = :coverStyleId, updated_at = :now WHERE id = :notebookId")
+    suspend fun updateCoverStyle(notebookId: String, coverStyleId: String, now: Long)
+
+    @Query(
+        "UPDATE notebooks SET default_paper_size = :paperSize, default_paper_orientation = :orientation, " +
+            "default_line_spacing_mm = :lineSpacingMm, default_grid_spacing_mm = :gridSpacingMm, " +
+            "updated_at = :now WHERE id = :notebookId",
+    )
+    suspend fun updatePaperDefaults(
+        notebookId: String,
+        paperSize: String,
+        orientation: String,
+        lineSpacingMm: Float,
+        gridSpacingMm: Float,
+        now: Long,
+    )
+
+    @Query("UPDATE notebooks SET default_template = :template, updated_at = :now WHERE id = :notebookId")
+    suspend fun updateDefaultTemplate(notebookId: String, template: String, now: Long)
+
     @Query("UPDATE notebooks SET last_opened_at = :now WHERE id = :notebookId")
     suspend fun touchLastOpened(notebookId: String, now: Long)
 
@@ -179,6 +199,50 @@ interface PageDao {
 
     @Query("UPDATE pages SET rotation_degrees = :rotationDegrees, updated_at = :now WHERE id = :pageId")
     suspend fun updateRotationDegrees(pageId: String, rotationDegrees: Int, now: Long)
+
+    @Query(
+        "UPDATE pages SET width_units = :widthUnits, height_units = :heightUnits, " +
+            "template = :template, paper_override = :paperOverride, spacing_mm = :spacingMm, " +
+            "updated_at = :now WHERE id = :pageId",
+    )
+    suspend fun updatePaperConfig(
+        pageId: String,
+        widthUnits: Float,
+        heightUnits: Float,
+        template: String,
+        paperOverride: String?,
+        spacingMm: Float?,
+        now: Long,
+    )
+
+    @Query(
+        "UPDATE pages SET width_units = :widthUnits, height_units = :heightUnits, " +
+            "template = :template, paper_override = :paperOverride, spacing_mm = :spacingMm, " +
+            "updated_at = :now WHERE notebook_id = :notebookId AND pdf_asset_path IS NULL",
+    )
+    suspend fun updatePaperConfigForAllNonPdfPages(
+        notebookId: String,
+        widthUnits: Float,
+        heightUnits: Float,
+        template: String,
+        paperOverride: String?,
+        spacingMm: Float?,
+        now: Long,
+    )
+
+    @Query("DELETE FROM pages WHERE id IN (:pageIds)")
+    suspend fun deleteByIds(pageIds: List<String>)
+
+    @Transaction
+    suspend fun reorderPositions(orderedPageIds: List<String>) {
+        // Two-pass shift avoids UNIQUE(notebook_id, position) collisions during swaps/reorders.
+        orderedPageIds.forEachIndexed { idx, id ->
+            updatePosition(id, -(idx + 1))
+        }
+        orderedPageIds.forEachIndexed { idx, id ->
+            updatePosition(id, idx)
+        }
+    }
 }
 
 @Dao

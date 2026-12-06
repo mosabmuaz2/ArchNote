@@ -1042,6 +1042,7 @@ fun EditorTopBar(
     onPaste: () -> Unit = {},
     onPaperClick: () -> Unit,
     onPageIndicatorClick: () -> Unit = {},
+    onOpenPageManager: () -> Unit = {},
     onPrevPage: () -> Unit = {},
     onNextPage: () -> Unit = {},
     onAddPage: () -> Unit,
@@ -1107,6 +1108,12 @@ fun EditorTopBar(
                     softWrap = false,
                 )
             }
+            TopBarIconButton(
+                icon = ArchNoteIcons.PageGrid,
+                contentDesc = "Manage pages",
+                enabled = true,
+                onClick = onOpenPageManager,
+            )
             TopBarIconButton(
                 icon = ArchNoteIcons.Add,
                 contentDesc = "Add page",

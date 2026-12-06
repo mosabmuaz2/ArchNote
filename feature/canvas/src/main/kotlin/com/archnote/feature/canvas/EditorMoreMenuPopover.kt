@@ -88,6 +88,9 @@ fun EditorMoreMenuPopover(
     onRotatePage: (Int) -> Unit,
     onAddPageToOutline: () -> Unit,
     onChangeTemplate: () -> Unit,
+    onManagePages: () -> Unit = {},
+    onPrintAllPages: () -> Unit = {},
+    onPrintCurrentPage: () -> Unit = {},
     onGoToPage: () -> Unit,
     onDeleteSpecificItems: () -> Unit,
     onClearPage: () -> Unit,
@@ -254,6 +257,26 @@ fun EditorMoreMenuPopover(
                 icon = ArchNoteIcons.PaperSettings,
                 label = "Change Template",
                 onClick = onChangeTemplate,
+            )
+
+            MoreMenuActionRow(
+                icon = ArchNoteIcons.PageGrid,
+                label = "Manage Pages",
+                trailingText = "$pageCount",
+                onClick = onManagePages,
+            )
+
+            MoreMenuActionRow(
+                icon = ArchNoteIcons.Print,
+                label = "Print Notebook",
+                onClick = onPrintAllPages,
+            )
+
+            MoreMenuActionRow(
+                icon = ArchNoteIcons.Print,
+                label = "Print Current Page",
+                trailingText = "P.${pageIndex + 1}",
+                onClick = onPrintCurrentPage,
             )
 
             MoreMenuActionRow(

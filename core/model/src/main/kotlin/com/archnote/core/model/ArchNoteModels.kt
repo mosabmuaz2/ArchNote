@@ -341,6 +341,11 @@ data class Notebook(
     val defaultTemplate: TemplateType,
     val workspaceMode: WorkspaceMode,
     val scrollingDirection: ScrollingDirection = ScrollingDirection.HORIZONTAL,
+    val coverStyleId: String = NotebookCoverCatalog.DEFAULT_NOTEBOOK_COVER_ID,
+    val defaultPaperSize: PaperSize = PaperSize.A4,
+    val defaultPaperOrientation: PaperOrientation = PaperOrientation.PORTRAIT,
+    val defaultLineSpacingMm: Float = PaperSpacingConfig.DEFAULT_RULED_MM,
+    val defaultGridSpacingMm: Float = PaperSpacingConfig.DEFAULT_GRID_MM,
     val sourcePdfId: String? = null,
     val isQuickNote: Boolean,
     val isArchived: Boolean,
@@ -359,6 +364,7 @@ data class Page(
     val paperOverride: PaperType?,
     val widthUnits: Float = WorldUnits.A4_WIDTH_UNITS,
     val heightUnits: Float = WorldUnits.A4_HEIGHT_UNITS,
+    val spacingMm: Float? = null,
     val pdfId: String? = null,
     val pdfAssetPath: String? = null,
     val pdfPageIndex: Int? = null,
@@ -373,6 +379,14 @@ data class Page(
 ) {
     val isPdfBacked: Boolean
         get() = !pdfAssetPath.isNullOrBlank() && pdfPageIndex != null
+
+    fun effectiveSpacingMm(notebook: Notebook? = null): Float =
+        PaperSpacingConfig.effectiveSpacingMm(
+            template = template,
+            pageSpacingMm = spacingMm,
+            notebookLineSpacingMm = notebook?.defaultLineSpacingMm ?: PaperSpacingConfig.DEFAULT_RULED_MM,
+            notebookGridSpacingMm = notebook?.defaultGridSpacingMm ?: PaperSpacingConfig.DEFAULT_GRID_MM,
+        )
 
     val logicalWidthUnits: Float
         get() = PageRotationMath.effectiveDimensions(
