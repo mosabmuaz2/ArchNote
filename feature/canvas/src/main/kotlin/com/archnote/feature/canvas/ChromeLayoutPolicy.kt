@@ -243,4 +243,76 @@ object ChromeLayoutPolicy {
             penalty
         } ?: baseCandidates.first()
     }
+
+    /**
+     * Collision-free placement for the Floating Math Answer Pill right beside the `=` sign (or
+     * Lasso selection bounding box), avoiding the active Pen Dock, Top Bar, popovers, and system
+     * safe-drawing insets.
+     */
+    fun placeMathResultPill(
+        anchorRect: ScreenRect,
+        pillWidth: Float,
+        pillHeight: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        safeInsets: SafeInsetsPx,
+        exclusionRects: List<ScreenRect>,
+        gapPx: Float,
+        edgeMarginPx: Float,
+        clearancePx: Float,
+    ): ScreenRect {
+        val pw = pillWidth.coerceAtLeast(1f)
+        val ph = pillHeight.coerceAtLeast(1f)
+        val playLeft = safeInsets.left + edgeMarginPx
+        val playTop = safeInsets.top + edgeMarginPx
+        val playRight = (viewportWidth - safeInsets.right - edgeMarginPx).coerceAtLeast(playLeft + pw)
+        val playBottom = (viewportHeight - safeInsets.effectiveBottom - edgeMarginPx).coerceAtLeast(playTop + ph)
+        val maxX = (playRight - pw).coerceAtLeast(playLeft)
+        val maxY = (playBottom - ph).coerceAtLeast(playTop)
+
+        fun clamped(x: Float, y: Float): ScreenRect {
+            val cx = x.coerceIn(playLeft, maxX)
+            val cy = y.coerceIn(playTop, maxY)
+            return ScreenRect(cx, cy, cx + pw, cy + ph)
+        }
+
+        val centeredY = anchorRect.centerY - ph * 0.5f
+        val centeredX = anchorRect.centerX - pw * 0.5f
+        val baseCandidates = listOf(
+            clamped(anchorRect.right + gapPx, centeredY),
+            clamped(centeredX, anchorRect.bottom + gapPx),
+            clamped(centeredX, anchorRect.top - ph - gapPx),
+            clamped(anchorRect.left - pw - gapPx, centeredY),
+            clamped(centeredX, playTop),
+            clamped(centeredX, maxY),
+        )
+
+        val candidates = ArrayList<ScreenRect>(baseCandidates.size * 5)
+        candidates.addAll(baseCandidates)
+
+        for (base in baseCandidates) {
+            for (ex in exclusionRects) {
+                if (base.intersects(ex, clearancePx)) {
+                    candidates.add(clamped(base.left, ex.top - ph - clearancePx))
+                    candidates.add(clamped(base.left, ex.bottom + clearancePx))
+                    candidates.add(clamped(ex.left - pw - clearancePx, base.top))
+                    candidates.add(clamped(ex.right + clearancePx, base.top))
+                }
+            }
+        }
+
+        for (cand in candidates) {
+            if (exclusionRects.none { cand.intersects(it, clearancePx) }) {
+                return cand
+            }
+        }
+
+        return candidates.minByOrNull { cand ->
+            var penalty = 0f
+            for (ex in exclusionRects) {
+                penalty += cand.overlapArea(ex)
+            }
+            penalty
+        } ?: baseCandidates.first()
+    }
 }

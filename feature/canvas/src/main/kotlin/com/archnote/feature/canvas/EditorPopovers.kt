@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,6 +68,8 @@ import com.archnote.core.model.EraserSize
 import com.archnote.core.model.GraphiteHardness
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.LineStyle
+import com.archnote.core.model.MathAngleMode
+import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PenSlot
 import com.archnote.core.model.PressureSensitivity
@@ -536,6 +539,8 @@ fun PaperAndTemplatePopover(
 fun SelectionContextBar(
     hasColorableObjects: Boolean = true,
     singleTextBoxText: String? = null,
+    showCalculateAction: Boolean = false,
+    onCalculate: () -> Unit = {},
     onCopy: () -> Unit = {},
     onCut: () -> Unit = {},
     onDuplicate: () -> Unit = {},
@@ -566,6 +571,9 @@ fun SelectionContextBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            if (showCalculateAction) {
+                PillActionChip(label = "= Calc", selected = true, onClick = onCalculate)
+            }
             PillActionChip(label = "Copy", selected = false, onClick = onCopy)
             PillActionChip(label = "Cut", selected = false, onClick = onCut)
             PillActionChip(label = "Dup", selected = false, onClick = onDuplicate)
@@ -1114,4 +1122,96 @@ fun DimensionLabelDialog(
             }
         },
     )
+}
+
+@Composable
+fun MathControlsPopover(
+    autoSolverEnabled: Boolean,
+    angleMode: MathAngleMode,
+    modelStatus: MathModelStatus,
+    onToggleAutoSolver: (Boolean) -> Unit,
+    onSelectAngleMode: (MathAngleMode) -> Unit,
+    onDownloadModel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    val statusText = when (modelStatus) {
+        MathModelStatus.Ready -> "Ready Offline"
+        MathModelStatus.Downloading -> "Downloading…"
+        MathModelStatus.NotDownloaded -> "Not Downloaded"
+        is MathModelStatus.Error -> modelStatus.message
+    }
+    ArchNoteGlassSurface(
+        modifier = modifier.widthIn(min = 280.dp, max = 336.dp),
+        shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
+        surfaceColor = colors.surfacePopover,
+    ) {
+        Column(
+            modifier = Modifier.padding(ArchNoteSpacing.space4),
+            verticalArrangement = Arrangement.spacedBy(ArchNoteSpacing.space3),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Offline Math Solver", style = ArchNoteTypography.labelLarge, color = colors.onSurface)
+                Text(
+                    text = statusText,
+                    style = ArchNoteTypography.labelSmall,
+                    color = if (modelStatus == MathModelStatus.Ready) colors.primary else colors.onSurfaceVariant,
+                )
+            }
+
+            if (modelStatus != MathModelStatus.Ready) {
+                val isDownloading = modelStatus == MathModelStatus.Downloading
+                CompactChip(
+                    label = when {
+                        isDownloading -> "Downloading en-US (~20 MB)…"
+                        modelStatus is MathModelStatus.Error -> "Retry Model Download (~20 MB)"
+                        else -> "Download Offline Model (~20 MB)"
+                    },
+                    selected = !isDownloading,
+                    onClick = { if (!isDownloading) onDownloadModel() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Auto '=' Solver", style = ArchNoteTypography.bodyMedium, color = colors.onSurface)
+                    Text(
+                        text = "Write an expression ending with '='",
+                        style = ArchNoteTypography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = autoSolverEnabled,
+                    onCheckedChange = onToggleAutoSolver,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Trigonometry Angle Mode", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MathAngleMode.entries.forEach { mode ->
+                        CompactChip(
+                            label = if (mode == MathAngleMode.DEG) "DEG (Default)" else "RAD",
+                            selected = angleMode == mode,
+                            onClick = { onSelectAngleMode(mode) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

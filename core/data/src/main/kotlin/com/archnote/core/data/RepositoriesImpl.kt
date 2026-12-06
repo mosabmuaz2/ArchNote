@@ -40,6 +40,7 @@ import com.archnote.core.model.GraphiteHardness
 import com.archnote.core.model.Handedness
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.LineStyle
+import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
 import com.archnote.core.model.PaperType
@@ -416,6 +417,8 @@ class SettingsRepositoryImpl @Inject constructor(
         val ERASER_SIZE = stringPreferencesKey("eraser_size")
         val SCRIBBLE_TO_ERASE = booleanPreferencesKey("scribble_to_erase")
         val PRESSURE_SENSITIVITY = stringPreferencesKey("pressure_sensitivity")
+        val AUTO_MATH_SOLVER_ENABLED = booleanPreferencesKey("auto_math_solver_enabled")
+        val MATH_ANGLE_MODE = stringPreferencesKey("math_angle_mode")
     }
 
     override val settings: Flow<AppSettings> = context.archNoteDataStore.data.map { prefs ->
@@ -427,6 +430,8 @@ class SettingsRepositoryImpl @Inject constructor(
             eraserSize = enumOrDefault(prefs[Keys.ERASER_SIZE], EraserSize.STANDARD),
             pressureSensitivity = enumOrDefault(prefs[Keys.PRESSURE_SENSITIVITY], PressureSensitivity.NATURAL),
             scribbleToEraseEnabled = prefs[Keys.SCRIBBLE_TO_ERASE] ?: true,
+            autoMathSolverEnabled = prefs[Keys.AUTO_MATH_SOLVER_ENABLED] ?: true,
+            mathAngleMode = enumOrDefault(prefs[Keys.MATH_ANGLE_MODE], MathAngleMode.DEG),
         )
     }
 
@@ -456,6 +461,14 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setScribbleToErase(enabled: Boolean) {
         context.archNoteDataStore.edit { it[Keys.SCRIBBLE_TO_ERASE] = enabled }
+    }
+
+    override suspend fun setAutoMathSolverEnabled(enabled: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.AUTO_MATH_SOLVER_ENABLED] = enabled }
+    }
+
+    override suspend fun setMathAngleMode(mode: MathAngleMode) {
+        context.archNoteDataStore.edit { it[Keys.MATH_ANGLE_MODE] = mode.name }
     }
 }
 

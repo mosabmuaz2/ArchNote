@@ -61,6 +61,7 @@ dependencies {
     implementation(project(":core:domain"))
     implementation(project(":core:data"))
     implementation(project(":core:ink"))
+    implementation(project(":core:math"))
     implementation(project(":core:designsystem"))
     implementation(project(":feature:canvas"))
     implementation(project(":feature:library"))

@@ -23,6 +23,12 @@ data class ProjectedStrokeSample(
     val elapsedTimeMs: Long,
 )
 
+data class TimedStrokePoint(
+    val x: Float,
+    val y: Float,
+    val elapsedTimeMs: Long,
+)
+
 /**
  * Synthesizes immutable Ink [Stroke]s from parametric geometry or translated input batches
  * (PROJECT_SPEC §4.10, ADR-09).
@@ -193,6 +199,16 @@ object GeometryStrokeFactory {
         return List(inputs.size) { i ->
             inputs.populate(i, scratch)
             Point2D(scratch.x, scratch.y)
+        }
+    }
+
+    /** Returns all stroke input positions + elapsed timestamps in world coordinates. */
+    fun strokeTimedPoints(stroke: Stroke): List<TimedStrokePoint> {
+        val inputs = stroke.inputs
+        val scratch = StrokeInput()
+        return List(inputs.size) { i ->
+            inputs.populate(i, scratch)
+            TimedStrokePoint(scratch.x, scratch.y, scratch.elapsedTimeMillis)
         }
     }
 

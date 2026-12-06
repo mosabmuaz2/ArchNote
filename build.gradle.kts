@@ -54,6 +54,13 @@ tasks.register("verifyNoTelemetry") {
             "com.amplitude",
             "com.mixpanel",
         )
+        // Non-telemetry DI/JSON utility artifacts transitively required by ML Kit Digital Ink
+        val allowedMlKitUtilities = setOf(
+            "com.google.firebase:firebase-encoders",
+            "com.google.firebase:firebase-encoders-json",
+            "com.google.firebase:firebase-components",
+            "com.google.firebase:firebase-annotations",
+        )
         val appProject = project(":app")
         val violations = mutableListOf<String>()
         for (configName in listOf("debugRuntimeClasspath", "releaseRuntimeClasspath")) {
@@ -61,7 +68,9 @@ tasks.register("verifyNoTelemetry") {
             cfg.incoming.resolutionResult.allComponents.forEach { component ->
                 val mv = component.moduleVersion ?: return@forEach
                 val coord = "${mv.group}:${mv.name}"
-                if (forbidden.any { coord.startsWith(it) || mv.group.startsWith(it) }) {
+                if (coord !in allowedMlKitUtilities &&
+                    forbidden.any { coord.startsWith(it) || mv.group.startsWith(it) }
+                ) {
                     violations += "$configName -> $coord:${mv.version}"
                 }
             }

@@ -24,6 +24,8 @@ turbine = "1.2.0"
 androidxTestExt = "1.2.1"
 espresso = "3.6.1"
 robolectric = "4.14.1"
+mlkitDigitalInk = "19.0.0"
+mxparser = "6.1.0"
 
 [libraries]
 # Core Android / Kotlin
@@ -98,6 +100,10 @@ turbine = { module = "app.cash.turbine:turbine", version.ref = "turbine" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "androidxTestExt" }
 androidx-test-espresso-core = { module = "androidx.test.espresso:espresso-core", version.ref = "espresso" }
+
+# Offline Math & Handwriting Recognition (Phase 4A)
+mlkit-digital-ink = { module = "com.google.mlkit:digital-ink-recognition", version.ref = "mlkitDigitalInk" }
+mxparser = { module = "org.mariuszgromada.math:MathParser.org-mXparser", version.ref = "mxparser" }
 
 [bundles]
 ink-runtime = [

@@ -155,6 +155,19 @@ enum class PressureSensitivity(val label: String) {
 }
 
 @Serializable
+enum class MathAngleMode(val label: String) {
+    DEG("DEG"),
+    RAD("RAD"),
+}
+
+sealed interface MathModelStatus {
+    data object NotDownloaded : MathModelStatus
+    data object Downloading : MathModelStatus
+    data object Ready : MathModelStatus
+    data class Error(val message: String) : MathModelStatus
+}
+
+@Serializable
 enum class ActiveTool {
     PEN_SLOT_0,
     PEN_SLOT_1,
@@ -298,6 +311,8 @@ data class AppSettings(
     val eraserSize: EraserSize = EraserSize.STANDARD,
     val pressureSensitivity: PressureSensitivity = PressureSensitivity.NATURAL,
     val scribbleToEraseEnabled: Boolean = true,
+    val autoMathSolverEnabled: Boolean = true,
+    val mathAngleMode: MathAngleMode = MathAngleMode.DEG,
 )
 
 object SeedIds {

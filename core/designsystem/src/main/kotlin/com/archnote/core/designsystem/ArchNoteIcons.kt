@@ -697,4 +697,32 @@ object ArchNoteIcons {
             }
         }
     }
+
+    val MathEquals: ImageVector by lazy {
+        icon("MathEquals") {
+            strokePath(strokeWidth = 1.75f) {
+                moveTo(5f, 9f); horizontalLineTo(19f)
+                moveTo(5f, 15f); horizontalLineTo(19f)
+            }
+        }
+    }
+
+    val Close: ImageVector by lazy {
+        icon("Close") {
+            strokePath {
+                moveTo(6f, 6f); lineTo(18f, 18f)
+                moveTo(18f, 6f); lineTo(6f, 18f)
+            }
+        }
+    }
+
+    val Download: ImageVector by lazy {
+        icon("Download") {
+            strokePath {
+                moveTo(12f, 4.5f); verticalLineTo(15f)
+                moveTo(8f, 11f); lineTo(12f, 15f); lineTo(16f, 11f)
+                moveTo(5f, 16.5f); verticalLineTo(19f); horizontalLineTo(19f); verticalLineTo(16.5f)
+            }
+        }
+    }
 }

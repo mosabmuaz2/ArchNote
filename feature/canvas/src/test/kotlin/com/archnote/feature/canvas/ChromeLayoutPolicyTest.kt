@@ -137,4 +137,45 @@ class ChromeLayoutPolicyTest {
             }
         }
     }
+
+    @Test
+    fun mathResultPillPlacesBesideEqualsWithoutOverlappingDockOrTopBar() {
+        val bottomDock = ScreenRect(left = 680f, top = 1430f, right = 1880f, bottom = 1542f)
+        val exclusions = listOf(bottomDock, topBar)
+        val insets = SafeInsetsPx(top = 48f, bottom = 48f)
+
+        val eqCenter = ScreenRect(left = 600f, top = 600f, right = 680f, bottom = 650f)
+        val placedCenter = ChromeLayoutPolicy.placeMathResultPill(
+            anchorRect = eqCenter,
+            pillWidth = 360f,
+            pillHeight = 96f,
+            viewportWidth = vpW,
+            viewportHeight = vpH,
+            safeInsets = insets,
+            exclusionRects = exclusions,
+            gapPx = 28f,
+            edgeMarginPx = 24f,
+            clearancePx = 20f,
+        )
+        assertThat(placedCenter.left).isGreaterThan(eqCenter.right)
+        assertThat(placedCenter.intersects(bottomDock)).isFalse()
+        assertThat(placedCenter.intersects(topBar)).isFalse()
+
+        val eqNearBottomDock = ScreenRect(left = 1100f, top = 1360f, right = 1180f, bottom = 1410f)
+        val placedAvoidDock = ChromeLayoutPolicy.placeMathResultPill(
+            anchorRect = eqNearBottomDock,
+            pillWidth = 360f,
+            pillHeight = 96f,
+            viewportWidth = vpW,
+            viewportHeight = vpH,
+            safeInsets = insets,
+            exclusionRects = exclusions,
+            gapPx = 28f,
+            edgeMarginPx = 24f,
+            clearancePx = 20f,
+        )
+        assertThat(placedAvoidDock.intersects(bottomDock)).isFalse()
+        assertThat(placedAvoidDock.intersects(topBar)).isFalse()
+        assertThat(placedAvoidDock.bottom).isAtMost(vpH - insets.effectiveBottom)
+    }
 }

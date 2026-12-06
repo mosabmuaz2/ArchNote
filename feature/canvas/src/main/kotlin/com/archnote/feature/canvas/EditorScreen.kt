@@ -14,12 +14,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -39,6 +42,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -71,9 +75,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowWidthSizeClass
@@ -91,8 +97,10 @@ import com.archnote.core.ink.LocalTextureStore
 import com.archnote.core.model.ActiveTool
 import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.InkLayer
+import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.TextBoxDefaults
 import com.archnote.core.model.TextBoxFontStyle
+import com.archnote.core.model.WorkspaceMode
 import com.archnote.core.sketch.Point2D
 import com.archnote.core.sketch.Rect2D
 import kotlinx.coroutines.delay
@@ -329,6 +337,17 @@ fun EditorScreen(
                 viewportSizeHolder = viewportSizeHolder,
                 onCopyText = copyTextToSystemClipboard,
                 onCopyPng = copySelectionAsPng,
+            )
+            MathResultFloatingOverlay(
+                viewModel = viewModel,
+                cameraState = cameraState,
+                chromeBoundsRegistry = chromeBoundsRegistry,
+                viewportSizeHolder = viewportSizeHolder,
+            )
+            OfflineMathModelBannerOverlay(
+                viewModel = viewModel,
+                chromeHolder = chromeHolder,
+                chromeBoundsRegistry = chromeBoundsRegistry,
             )
 
             // Sibling 2: Paper-First Chrome Overlay (reads ONLY chromeState & ChromeStateHolder)
@@ -700,6 +719,7 @@ private fun EditorCanvasLayer(
             }
         },
         onStylusDown = {
+            viewModel.onCanvasStylusDown()
             val liveChrome = viewModel.chromeState.value
             if (liveChrome.editingTextBox != null && !liveChrome.isTextTool) {
                 viewModel.commitEditingTextBox()
@@ -1212,6 +1232,25 @@ private fun EditorChromeOverlay(
                             },
                         )
                     }
+                    TransientSurface.MathControls -> {
+                        MathControlsPopover(
+                            autoSolverEnabled = state.settings.autoMathSolverEnabled,
+                            angleMode = state.settings.mathAngleMode,
+                            modelStatus = state.mathModelStatus,
+                            onToggleAutoSolver = { enabled ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setAutoMathSolverEnabled(enabled)
+                            },
+                            onSelectAngleMode = { mode ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setMathAngleMode(mode)
+                            },
+                            onDownloadModel = {
+                                chromeHolder.onChromeInteraction()
+                                viewModel.downloadMathModel()
+                            },
+                        )
+                    }
                     TransientSurface.ImageInsert -> {
                         ImageInsertPopover(
                             onGalleryClick = onPickGallery,
@@ -1224,6 +1263,9 @@ private fun EditorChromeOverlay(
                         SelectionContextBar(
                             hasColorableObjects = summary?.hasColorableObjects ?: true,
                             singleTextBoxText = summary?.singleTextBoxText,
+                            showCalculateAction = state.workspaceMode == WorkspaceMode.ENGINEERING &&
+                                (summary?.hasInkStrokes == true),
+                            onCalculate = { viewModel.calculateSelectedStrokes() },
                             onCopy = { viewModel.copySelectionToInternalClipboard() },
                             onCut = { viewModel.cutSelection() },
                             onDuplicate = { viewModel.duplicateSelection() },
@@ -1265,6 +1307,7 @@ private fun EditorChromeOverlay(
             state = state,
             isPinned = isPinned,
             isStampPickerOpen = surface == TransientSurface.StampPicker,
+            isMathPopoverOpen = surface == TransientSurface.MathControls,
             isImagePickerOpen = surface == TransientSurface.ImageInsert,
             anchor = effectiveAnchor,
             isCompact = isCompact,
@@ -1317,6 +1360,9 @@ private fun EditorChromeOverlay(
             },
             onStampsClick = {
                 chromeHolder.toggleSurface(TransientSurface.StampPicker)
+            },
+            onMathClick = {
+                chromeHolder.toggleSurface(TransientSurface.MathControls)
             },
             onImageClick = {
                 viewModel.commitEditingTextBox()
@@ -1398,4 +1444,238 @@ internal fun Modifier.registerChromeBounds(
 
 private class ViewportSizeHolder {
     var size: IntSize by mutableStateOf(IntSize.Zero)
+}
+
+@Composable
+private fun MathResultFloatingOverlay(
+    viewModel: EditorViewModel,
+    cameraState: CameraState,
+    chromeBoundsRegistry: ChromeBoundsRegistry,
+    viewportSizeHolder: ViewportSizeHolder,
+) {
+    val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
+    val suggestion = chromeState.mathSuggestion ?: return
+    if (chromeState.editingTextBox != null || chromeState.croppingImage != null) return
+
+    val colors = LocalArchNoteColors.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val safeDrawingInsets = WindowInsets.safeDrawing
+    val imeInsets = WindowInsets.ime
+    val navInsets = WindowInsets.navigationBars
+    val gestureInsets = WindowInsets.mandatorySystemGestures
+    val safeInsetsPx = SafeInsetsPx(
+        left = safeDrawingInsets.getLeft(density, layoutDirection).toFloat(),
+        top = safeDrawingInsets.getTop(density).toFloat(),
+        right = safeDrawingInsets.getRight(density, layoutDirection).toFloat(),
+        bottom = maxOf(
+            safeDrawingInsets.getBottom(density),
+            navInsets.getBottom(density),
+            gestureInsets.getBottom(density),
+        ).toFloat(),
+        imeBottom = imeInsets.getBottom(density).toFloat(),
+    )
+
+    var pillSize by remember(suggestion.id) { mutableStateOf(IntSize.Zero) }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        ArchNoteGlassSurface(
+            modifier = Modifier
+                .onSizeChanged { pillSize = it }
+                .offset {
+                    val vp = viewportSizeHolder.size
+                    val tl = cameraState.worldToScreen(
+                        suggestion.anchorWorldRect.left,
+                        suggestion.anchorWorldRect.top,
+                    )
+                    val br = cameraState.worldToScreen(
+                        suggestion.anchorWorldRect.right,
+                        suggestion.anchorWorldRect.bottom,
+                    )
+                    val exclusions = chromeBoundsRegistry.exclusionRectsInCanvas(
+                        excludeKeys = setOf("math_result_pill", "active_text_editor"),
+                    ).map { ScreenRect(it.left, it.top, it.right, it.bottom) }
+
+                    val placed = with(density) {
+                        ChromeLayoutPolicy.placeMathResultPill(
+                            anchorRect = ScreenRect(tl.x, tl.y, br.x, br.y),
+                            pillWidth = pillSize.width.toFloat().coerceAtLeast(1f),
+                            pillHeight = pillSize.height.toFloat().coerceAtLeast(1f),
+                            viewportWidth = vp.width.toFloat().coerceAtLeast(120f),
+                            viewportHeight = vp.height.toFloat().coerceAtLeast(120f),
+                            safeInsets = safeInsetsPx,
+                            exclusionRects = exclusions,
+                            gapPx = 14.dp.toPx(),
+                            edgeMarginPx = 12.dp.toPx(),
+                            clearancePx = 10.dp.toPx(),
+                        )
+                    }
+                    IntOffset(placed.left.roundToInt(), placed.top.roundToInt())
+                }
+                .registerChromeBounds(chromeBoundsRegistry, "math_result_pill")
+                .height(48.dp),
+            shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+            surfaceColor = colors.surfacePopover,
+            elevation = 10.dp,
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 14.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clickable { viewModel.stampMathSuggestion() }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "${suggestion.expressionPreview} →",
+                        style = ArchNoteTypography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = suggestion.formattedResult,
+                        style = ArchNoteTypography.titleMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = colors.onSurface,
+                        maxLines = 1,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clickable { viewModel.stampMathSuggestion() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = ArchNoteIcons.Check,
+                        contentDescription = "Stamp math result",
+                        tint = colors.primary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clickable { viewModel.dismissMathSuggestion() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = ArchNoteIcons.Close,
+                        contentDescription = "Dismiss math result",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OfflineMathModelBannerOverlay(
+    viewModel: EditorViewModel,
+    chromeHolder: ChromeStateHolder,
+    chromeBoundsRegistry: ChromeBoundsRegistry,
+) {
+    val chromeState by viewModel.chromeState.collectAsStateWithLifecycle()
+    val status = chromeState.mathModelStatus
+    val visible = chromeState.workspaceMode == WorkspaceMode.ENGINEERING &&
+        chromeState.settings.autoMathSolverEnabled &&
+        status != MathModelStatus.Ready &&
+        !chromeState.isMathBannerDismissedForSession &&
+        chromeHolder.activeSurface == null &&
+        chromeHolder.dockVisibility == DockVisibility.VISIBLE &&
+        chromeState.editingTextBox == null &&
+        chromeState.croppingImage == null &&
+        chromeState.mathSuggestion == null &&
+        chromeState.transientMessage == null
+
+    if (!visible) return
+
+    val colors = LocalArchNoteColors.current
+    val isDownloading = status == MathModelStatus.Downloading
+    val statusLabel = when (status) {
+        MathModelStatus.NotDownloaded -> "Offline Math Solver (en-US, ~20 MB)"
+        MathModelStatus.Downloading -> "Downloading offline math model…"
+        is MathModelStatus.Error -> status.message
+        MathModelStatus.Ready -> ""
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        ArchNoteGlassSurface(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = ArchNoteSpacing.topBarHeight + ArchNoteSpacing.space3, start = 16.dp, end = 16.dp)
+                .registerChromeBounds(chromeBoundsRegistry, "math_model_banner"),
+            shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+            surfaceColor = colors.surfacePopover,
+            elevation = 8.dp,
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = ArchNoteIcons.MathEquals,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = statusLabel,
+                    style = ArchNoteTypography.labelMedium,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                )
+                if (!isDownloading) {
+                    val actionShape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+                    Row(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .background(colors.primaryContainer, actionShape)
+                            .border(1.dp, colors.primary, actionShape)
+                            .clickable { viewModel.downloadMathModel() }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = ArchNoteIcons.Download,
+                            contentDescription = null,
+                            tint = colors.onPrimaryContainer,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = if (status is MathModelStatus.Error) "Retry" else "Download",
+                            style = ArchNoteTypography.labelSmall,
+                            color = colors.onPrimaryContainer,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clickable { viewModel.dismissMathModelBanner() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = ArchNoteIcons.Close,
+                        contentDescription = "Dismiss offline math banner",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
 }

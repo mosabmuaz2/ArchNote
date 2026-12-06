@@ -70,6 +70,7 @@ fun FloatingPenDock(
     state: EditorChromeUiState,
     isPinned: Boolean,
     isStampPickerOpen: Boolean,
+    isMathPopoverOpen: Boolean = false,
     isImagePickerOpen: Boolean = false,
     anchor: DockAnchor,
     isCompact: Boolean,
@@ -82,6 +83,7 @@ fun FloatingPenDock(
     onRulerClick: () -> Unit,
     onLineStyleClick: () -> Unit,
     onStampsClick: () -> Unit,
+    onMathClick: () -> Unit = {},
     onImageClick: () -> Unit = {},
     onTextClick: () -> Unit = {},
     onQuickColorClick: (Int) -> Unit,
@@ -294,6 +296,13 @@ fun FloatingPenDock(
                     contentDesc = "Engineering stamps",
                     selected = isStampPickerOpen,
                     onClick = onStampsClick,
+                    modifier = dockItemPad,
+                )
+                DockIconButton(
+                    icon = ArchNoteIcons.MathEquals,
+                    contentDesc = "Offline math solver",
+                    selected = isMathPopoverOpen,
+                    onClick = onMathClick,
                     modifier = dockItemPad,
                 )
                 DockIconButton(

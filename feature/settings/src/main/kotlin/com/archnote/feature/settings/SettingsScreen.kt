@@ -37,11 +37,14 @@ import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.ArchNoteSpacing
 import com.archnote.core.designsystem.ArchNoteTypography
 import com.archnote.core.designsystem.LocalArchNoteColors
+import com.archnote.core.domain.MathModelManager
 import com.archnote.core.domain.SettingsRepository
 import com.archnote.core.model.AppSettings
 import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.EraserSize
 import com.archnote.core.model.Handedness
+import com.archnote.core.model.MathAngleMode
+import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.PressureSensitivity
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -53,6 +56,7 @@ import javax.inject.Inject
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
+    private val mathModelManager: MathModelManager,
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings> = settingsRepository.settings.stateIn(
@@ -60,6 +64,14 @@ class SettingsViewModel @Inject constructor(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = AppSettings(),
     )
+
+    val mathModelStatus: StateFlow<MathModelStatus> = mathModelManager.modelStatus
+
+    init {
+        viewModelScope.launch {
+            mathModelManager.refreshModelStatus()
+        }
+    }
 
     fun setHandedness(handedness: Handedness) = viewModelScope.launch {
         settingsRepository.setHandedness(handedness)
@@ -84,6 +96,18 @@ class SettingsViewModel @Inject constructor(
     fun setPressureSensitivity(sensitivity: PressureSensitivity) = viewModelScope.launch {
         settingsRepository.setPressureSensitivity(sensitivity)
     }
+
+    fun setAutoMathSolverEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setAutoMathSolverEnabled(enabled)
+    }
+
+    fun setMathAngleMode(mode: MathAngleMode) = viewModelScope.launch {
+        settingsRepository.setMathAngleMode(mode)
+    }
+
+    fun downloadMathModel() = viewModelScope.launch {
+        mathModelManager.downloadModel()
+    }
 }
 
 /**
@@ -96,6 +120,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.settings.collectAsStateWithLifecycle()
+    val mathModelStatus by viewModel.mathModelStatus.collectAsStateWithLifecycle()
     val colors = LocalArchNoteColors.current
 
     Box(
@@ -213,6 +238,102 @@ fun SettingsScreen(
                         checked = state.paperFollowsSystemNight,
                         onCheckedChange = viewModel::setPaperFollowsSystemNight,
                     )
+                }
+            }
+
+            SettingsCard(title = "Offline Math Solver") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto '=' math solver",
+                            style = ArchNoteTypography.bodyLarge,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = "Automatically evaluate handwritten expressions ending with '=' in Engineering & Math Mode.",
+                            style = ArchNoteTypography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.size(12.dp))
+                    Switch(
+                        checked = state.autoMathSolverEnabled,
+                        onCheckedChange = viewModel::setAutoMathSolverEnabled,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Trigonometry Angle Mode",
+                        style = ArchNoteTypography.bodyLarge,
+                        color = colors.onSurface,
+                    )
+                    SegmentedChoiceRow(
+                        options = listOf(
+                            MathAngleMode.DEG to "DEG (Degrees)",
+                            MathAngleMode.RAD to "RAD (Radians)",
+                        ),
+                        selected = state.mathAngleMode,
+                        onSelect = viewModel::setMathAngleMode,
+                    )
+                }
+
+                val modelStatusLabel = when (mathModelStatus) {
+                    MathModelStatus.NotDownloaded -> "Not Downloaded (~20 MB Wi-Fi download)"
+                    MathModelStatus.Downloading -> "Downloading en-US model…"
+                    MathModelStatus.Ready -> "Ready Offline"
+                    is MathModelStatus.Error -> (mathModelStatus as MathModelStatus.Error).message
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Offline Math Model (en-US)",
+                            style = ArchNoteTypography.bodyLarge,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = modelStatusLabel,
+                            style = ArchNoteTypography.bodyMedium,
+                            color = if (mathModelStatus == MathModelStatus.Ready) colors.primary else colors.onSurfaceVariant,
+                        )
+                    }
+                    if (mathModelStatus != MathModelStatus.Ready) {
+                        Spacer(Modifier.size(12.dp))
+                        val isDownloading = mathModelStatus == MathModelStatus.Downloading
+                        val btnShape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+                        Box(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(btnShape)
+                                .background(if (isDownloading) colors.desk else colors.primaryContainer)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isDownloading) colors.outlineHairline else colors.primary,
+                                    shape = btnShape,
+                                )
+                                .clickable(enabled = !isDownloading) { viewModel.downloadMathModel() }
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = when {
+                                    isDownloading -> "Downloading…"
+                                    mathModelStatus is MathModelStatus.Error -> "Retry"
+                                    else -> "Download"
+                                },
+                                style = ArchNoteTypography.labelMedium,
+                                color = if (isDownloading) colors.onSurfaceVariant else colors.onPrimaryContainer,
+                            )
+                        }
+                    }
                 }
             }
         }

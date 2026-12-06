@@ -35,6 +35,7 @@ dependencies {
     implementation(project(":core:sketch"))
     implementation(project(":core:domain"))
     implementation(project(":core:ink"))
+    implementation(project(":core:math"))
     implementation(project(":core:designsystem"))
 
     implementation(platform(libs.androidx.compose.bom))

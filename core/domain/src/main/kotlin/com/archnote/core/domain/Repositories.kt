@@ -4,6 +4,8 @@ import com.archnote.core.model.AppSettings
 import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.EraserSize
 import com.archnote.core.model.Handedness
+import com.archnote.core.model.MathAngleMode
+import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
 import com.archnote.core.model.PaperType
@@ -64,6 +66,14 @@ interface SettingsRepository {
     suspend fun setEraserSize(size: EraserSize)
     suspend fun setPressureSensitivity(sensitivity: PressureSensitivity)
     suspend fun setScribbleToErase(enabled: Boolean)
+    suspend fun setAutoMathSolverEnabled(enabled: Boolean)
+    suspend fun setMathAngleMode(mode: MathAngleMode)
+}
+
+interface MathModelManager {
+    val modelStatus: StateFlow<MathModelStatus>
+    suspend fun refreshModelStatus()
+    suspend fun downloadModel()
 }
 
 data class ImportedImageMedia(

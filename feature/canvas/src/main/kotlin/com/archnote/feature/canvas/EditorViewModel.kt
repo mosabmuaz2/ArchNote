@@ -50,6 +50,13 @@ import com.archnote.core.ink.StrokeCodec
 import com.archnote.core.ink.SpatialIndex
 import com.archnote.core.ink.StrokeEraserEngine
 import com.archnote.core.ink.TextBoxCanvasRenderer
+import com.archnote.core.math.EqualsSignDetector
+import com.archnote.core.math.MathRecognitionOutcome
+import com.archnote.core.math.MathStrokeGeometry
+import com.archnote.core.math.OfflineMathEngine
+import com.archnote.core.math.OfflineMathEvaluator
+import com.archnote.core.math.TimedInkPoint
+import com.archnote.core.math.TimedInkStroke
 import com.archnote.core.model.ActiveTool
 import com.archnote.core.model.AppSettings
 import com.archnote.core.model.BrushKind
@@ -65,6 +72,8 @@ import com.archnote.core.model.EraserSize
 import com.archnote.core.model.GraphiteHardness
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.LineStyle
+import com.archnote.core.model.MathAngleMode
+import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
 import com.archnote.core.model.PaperType
@@ -110,6 +119,7 @@ import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.collections.immutable.toPersistentList
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -150,6 +160,24 @@ data class SelectionSummaryUiInfo(
     val totalCount: Int,
     val hasColorableObjects: Boolean,
     val singleTextBoxText: String?,
+    val hasInkStrokes: Boolean = false,
+)
+
+enum class MathSuggestionSource {
+    AUTO_EQUALS,
+    LASSO_CALC,
+}
+
+@Immutable
+data class MathSuggestionUiState(
+    val id: String,
+    val source: MathSuggestionSource,
+    val rawExpression: String,
+    val expressionPreview: String,
+    val formattedResult: String,
+    val angleMode: MathAngleMode,
+    val anchorWorldRect: Rect2D,
+    val estimatedLineHeightUnits: Float,
 )
 
 /**
@@ -215,6 +243,9 @@ data class EditorChromeUiState(
     val transientMessage: String? = null,
     val isEditingDimensionLabel: Boolean = false,
     val isRulerVisible: Boolean = false,
+    val mathModelStatus: MathModelStatus = MathModelStatus.NotDownloaded,
+    val mathSuggestion: MathSuggestionUiState? = null,
+    val isMathBannerDismissedForSession: Boolean = false,
 ) {
     val activePenSlot: PenSlot?
         get() = when (activeTool) {
@@ -250,6 +281,8 @@ class EditorViewModel @Inject constructor(
     val textureStore: AppTextureBitmapStore,
     val brushRegistry: BrushRegistry,
     val displayInkMapper: DisplayInkMapper,
+    private val offlineMathEngine: OfflineMathEngine,
+    private val offlineMathEvaluator: OfflineMathEvaluator,
     @DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
     private val clock: Clock,
 ) : ViewModel() {
@@ -294,6 +327,7 @@ class EditorViewModel @Inject constructor(
     )
     private var penSlotsJob: Job? = null
     private var pendingPageInsertJob: Job? = null
+    private var autoMathJob: Job? = null
     private val slotWriteMutex = Mutex()
     private var pendingSlotWrites: Int = 0
 
@@ -320,7 +354,19 @@ class EditorViewModel @Inject constructor(
     init {
         observeSettings()
         observeInternalClipboard()
+        observeMathModelStatus()
         loadNotebook()
+    }
+
+    private fun observeMathModelStatus() {
+        viewModelScope.launch {
+            offlineMathEngine.modelStatus.collectLatest { status ->
+                _chromeState.update { it.copy(mathModelStatus = status) }
+            }
+        }
+        viewModelScope.launch {
+            offlineMathEngine.refreshModelStatus()
+        }
     }
 
     private fun observeInternalClipboard() {
@@ -433,7 +479,8 @@ class EditorViewModel @Inject constructor(
         if (maxStrokeZ >= nextZIndex) nextZIndex = maxStrokeZ + 1L
         textEditBefore = null
         editingTextBoxIsNew = false
-        _chromeState.update { it.copy(editingTextBox = null, editingTextSession = null) }
+        autoMathJob?.cancel()
+        _chromeState.update { it.copy(editingTextBox = null, editingTextSession = null, mathSuggestion = null) }
         _pageRenderState.update { it.copy(editingTextBoxId = null) }
         history.seed(content)
         if (_rulerState.value.visible) {
@@ -681,11 +728,15 @@ class EditorViewModel @Inject constructor(
         if (hideRuler) {
             _rulerState.value = _rulerState.value.copy(visible = false)
         }
+        if (nextMode == WorkspaceMode.STUDY) {
+            autoMathJob?.cancel()
+        }
         _chromeState.update {
             it.copy(
                 workspaceMode = nextMode,
                 activeTool = restoredTool,
                 isRulerVisible = if (nextMode == WorkspaceMode.STUDY) false else it.isRulerVisible,
+                mathSuggestion = if (nextMode == WorkspaceMode.STUDY) null else it.mathSuggestion,
             )
         }
         observePenSlots(nextMode)
@@ -844,6 +895,7 @@ class EditorViewModel @Inject constructor(
         isDraggingSelection = false
         lassoDragStartWorld = null
         lassoPolygonPoints.clear()
+        autoMathJob?.cancel()
         history.seed(PageContent())
         spatialIndex.rebuild(emptyList())
         if (_rulerState.value.visible) {
@@ -894,6 +946,7 @@ class EditorViewModel @Inject constructor(
                 croppingImage = null,
                 isEditingDimensionLabel = false,
                 isRulerVisible = false,
+                mathSuggestion = null,
             )
         }
         rebuildWetBrush()
@@ -1009,6 +1062,13 @@ class EditorViewModel @Inject constructor(
             strokes = previous.strokes.addAll(newInkStrokes),
         )
         commitMutation(page.id, previous, nextContent)
+        if (state.workspaceMode == WorkspaceMode.ENGINEERING &&
+            state.settings.autoMathSolverEnabled &&
+            layer == InkLayer.INK &&
+            state.mathModelStatus == MathModelStatus.Ready
+        ) {
+            scheduleAutoEqualsEvaluation(page.id, nextContent.strokes)
+        }
         return false
     }
 
@@ -1458,7 +1518,8 @@ class EditorViewModel @Inject constructor(
         val isNew = editingTextBoxIsNew
         textEditBefore = null
         editingTextBoxIsNew = false
-        _chromeState.update { it.copy(editingTextBox = null, editingTextSession = null) }
+        autoMathJob?.cancel()
+        _chromeState.update { it.copy(editingTextBox = null, editingTextSession = null, mathSuggestion = null) }
         _pageRenderState.update { it.copy(editingTextBoxId = null) }
 
         val page = activePage ?: return
@@ -1861,6 +1922,8 @@ class EditorViewModel @Inject constructor(
         eraseBeforeDrag = null
         val page = activePage ?: return
         if (before != null && erasedIdsInDrag.isNotEmpty()) {
+            autoMathJob?.cancel()
+            _chromeState.update { it.copy(mathSuggestion = null) }
             val after = before.copy(
                 strokes = before.strokes.filterNot { it.id in erasedIdsInDrag }.toPersistentList(),
                 shapes = before.shapes.filterNot { it.id in erasedIdsInDrag }.toPersistentList(),
@@ -1982,6 +2045,7 @@ class EditorViewModel @Inject constructor(
     private fun selectionSummaryFor(content: PageContent, ids: Set<String>): SelectionSummaryUiInfo? {
         if (ids.isEmpty()) return null
         val sCount = content.strokes.count { it.id in ids }
+        val hasInk = content.strokes.any { it.id in ids && it.layer == InkLayer.INK }
         val shCount = content.shapes.count { it.id in ids }
         val stCount = content.stamps.count { it.id in ids }
         val imCount = content.images.count { it.id in ids }
@@ -1993,6 +2057,7 @@ class EditorViewModel @Inject constructor(
             totalCount = total,
             hasColorableObjects = (sCount + shCount + stCount + tbMatched.size) > 0,
             singleTextBoxText = singleText,
+            hasInkStrokes = hasInk,
         )
     }
 
@@ -4018,6 +4083,8 @@ class EditorViewModel @Inject constructor(
 
     fun undo() {
         commitEditingTextBox()
+        autoMathJob?.cancel()
+        _chromeState.update { it.copy(mathSuggestion = null) }
         val page = activePage ?: return
         val before = history.current
         val after = history.undo() ?: return
@@ -4027,6 +4094,8 @@ class EditorViewModel @Inject constructor(
 
     fun redo() {
         commitEditingTextBox()
+        autoMathJob?.cancel()
+        _chromeState.update { it.copy(mathSuggestion = null) }
         val page = activePage ?: return
         val before = history.current
         val after = history.redo() ?: return
@@ -4056,6 +4125,308 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch {
             publishRenderState(after)
         }
+    }
+
+    // --- Offline Handwritten Math Solver (Phase 4A: Auto '=' + Lasso Calculate) ---
+
+    fun onCanvasStylusDown() {
+        autoMathJob?.cancel()
+        if (_chromeState.value.mathSuggestion != null) {
+            _chromeState.update { it.copy(mathSuggestion = null) }
+        }
+    }
+
+    fun downloadMathModel() {
+        viewModelScope.launch {
+            offlineMathEngine.downloadModel()
+        }
+    }
+
+    fun dismissMathModelBanner() {
+        _chromeState.update { it.copy(isMathBannerDismissedForSession = true) }
+    }
+
+    fun setAutoMathSolverEnabled(enabled: Boolean) {
+        if (!enabled) {
+            autoMathJob?.cancel()
+            _chromeState.update { it.copy(mathSuggestion = null) }
+        }
+        viewModelScope.launch {
+            settingsRepository.setAutoMathSolverEnabled(enabled)
+        }
+    }
+
+    fun toggleMathAngleMode() {
+        val next = if (_chromeState.value.settings.mathAngleMode == MathAngleMode.DEG) {
+            MathAngleMode.RAD
+        } else {
+            MathAngleMode.DEG
+        }
+        setMathAngleMode(next)
+    }
+
+    fun setMathAngleMode(mode: MathAngleMode) {
+        viewModelScope.launch {
+            settingsRepository.setMathAngleMode(mode)
+        }
+        val currentSuggestion = _chromeState.value.mathSuggestion ?: return
+        val reEvaluated = offlineMathEvaluator.evaluate(
+            rawExpression = currentSuggestion.rawExpression,
+            angleMode = mode,
+            requireOperator = currentSuggestion.source == MathSuggestionSource.AUTO_EQUALS,
+        ) ?: return
+        _chromeState.update {
+            it.copy(
+                mathSuggestion = currentSuggestion.copy(
+                    expressionPreview = reEvaluated.displayPreview,
+                    formattedResult = reEvaluated.formattedResult,
+                    angleMode = mode,
+                ),
+            )
+        }
+    }
+
+    fun dismissMathSuggestion() {
+        autoMathJob?.cancel()
+        _chromeState.update { it.copy(mathSuggestion = null) }
+    }
+
+    fun calculateSelectedStrokes() {
+        val state = _chromeState.value
+        if (state.workspaceMode != WorkspaceMode.ENGINEERING) return
+        if (state.mathModelStatus != MathModelStatus.Ready) {
+            showTransientMessage("Download offline math model in Math (=) or Settings")
+            return
+        }
+        val selectedIds = _pageRenderState.value.selectedStrokeIds
+        if (selectedIds.isEmpty()) {
+            showTransientMessage("Select handwritten math strokes first")
+            return
+        }
+        val selectedInk = history.current.strokes.filter { it.id in selectedIds && it.layer == InkLayer.INK }
+        if (selectedInk.isEmpty()) {
+            showTransientMessage("Select handwritten math strokes first")
+            return
+        }
+
+        val angleMode = state.settings.mathAngleMode
+        val pageId = activePage?.id ?: return
+        autoMathJob?.cancel()
+        autoMathJob = viewModelScope.launch {
+            val prepAndTimed = withContext(defaultDispatcher) {
+                val geometries = selectedInk.map { it.toMathGeometry() }
+                val prep = EqualsSignDetector.prepareLassoSelection(geometries) ?: return@withContext null
+                val byId = selectedInk.associateBy { it.id }
+                val primaryStrokes = prep.expressionStrokeIds.mapNotNull { byId[it] }
+                val primaryTimed = buildTimedInkStrokes(primaryStrokes)
+                val allTimed = if (prep.trailingEqualsIds.isNotEmpty()) {
+                    buildTimedInkStrokes(selectedInk)
+                } else {
+                    emptyList()
+                }
+                Triple(prep, primaryTimed, allTimed)
+            } ?: run {
+                showTransientMessage("No valid math expression recognized")
+                return@launch
+            }
+
+            val (prep, primaryTimed, allTimed) = prepAndTimed
+            var outcome = offlineMathEngine.recognizeAndEvaluate(
+                strokes = primaryTimed,
+                angleMode = angleMode,
+                requireOperator = false,
+            )
+            if (outcome is MathRecognitionOutcome.NoValidExpression && allTimed.isNotEmpty()) {
+                outcome = offlineMathEngine.recognizeAndEvaluate(
+                    strokes = allTimed,
+                    angleMode = angleMode,
+                    requireOperator = false,
+                )
+            }
+            if (activePage?.id != pageId) return@launch
+
+            when (outcome) {
+                is MathRecognitionOutcome.Success -> {
+                    clearSelection()
+                    val eval = outcome.result
+                    _chromeState.update {
+                        it.copy(
+                            mathSuggestion = MathSuggestionUiState(
+                                id = UuidV7.next(clock.nowMillis()),
+                                source = MathSuggestionSource.LASSO_CALC,
+                                rawExpression = eval.rawExpression,
+                                expressionPreview = eval.displayPreview,
+                                formattedResult = eval.formattedResult,
+                                angleMode = eval.angleMode,
+                                anchorWorldRect = prep.selectionBounds,
+                                estimatedLineHeightUnits = prep.estimatedLineHeightUnits,
+                            ),
+                        )
+                    }
+                }
+                MathRecognitionOutcome.ModelNotDownloaded -> {
+                    showTransientMessage("Download offline math model in Math (=) or Settings")
+                }
+                MathRecognitionOutcome.NoValidExpression, is MathRecognitionOutcome.Error -> {
+                    showTransientMessage("No valid math expression recognized")
+                }
+            }
+        }
+    }
+
+    fun stampMathSuggestion() {
+        val suggestion = _chromeState.value.mathSuggestion ?: return
+        val page = activePage ?: return
+        val state = _chromeState.value
+        commitEditingTextBox()
+
+        val rawColor = state.activePenSlot?.colorArgb
+            ?: state.penSlots.firstOrNull()?.colorArgb
+            ?: ArchNoteInkPalette.INK_BLACK
+        val trueColor = if (rawColor == ArchNoteInkPalette.HIGHLIGHT_LEMON) ArchNoteInkPalette.INK_BLACK else rawColor
+
+        val fontSizeUnits = (suggestion.estimatedLineHeightUnits * 0.72f)
+            .coerceIn(TextBoxDefaults.ptToUnits(12f), TextBoxDefaults.ptToUnits(42f))
+        val text = suggestion.formattedResult
+        val estimatedWidth = (text.length.coerceAtLeast(1) * fontSizeUnits * 0.68f +
+            2f * TextBoxCanvasRenderer.INNER_PADDING_UNITS + 36f)
+            .coerceIn(110f, (page.widthUnits * 0.65f).coerceAtLeast(140f))
+        val measuredHeight = TextBoxCanvasRenderer.measureHeightUnits(
+            text = text,
+            boxWidthUnits = estimatedWidth,
+            fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
+            fontSizeUnits = fontSizeUnits,
+            alignment = TextBoxAlignment.LEFT,
+            directionMode = TextBoxDirectionMode.LTR,
+        )
+
+        val anchor = suggestion.anchorWorldRect
+        val preferRightX = anchor.right + 25f
+        val maxPageX = (page.widthUnits - estimatedWidth - 24f).coerceAtLeast(24f)
+        val maxPageY = (page.heightUnits - measuredHeight - 24f).coerceAtLeast(24f)
+        val (x, y) = if (preferRightX <= maxPageX) {
+            preferRightX to (anchor.centerY - measuredHeight * 0.5f).coerceIn(24f, maxPageY)
+        } else {
+            anchor.left.coerceIn(24f, maxPageX) to (anchor.bottom + 20f).coerceIn(24f, maxPageY)
+        }
+
+        val now = clock.nowMillis()
+        val z = nextZIndex++
+        val placed = rebuildTextBox(
+            box = TextBox(
+                id = UuidV7.next(now + z),
+                zIndex = z,
+                bounds = ImmutableBox.fromTwoPoints(
+                    ImmutableVec(x, y),
+                    ImmutableVec(x + estimatedWidth, y + measuredHeight),
+                ),
+                x = x,
+                y = y,
+                width = estimatedWidth,
+                height = measuredHeight,
+                rotationDeg = 0f,
+                text = text,
+                fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
+                fontSizeUnits = fontSizeUnits,
+                trueColorArgb = trueColor,
+                alignment = TextBoxAlignment.LEFT,
+                directionMode = TextBoxDirectionMode.LTR,
+                updatedAt = now,
+            ),
+            frame = TextBoxFrame(x, y, estimatedWidth, measuredHeight, 0f),
+            now = now,
+        )
+
+        val before = history.current
+        val after = before.copy(textBoxes = before.textBoxes.add(placed))
+        _chromeState.update { it.copy(mathSuggestion = null) }
+        commitMutation(page.id, before, after)
+    }
+
+    private fun scheduleAutoEqualsEvaluation(
+        pageId: String,
+        allStrokes: List<InkStroke>,
+    ) {
+        autoMathJob?.cancel()
+        val inkOnly = allStrokes.filter { it.layer == InkLayer.INK }
+        if (inkOnly.size < 3) return
+
+        autoMathJob = viewModelScope.launch {
+            delay(600L)
+            val currentState = _chromeState.value
+            if (activePage?.id != pageId ||
+                currentState.workspaceMode != WorkspaceMode.ENGINEERING ||
+                !currentState.settings.autoMathSolverEnabled
+            ) {
+                return@launch
+            }
+
+            val detectedAndTimed = withContext(defaultDispatcher) {
+                val geometries = inkOnly.map { it.toMathGeometry() }
+                val detected = EqualsSignDetector.detectTrailingEquals(geometries) ?: return@withContext null
+                val byId = inkOnly.associateBy { it.id }
+                val exprStrokes = detected.expressionStrokeIds.mapNotNull { byId[it] }
+                if (exprStrokes.isEmpty()) return@withContext null
+                detected to buildTimedInkStrokes(exprStrokes)
+            } ?: return@launch
+
+            val (detected, timedStrokes) = detectedAndTimed
+            val angleMode = _chromeState.value.settings.mathAngleMode
+            val outcome = offlineMathEngine.recognizeAndEvaluate(
+                strokes = timedStrokes,
+                angleMode = angleMode,
+                requireOperator = true,
+            )
+            if (activePage?.id != pageId || _chromeState.value.workspaceMode != WorkspaceMode.ENGINEERING) {
+                return@launch
+            }
+            if (outcome is MathRecognitionOutcome.Success) {
+                val eval = outcome.result
+                _chromeState.update {
+                    it.copy(
+                        mathSuggestion = MathSuggestionUiState(
+                            id = UuidV7.next(clock.nowMillis()),
+                            source = MathSuggestionSource.AUTO_EQUALS,
+                            rawExpression = eval.rawExpression,
+                            expressionPreview = eval.displayPreview,
+                            formattedResult = eval.formattedResult,
+                            angleMode = eval.angleMode,
+                            anchorWorldRect = detected.equalsBounds,
+                            estimatedLineHeightUnits = detected.estimatedLineHeightUnits,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun InkStroke.toMathGeometry(): MathStrokeGeometry {
+        val pts = GeometryStrokeFactory.strokeInputPoints(stroke)
+        return MathStrokeGeometry(
+            id = id,
+            points = pts,
+            bounds = Rect2D(bounds.xMin, bounds.yMin, bounds.xMax, bounds.yMax),
+            createdAtMs = createdAt,
+        )
+    }
+
+    private fun buildTimedInkStrokes(strokes: List<InkStroke>): List<TimedInkStroke> {
+        var timeOffsetMs = 0L
+        val result = ArrayList<TimedInkStroke>(strokes.size)
+        for (inkStroke in strokes) {
+            val rawPts = GeometryStrokeFactory.strokeTimedPoints(inkStroke.stroke)
+            if (rawPts.isEmpty()) continue
+            val pts = ArrayList<TimedInkPoint>(rawPts.size)
+            var maxElapsed = 0L
+            for (p in rawPts) {
+                val t = p.elapsedTimeMs.coerceAtLeast(0L)
+                if (t > maxElapsed) maxElapsed = t
+                pts.add(TimedInkPoint(p.x, p.y, timeOffsetMs + t))
+            }
+            timeOffsetMs += maxElapsed + 60L
+            result.add(TimedInkStroke(pts))
+        }
+        return result
     }
 
     private fun defaultSizeFor(kind: BrushKind): Float = when (kind) {
