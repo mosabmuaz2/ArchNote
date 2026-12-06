@@ -162,7 +162,8 @@ object GeometryStrokeFactory {
         brushRegistry: BrushRegistry,
     ): List<Stroke> = polylines.mapNotNull { poly ->
         if (poly.points.size < 2) return@mapNotNull null
-        val effectiveStyle = if (poly.widthMultiplier < 0.9f) LineStyle.SOLID else lineStyle
+        val effectiveStyle = poly.lineStyleOverride
+            ?: if (poly.widthMultiplier < 0.9f) LineStyle.SOLID else lineStyle
         val size = (baseSizeUnits * poly.widthMultiplier).coerceAtLeast(1.8f)
         val brush = brushRegistry.createBrush(
             kind = brushKind,

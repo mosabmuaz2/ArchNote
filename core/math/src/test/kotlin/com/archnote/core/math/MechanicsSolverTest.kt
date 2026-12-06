@@ -20,7 +20,7 @@ class MechanicsSolverTest {
         assertThat(solved.fx).isWithin(1e-4).of(86.6025)
         assertThat(solved.fy).isWithin(1e-9).of(50.0)
         assertThat(solved.formatSummaryText()).contains("F = 100 N, α = 30°")
-        assertThat(solved.formatSummaryText()).contains("Fx = 86.6025 N")
+        assertThat(solved.formatSummaryText()).contains("Fx = 86.6 N")
         assertThat(solved.formatSummaryText()).contains("Fy = 50 N")
     }
 

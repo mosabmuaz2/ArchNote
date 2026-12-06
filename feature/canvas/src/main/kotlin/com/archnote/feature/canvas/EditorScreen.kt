@@ -1263,17 +1263,22 @@ private fun EditorChromeOverlay(
                     TransientSurface.TriangleHelper -> {
                         TriangleHelperPopover(
                             angleMode = state.settings.mathAngleMode,
+                            outputMode = state.settings.triangleLabelOutputMode,
+                            onSelectOutputMode = { mode ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setTriangleLabelOutputMode(mode)
+                            },
                             onToggleAngleMode = {
                                 chromeHolder.onChromeInteraction()
                                 viewModel.toggleMathAngleMode()
                             },
-                            onInsertForce = { res, includeSketch ->
+                            onInsertForce = { res, outputMode ->
                                 chromeHolder.dismissSurface()
-                                viewModel.insertForceHelperResult(res, includeSketch, getViewportCenterWorld())
+                                viewModel.insertForceHelperResult(res, outputMode, getViewportCenterWorld())
                             },
-                            onInsertTriangle = { res, includeSketch ->
+                            onInsertTriangle = { res, outputMode ->
                                 chromeHolder.dismissSurface()
-                                viewModel.insertTriangleHelperResult(res, includeSketch, getViewportCenterWorld())
+                                viewModel.insertTriangleHelperResult(res, outputMode, getViewportCenterWorld())
                             },
                         )
                     }

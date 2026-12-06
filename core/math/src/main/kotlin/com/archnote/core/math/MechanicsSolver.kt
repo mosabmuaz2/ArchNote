@@ -1,6 +1,8 @@
 package com.archnote.core.math
 
 import com.archnote.core.model.MathAngleMode
+import java.math.BigDecimal
+import java.math.RoundingMode
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
@@ -31,10 +33,10 @@ data class ForceDecompositionResult(
     fun angleSymbol(): String = if (angleMode == MathAngleMode.DEG) "°" else " rad"
 
     fun formatSummaryText(): String {
-        val fStr = MathExpressionSanitizer.formatResult(magnitudeF) ?: "0"
-        val fxStr = MathExpressionSanitizer.formatResult(fx) ?: "0"
-        val fyStr = MathExpressionSanitizer.formatResult(fy) ?: "0"
-        val aStr = MathExpressionSanitizer.formatResult(displayAngle()) ?: "0"
+        val fStr = MechanicsSolver.formatDiagramValue(magnitudeF)
+        val fxStr = MechanicsSolver.formatDiagramValue(fx)
+        val fyStr = MechanicsSolver.formatDiagramValue(fy)
+        val aStr = MechanicsSolver.formatDiagramValue(displayAngle())
         val u = unit.suffix
         val angU = angleSymbol()
         return "F = $fStr$u, α = $aStr$angU\nFx = $fxStr$u\nFy = $fyStr$u"
@@ -64,12 +66,12 @@ data class RightTriangleResult(
     fun angleSymbol(): String = if (angleMode == MathAngleMode.DEG) "°" else " rad"
 
     fun formatSummaryText(): String {
-        val aStr = MathExpressionSanitizer.formatResult(a) ?: "0"
-        val bStr = MathExpressionSanitizer.formatResult(b) ?: "0"
-        val cStr = MathExpressionSanitizer.formatResult(c) ?: "0"
-        val alStr = MathExpressionSanitizer.formatResult(alphaDisplay()) ?: "0"
-        val beStr = MathExpressionSanitizer.formatResult(betaDisplay()) ?: "0"
-        val areaStr = MathExpressionSanitizer.formatResult(area) ?: "0"
+        val aStr = MechanicsSolver.formatDiagramValue(a)
+        val bStr = MechanicsSolver.formatDiagramValue(b)
+        val cStr = MechanicsSolver.formatDiagramValue(c)
+        val alStr = MechanicsSolver.formatDiagramValue(alphaDisplay())
+        val beStr = MechanicsSolver.formatDiagramValue(betaDisplay())
+        val areaStr = MechanicsSolver.formatDiagramValue(area)
         val angU = angleSymbol()
         return "a = $aStr, b = $bStr, c = $cStr\nα = $alStr$angU, β = $beStr$angU\nA = $areaStr"
     }
@@ -281,6 +283,20 @@ object MechanicsSolver {
                 angleMode = angleMode,
             ),
         )
+    }
+
+    /**
+     * Engineering-note number formatter: rounds to at most 2 decimal places and strips trailing `.0`
+     * (e.g. `35.3553` -> `"35.36"`, `50.0` -> `"50"`, `-0.0` -> `"0"`).
+     */
+    fun formatDiagramValue(value: Double): String {
+        if (!value.isFinite()) return "0"
+        val cleaned = if (abs(value) < 0.005) 0.0 else value
+        val bd = BigDecimal.valueOf(cleaned)
+            .setScale(2, RoundingMode.HALF_UP)
+            .stripTrailingZeros()
+        val str = bd.toPlainString()
+        return if (str == "-0") "0" else str
     }
 
     private fun cleanZero(v: Double): Double = if (abs(v) < EPS) 0.0 else v

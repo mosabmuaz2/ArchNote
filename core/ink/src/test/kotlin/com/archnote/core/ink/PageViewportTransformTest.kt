@@ -493,4 +493,53 @@ class PageViewportTransformTest {
             }
         }
     }
+
+    @Test
+    fun forceDiagramLabelsStayLockedOneToOneWithPageViewportTransformAcrossZoomAndPan() {
+        val anchor = Point2D(1050f, 1485f)
+        val params = StampParams(
+            diagramWidthUnits = 600f,
+            diagramHeightUnits = 450f,
+            diagramSignX = 1f,
+            diagramSignY = -1f,
+            showEdgeLabels = true,
+            labelHypotenuse = "F = 50 N",
+            labelHorizontal = "Fx = 35.36 N",
+            labelVertical = "Fy = 35.36 N",
+            labelAlpha = "α = 45°",
+        )
+        val labels = StampLibrary.worldLabels(
+            kind = StampKind.FORCE_DIAGRAM,
+            anchor = anchor,
+            rotationDeg = 30f,
+            scale = 1.25f,
+            mirrored = true,
+            params = params,
+        )
+        assertThat(labels).hasSize(4)
+
+        val pxPerUnit = 290f / 254f
+        for (zoom in listOf(0.5f, 1.0f, 2.5f, 5.0f)) {
+            val transform = PageViewportTransform(
+                pageLeftPx = -420f,
+                pageTopPx = 180f,
+                pxPerUnit = pxPerUnit,
+                zoom = zoom,
+            )
+            for (lbl in labels) {
+                val projected = transform.projectStampLabelScreen(
+                    worldX = lbl.position.x,
+                    worldY = lbl.position.y,
+                    dragOffsetWorldX = 45f,
+                    dragOffsetWorldY = -30f,
+                )
+                val expected = transform.worldToScreen(
+                    wx = lbl.position.x + 45f,
+                    wy = lbl.position.y - 30f,
+                )
+                assertThat(projected.x).isWithin(0.5f).of(expected.x)
+                assertThat(projected.y).isWithin(0.5f).of(expected.y)
+            }
+        }
+    }
 }

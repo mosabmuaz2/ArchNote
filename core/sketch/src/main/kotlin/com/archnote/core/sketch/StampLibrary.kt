@@ -15,6 +15,7 @@ import kotlin.math.sin
 data class StampPolyline(
     val points: List<Point2D>,
     val widthMultiplier: Float = 1.0f,
+    val lineStyleOverride: LineStyle? = null,
 )
 
 data class StampTextLabel(
@@ -23,6 +24,7 @@ data class StampTextLabel(
     val rotationDeg: Float,
     val fontSizeUnits: Float,
     val isInteractiveLabel: Boolean = false,
+    val useHighContrastColor: Boolean = false,
 )
 
 enum class StampHandleKind {
@@ -129,6 +131,8 @@ object StampLibrary {
         StampKind.MASSLINIE -> buildMasslinie(scale, mirrored, params)
         StampKind.AXES -> buildAxes(scale, params, includeGlyphVectors = forPreviewTile)
         StampKind.SCHNITT -> buildSchnitt(scale)
+        StampKind.FORCE_DIAGRAM -> ForceTriangleDiagramGeometry.buildForcePolylines(scale, params)
+        StampKind.RIGHT_TRIANGLE_DIAGRAM -> ForceTriangleDiagramGeometry.buildRightTrianglePolylines(scale, params)
     }
 
     fun localPolylines(kind: StampKind): List<StampPolyline> =
@@ -294,6 +298,22 @@ object StampLibrary {
                 }
                 out
             }
+            StampKind.FORCE_DIAGRAM -> ForceTriangleDiagramGeometry.buildWorldLabels(
+                isForceDiagram = true,
+                anchor = anchor,
+                rotationDeg = rotationDeg,
+                scale = scale,
+                mirrored = mirrored,
+                params = params,
+            )
+            StampKind.RIGHT_TRIANGLE_DIAGRAM -> ForceTriangleDiagramGeometry.buildWorldLabels(
+                isForceDiagram = false,
+                anchor = anchor,
+                rotationDeg = rotationDeg,
+                scale = scale,
+                mirrored = mirrored,
+                params = params,
+            )
             else -> emptyList()
         }
     }

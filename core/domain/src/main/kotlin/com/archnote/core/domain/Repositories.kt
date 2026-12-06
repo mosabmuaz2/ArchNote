@@ -6,6 +6,7 @@ import com.archnote.core.model.EraserSize
 import com.archnote.core.model.Handedness
 import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathModelStatus
+import com.archnote.core.model.TriangleLabelOutputMode
 import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
 import com.archnote.core.model.PaperType
@@ -69,6 +70,7 @@ interface SettingsRepository {
     suspend fun setScribbleToErase(enabled: Boolean)
     suspend fun setAutoMathSolverEnabled(enabled: Boolean)
     suspend fun setMathAngleMode(mode: MathAngleMode)
+    suspend fun setTriangleLabelOutputMode(mode: TriangleLabelOutputMode)
 }
 
 interface MathModelManager {

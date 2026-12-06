@@ -57,6 +57,8 @@ import com.archnote.core.math.MathRecognitionOutcome
 import com.archnote.core.math.MathStrokeGeometry
 import com.archnote.core.math.OfflineMathEngine
 import com.archnote.core.math.OfflineMathEvaluator
+import android.util.Log
+import com.archnote.core.math.MechanicsSolver
 import com.archnote.core.math.RightTriangleResult
 import com.archnote.core.math.TimedInkPoint
 import com.archnote.core.math.TimedInkStroke
@@ -89,10 +91,12 @@ import com.archnote.core.model.TextBoxAlignment
 import com.archnote.core.model.TextBoxDefaults
 import com.archnote.core.model.TextBoxDirectionMode
 import com.archnote.core.model.TextBoxFontStyle
+import com.archnote.core.model.TriangleLabelOutputMode
 import com.archnote.core.model.WorkspaceMode
 import com.archnote.core.model.WorldUnits
 import com.archnote.core.sketch.BidiTextHelper
 import com.archnote.core.sketch.ClipboardEngine
+import com.archnote.core.sketch.ForceTriangleDiagramGeometry
 import com.archnote.core.sketch.ImageCrop
 import com.archnote.core.sketch.ImageFrame
 import com.archnote.core.sketch.ImageGeometry
@@ -112,6 +116,7 @@ import com.archnote.core.sketch.StampLibrary
 import com.archnote.core.sketch.StampTransformState
 import com.archnote.core.sketch.TextBoxFrame
 import com.archnote.core.sketch.TextBoxGeometry
+import com.archnote.core.sketch.TriangleLabelColorPolicy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Base64
@@ -122,6 +127,7 @@ import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.collections.immutable.toPersistentList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -618,6 +624,7 @@ class EditorViewModel @Inject constructor(
                 .toImmutableList()
             val stampLabelsList = content.stamps.flatMap { stamp ->
                 val displayColorArgb = displayInkMapper.mapColor(stamp.trueColorArgb, paper, InkLayer.INK)
+                val contrastColorArgb = TriangleLabelColorPolicy.displayLabelColorFor(stamp.trueColorArgb, paper)
                 StampLibrary.worldLabels(
                     kind = stamp.kind,
                     anchor = stamp.anchor,
@@ -633,7 +640,7 @@ class EditorViewModel @Inject constructor(
                         worldY = lbl.position.y,
                         rotationDeg = lbl.rotationDeg,
                         fontSizeUnits = lbl.fontSizeUnits,
-                        colorArgb = displayColorArgb,
+                        colorArgb = if (lbl.useHighContrastColor) contrastColorArgb else displayColorArgb,
                         isInteractiveLabel = lbl.isInteractiveLabel,
                     )
                 }
@@ -3281,6 +3288,7 @@ class EditorViewModel @Inject constructor(
                 cur.strokes
             }
             val displayColorArgb = displayInkMapper.mapColor(updated.trueColorArgb, cur.effectivePaper, InkLayer.INK)
+            val contrastColorArgb = TriangleLabelColorPolicy.displayLabelColorFor(updated.trueColorArgb, cur.effectivePaper)
             val updatedLabels = StampLibrary.worldLabels(
                 kind = updated.kind,
                 anchor = updated.anchor,
@@ -3296,7 +3304,7 @@ class EditorViewModel @Inject constructor(
                     worldY = lbl.position.y,
                     rotationDeg = lbl.rotationDeg,
                     fontSizeUnits = lbl.fontSizeUnits,
-                    colorArgb = displayColorArgb,
+                    colorArgb = if (lbl.useHighContrastColor) contrastColorArgb else displayColorArgb,
                     isInteractiveLabel = lbl.isInteractiveLabel,
                 )
             }
@@ -4220,6 +4228,12 @@ class EditorViewModel @Inject constructor(
         setMathAngleMode(next)
     }
 
+    fun setTriangleLabelOutputMode(mode: TriangleLabelOutputMode) {
+        viewModelScope.launch {
+            settingsRepository.setTriangleLabelOutputMode(mode)
+        }
+    }
+
     fun setMathAngleMode(mode: MathAngleMode) {
         viewModelScope.launch {
             settingsRepository.setMathAngleMode(mode)
@@ -4275,73 +4289,80 @@ class EditorViewModel @Inject constructor(
         syncPageVariablesFromTextBoxes(pageId, snapshot.textBoxes)
         autoMathJob?.cancel()
         autoMathJob = viewModelScope.launch {
-            val prepAndTimed = withContext(defaultDispatcher) {
-                val geometries = selectedInk.map { it.toMathGeometry() }
-                val prep = EqualsSignDetector.prepareLassoSelection(geometries) ?: return@withContext null
-                val byId = selectedInk.associateBy { it.id }
-                val primaryStrokes = prep.expressionStrokeIds.mapNotNull { byId[it] }
-                val primaryTimed = buildTimedInkStrokes(primaryStrokes)
-                val allTimed = if (prep.trailingEqualsIds.isNotEmpty()) {
-                    buildTimedInkStrokes(selectedInk)
-                } else {
-                    emptyList()
+            try {
+                val prepAndTimed = withContext(defaultDispatcher) {
+                    val geometries = selectedInk.map { it.toMathGeometry() }
+                    val prep = EqualsSignDetector.prepareLassoSelection(geometries) ?: return@withContext null
+                    val byId = selectedInk.associateBy { it.id }
+                    val primaryStrokes = prep.expressionStrokeIds.mapNotNull { byId[it] }
+                    val primaryTimed = buildTimedInkStrokes(primaryStrokes)
+                    val allTimed = if (prep.trailingEqualsIds.isNotEmpty()) {
+                        buildTimedInkStrokes(selectedInk)
+                    } else {
+                        emptyList()
+                    }
+                    val unselectedInk = snapshot.strokes.filter { it.layer == InkLayer.INK && it.id !in selectedIds }
+                    val aboveAssignments = collectAssignmentLinesAbove(
+                        inkStrokes = unselectedInk,
+                        aboveY = prep.selectionBounds.top,
+                        excludeIds = selectedIds,
+                    )
+                    Tuple4(prep, primaryTimed, allTimed, aboveAssignments)
+                } ?: run {
+                    showTransientMessage("No valid math expression recognized")
+                    return@launch
                 }
-                val unselectedInk = snapshot.strokes.filter { it.layer == InkLayer.INK && it.id !in selectedIds }
-                val aboveAssignments = collectAssignmentLinesAbove(
-                    inkStrokes = unselectedInk,
-                    aboveY = prep.selectionBounds.top,
-                    excludeIds = selectedIds,
-                )
-                Tuple4(prep, primaryTimed, allTimed, aboveAssignments)
-            } ?: run {
-                showTransientMessage("No valid math expression recognized")
-                return@launch
-            }
 
-            val (prep, primaryTimed, allTimed, aboveAssignments) = prepAndTimed
-            var outcome = offlineMathEngine.recognizeAndEvaluateForPage(
-                pageId = pageId,
-                strokes = primaryTimed,
-                angleMode = angleMode,
-                requireOperator = false,
-                assignmentLinesAbove = aboveAssignments,
-            )
-            if (outcome is MathRecognitionOutcome.NoValidExpression && allTimed.isNotEmpty()) {
-                outcome = offlineMathEngine.recognizeAndEvaluateForPage(
+                val (prep, primaryTimed, allTimed, aboveAssignments) = prepAndTimed
+                var outcome = offlineMathEngine.recognizeAndEvaluateForPage(
                     pageId = pageId,
-                    strokes = allTimed,
+                    strokes = primaryTimed,
                     angleMode = angleMode,
                     requireOperator = false,
+                    assignmentLinesAbove = aboveAssignments,
                 )
-            }
-            if (activePage?.id != pageId) return@launch
+                if (outcome is MathRecognitionOutcome.NoValidExpression && allTimed.isNotEmpty()) {
+                    outcome = offlineMathEngine.recognizeAndEvaluateForPage(
+                        pageId = pageId,
+                        strokes = allTimed,
+                        angleMode = angleMode,
+                        requireOperator = false,
+                    )
+                }
+                if (activePage?.id != pageId) return@launch
 
-            when (outcome) {
-                is MathRecognitionOutcome.Success -> {
-                    clearSelection()
-                    val eval = outcome.result
-                    _chromeState.update {
-                        it.copy(
-                            mathSuggestion = MathSuggestionUiState(
-                                id = UuidV7.next(clock.nowMillis()),
-                                source = MathSuggestionSource.LASSO_CALC,
-                                rawExpression = eval.rawExpression,
-                                expressionPreview = eval.displayPreview,
-                                formattedResult = eval.formattedResult,
-                                angleMode = eval.angleMode,
-                                anchorWorldRect = prep.selectionBounds,
-                                estimatedLineHeightUnits = prep.estimatedLineHeightUnits,
-                                variableChipText = formatVariableChip(eval),
-                            ),
-                        )
+                when (outcome) {
+                    is MathRecognitionOutcome.Success -> {
+                        clearSelection()
+                        val eval = outcome.result
+                        _chromeState.update {
+                            it.copy(
+                                mathSuggestion = MathSuggestionUiState(
+                                    id = UuidV7.next(clock.nowMillis()),
+                                    source = MathSuggestionSource.LASSO_CALC,
+                                    rawExpression = eval.rawExpression,
+                                    expressionPreview = eval.displayPreview,
+                                    formattedResult = eval.formattedResult,
+                                    angleMode = eval.angleMode,
+                                    anchorWorldRect = prep.selectionBounds,
+                                    estimatedLineHeightUnits = prep.estimatedLineHeightUnits,
+                                    variableChipText = formatVariableChip(eval),
+                                ),
+                            )
+                        }
+                    }
+                    MathRecognitionOutcome.ModelNotDownloaded -> {
+                        showTransientMessage("Download offline math model in Math (=) or Settings")
+                    }
+                    MathRecognitionOutcome.NoValidExpression, is MathRecognitionOutcome.Error -> {
+                        showTransientMessage("No valid math expression recognized")
                     }
                 }
-                MathRecognitionOutcome.ModelNotDownloaded -> {
-                    showTransientMessage("Download offline math model in Math (=) or Settings")
-                }
-                MathRecognitionOutcome.NoValidExpression, is MathRecognitionOutcome.Error -> {
-                    showTransientMessage("No valid math expression recognized")
-                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e("ArchNoteMath", "Lasso math evaluation failed", t)
+                showTransientMessage("Math evaluation failed")
             }
         }
     }
@@ -4424,62 +4445,68 @@ class EditorViewModel @Inject constructor(
         if (inkOnly.size < 3) return
 
         autoMathJob = viewModelScope.launch {
-            delay(600L)
-            val currentState = _chromeState.value
-            if (activePage?.id != pageId ||
-                currentState.workspaceMode != WorkspaceMode.ENGINEERING ||
-                !currentState.settings.autoMathSolverEnabled
-            ) {
-                return@launch
-            }
-
-            val snapshot = history.current
-            syncPageVariablesFromTextBoxes(pageId, snapshot.textBoxes)
-
-            val detectedAndTimed = withContext(defaultDispatcher) {
-                val geometries = inkOnly.map { it.toMathGeometry() }
-                val detected = EqualsSignDetector.detectTrailingEquals(geometries) ?: return@withContext null
-                val byId = inkOnly.associateBy { it.id }
-                val exprStrokes = detected.expressionStrokeIds.mapNotNull { byId[it] }
-                if (exprStrokes.isEmpty()) return@withContext null
-                val exclude = (detected.equalsStrokeIds + detected.expressionStrokeIds).toSet()
-                val aboveAssignments = collectAssignmentLinesAbove(
-                    inkStrokes = inkOnly,
-                    aboveY = detected.equalsBounds.top,
-                    excludeIds = exclude,
-                )
-                Triple(detected, buildTimedInkStrokes(exprStrokes), aboveAssignments)
-            } ?: return@launch
-
-            val (detected, timedStrokes, aboveAssignments) = detectedAndTimed
-            val angleMode = _chromeState.value.settings.mathAngleMode
-            val outcome = offlineMathEngine.recognizeAndEvaluateForPage(
-                pageId = pageId,
-                strokes = timedStrokes,
-                angleMode = angleMode,
-                requireOperator = true,
-                assignmentLinesAbove = aboveAssignments,
-            )
-            if (activePage?.id != pageId || _chromeState.value.workspaceMode != WorkspaceMode.ENGINEERING) {
-                return@launch
-            }
-            if (outcome is MathRecognitionOutcome.Success) {
-                val eval = outcome.result
-                _chromeState.update {
-                    it.copy(
-                        mathSuggestion = MathSuggestionUiState(
-                            id = UuidV7.next(clock.nowMillis()),
-                            source = MathSuggestionSource.AUTO_EQUALS,
-                            rawExpression = eval.rawExpression,
-                            expressionPreview = eval.displayPreview,
-                            formattedResult = eval.formattedResult,
-                            angleMode = eval.angleMode,
-                            anchorWorldRect = detected.equalsBounds,
-                            estimatedLineHeightUnits = detected.estimatedLineHeightUnits,
-                            variableChipText = formatVariableChip(eval),
-                        ),
-                    )
+            try {
+                delay(600L)
+                val currentState = _chromeState.value
+                if (activePage?.id != pageId ||
+                    currentState.workspaceMode != WorkspaceMode.ENGINEERING ||
+                    !currentState.settings.autoMathSolverEnabled
+                ) {
+                    return@launch
                 }
+
+                val snapshot = history.current
+                syncPageVariablesFromTextBoxes(pageId, snapshot.textBoxes)
+
+                val detectedAndTimed = withContext(defaultDispatcher) {
+                    val geometries = inkOnly.map { it.toMathGeometry() }
+                    val detected = EqualsSignDetector.detectTrailingEquals(geometries) ?: return@withContext null
+                    val byId = inkOnly.associateBy { it.id }
+                    val exprStrokes = detected.expressionStrokeIds.mapNotNull { byId[it] }
+                    if (exprStrokes.isEmpty()) return@withContext null
+                    val exclude = (detected.equalsStrokeIds + detected.expressionStrokeIds).toSet()
+                    val aboveAssignments = collectAssignmentLinesAbove(
+                        inkStrokes = inkOnly,
+                        aboveY = detected.equalsBounds.top,
+                        excludeIds = exclude,
+                    )
+                    Triple(detected, buildTimedInkStrokes(exprStrokes), aboveAssignments)
+                } ?: return@launch
+
+                val (detected, timedStrokes, aboveAssignments) = detectedAndTimed
+                val angleMode = _chromeState.value.settings.mathAngleMode
+                val outcome = offlineMathEngine.recognizeAndEvaluateForPage(
+                    pageId = pageId,
+                    strokes = timedStrokes,
+                    angleMode = angleMode,
+                    requireOperator = true,
+                    assignmentLinesAbove = aboveAssignments,
+                )
+                if (activePage?.id != pageId || _chromeState.value.workspaceMode != WorkspaceMode.ENGINEERING) {
+                    return@launch
+                }
+                if (outcome is MathRecognitionOutcome.Success) {
+                    val eval = outcome.result
+                    _chromeState.update {
+                        it.copy(
+                            mathSuggestion = MathSuggestionUiState(
+                                id = UuidV7.next(clock.nowMillis()),
+                                source = MathSuggestionSource.AUTO_EQUALS,
+                                rawExpression = eval.rawExpression,
+                                expressionPreview = eval.displayPreview,
+                                formattedResult = eval.formattedResult,
+                                angleMode = eval.angleMode,
+                                anchorWorldRect = detected.equalsBounds,
+                                estimatedLineHeightUnits = detected.estimatedLineHeightUnits,
+                                variableChipText = formatVariableChip(eval),
+                            ),
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e("ArchNoteMath", "Auto '=' evaluation failed", t)
             }
         }
     }
@@ -4488,250 +4515,252 @@ class EditorViewModel @Inject constructor(
 
     fun insertForceHelperResult(
         result: ForceDecompositionResult,
-        includeVectorSketch: Boolean,
+        outputMode: TriangleLabelOutputMode,
         viewportCenterWorld: Point2D,
     ) {
         val page = activePage ?: return
         commitEditingTextBox()
         clearSelection()
 
-        val summary = result.formatSummaryText()
-        val rawColor = _chromeState.value.activePenSlot?.colorArgb
-            ?: _chromeState.value.penSlots.firstOrNull()?.colorArgb
-            ?: ArchNoteInkPalette.INK_BLACK
+        val state = _chromeState.value
+        val slot = state.activePenSlot ?: state.penSlots.firstOrNull()
+        val rawColor = slot?.colorArgb ?: ArchNoteInkPalette.INK_BLACK
         val trueColor = if (rawColor == ArchNoteInkPalette.HIGHLIGHT_LEMON) ArchNoteInkPalette.INK_BLACK else rawColor
-        val fontSize = TextBoxDefaults.DEFAULT_FONT_SIZE_UNITS
-        val boxWidth = 560f.coerceAtMost((page.widthUnits - 80f).coerceAtLeast(240f))
-        val boxHeight = TextBoxCanvasRenderer.measureHeightUnits(
-            text = summary,
-            boxWidthUnits = boxWidth,
-            fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
-            fontSizeUnits = fontSize,
-            alignment = TextBoxAlignment.LEFT,
-            directionMode = TextBoxDirectionMode.LTR,
+        val brushKind = slot?.brushKind ?: BrushKind.FINELINER
+        val sizeUnits = slot?.sizeUnits ?: DinFinelinerWidths.DEFAULT_UNITS
+
+        val dims = ForceTriangleDiagramGeometry.computeForceDimensions(result.angleRad)
+        val u = result.unit.suffix
+        val angU = result.angleSymbol()
+        val showEdgeLabels = outputMode != TriangleLabelOutputMode.SEPARATE_TEXT
+        val params = StampParams(
+            brushKind = brushKind,
+            sizeUnits = sizeUnits,
+            lineStyle = LineStyle.SOLID,
+            diagramWidthUnits = dims.widthUnits,
+            diagramHeightUnits = dims.heightUnits,
+            diagramSignX = dims.signX,
+            diagramSignY = dims.signY,
+            showEdgeLabels = showEdgeLabels,
+            labelHypotenuse = "F = ${MechanicsSolver.formatDiagramValue(result.magnitudeF)}$u",
+            labelHorizontal = "Fx = ${MechanicsSolver.formatDiagramValue(result.fx)}$u",
+            labelVertical = "Fy = ${MechanicsSolver.formatDiagramValue(result.fy)}$u",
+            labelAlpha = "α = ${MechanicsSolver.formatDiagramValue(result.displayAngle())}$angU",
         )
 
-        val now = clock.nowMillis()
-        val addedShapes = ArrayList<VectorShape>()
-
-        val sketchOffsetX = if (includeVectorSketch) 190f else 0f
-        val textX = (viewportCenterWorld.x - boxWidth * 0.5f + sketchOffsetX)
-            .coerceIn(40f, (page.widthUnits - boxWidth - 40f).coerceAtLeast(40f))
-        val textY = (viewportCenterWorld.y - boxHeight * 0.5f)
-            .coerceIn(40f, (page.heightUnits - boxHeight - 40f).coerceAtLeast(40f))
-
-        if (includeVectorSketch) {
-            val baseLen = 260f
-            val ux = kotlin.math.cos(result.angleRad).toFloat()
-            val uy = -kotlin.math.sin(result.angleRad).toFloat() // world Y points down
-            val rawPts = listOf(Point2D(0f, 0f), Point2D(ux * baseLen, 0f), Point2D(ux * baseLen, uy * baseLen))
-            val minX = rawPts.minOf { it.x }
-            val maxX = rawPts.maxOf { it.x }
-            val minY = rawPts.minOf { it.y }
-            val maxY = rawPts.maxOf { it.y }
-            val spanW = (maxX - minX).coerceAtLeast(60f)
-            val spanH = (maxY - minY).coerceAtLeast(60f)
-            val diagLeft = (textX - spanW - 50f).coerceAtLeast(40f)
-            val diagTop = (textY + (boxHeight - spanH) * 0.5f).coerceIn(40f, (page.heightUnits - spanH - 40f).coerceAtLeast(40f))
-            val origin = Point2D(diagLeft - minX, diagTop - minY)
-            val fxTip = Point2D(origin.x + ux * baseLen, origin.y)
-            val fTip = Point2D(origin.x + ux * baseLen, origin.y + uy * baseLen)
-
-            val slot = _chromeState.value.activePenSlot
-            val brushKind = slot?.brushKind ?: BrushKind.FINELINER
-            val sizeUnits = slot?.sizeUnits ?: DinFinelinerWidths.DEFAULT_UNITS
-
-            fun buildArrow(start: Point2D, end: Point2D, lineStyle: LineStyle): VectorShape {
-                val len = kotlin.math.hypot((end.x - start.x).toDouble(), (end.y - start.y).toDouble()).toFloat()
-                val headUnits = ShapeGeometry.defaultArrowHead(len).coerceAtMost(len * 0.35f)
-                val pts = listOf(start, end)
-                val brush = brushRegistry.createBrush(brushKind, lineStyle, trueColor, sizeUnits).second
-                val render = GeometryStrokeFactory.createPolylineStroke(
-                    ShapeGeometry.polyline(ShapeKind.ARROW, pts, headUnits),
-                    brush,
-                )
-                val z = nextZIndex++
-                return VectorShape(
-                    id = UuidV7.next(now + z),
-                    zIndex = z,
-                    bounds = strokeBox(render, ImmutableBox.fromCenterAndDimensions(ImmutableVec(start.x, start.y), 10f, 10f)),
-                    kind = ShapeKind.ARROW,
-                    controlPoints = pts,
-                    rotationDeg = ShapeGeometry.rotationDeg(ShapeKind.ARROW, pts),
-                    brushKind = brushKind,
-                    trueColorArgb = trueColor,
-                    sizeUnits = sizeUnits,
-                    lineStyle = lineStyle,
-                    fillArgb = null,
-                    arrowHeadUnits = headUnits,
-                    render = render,
-                    updatedAt = now,
-                )
-            }
-
-            if (kotlin.math.abs(fxTip.x - origin.x) >= 24f) {
-                addedShapes.add(buildArrow(origin, fxTip, LineStyle.DASHED))
-            }
-            if (kotlin.math.abs(fTip.y - fxTip.y) >= 24f) {
-                addedShapes.add(buildArrow(fxTip, fTip, LineStyle.DASHED))
-            }
-            if (kotlin.math.hypot((fTip.x - origin.x).toDouble(), (fTip.y - origin.y).toDouble()) >= 24.0) {
-                addedShapes.add(buildArrow(origin, fTip, LineStyle.SOLID))
-            }
-        }
-
-        val zText = nextZIndex++
-        val textBox = rebuildTextBox(
-            box = TextBox(
-                id = UuidV7.next(now + zText),
-                zIndex = zText,
-                bounds = ImmutableBox.fromTwoPoints(
-                    ImmutableVec(textX, textY),
-                    ImmutableVec(textX + boxWidth, textY + boxHeight),
-                ),
-                x = textX,
-                y = textY,
-                width = boxWidth,
-                height = boxHeight,
-                rotationDeg = 0f,
-                text = summary,
-                fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
-                fontSizeUnits = fontSize,
-                trueColorArgb = trueColor,
-                alignment = TextBoxAlignment.LEFT,
-                directionMode = TextBoxDirectionMode.LTR,
-                updatedAt = now,
-            ),
-            frame = TextBoxFrame(textX, textY, boxWidth, boxHeight, 0f),
-            now = now,
+        val includeSeparateText = outputMode == TriangleLabelOutputMode.SEPARATE_TEXT ||
+            outputMode == TriangleLabelOutputMode.BOTH
+        val summary = result.formatSummaryText()
+        insertUnifiedDiagram(
+            page = page,
+            kind = StampKind.FORCE_DIAGRAM,
+            params = params,
+            trueColor = trueColor,
+            viewportCenterWorld = viewportCenterWorld,
+            separateSummaryText = if (includeSeparateText) summary else null,
         )
-
         offlineMathEngine.registerPageVariable(page.id, "F", result.magnitudeF)
-
-        val before = history.current
-        val after = before.copy(
-            shapes = if (addedShapes.isEmpty()) before.shapes else before.shapes.addAll(addedShapes),
-            textBoxes = before.textBoxes.add(textBox),
-        )
-        commitMutation(page.id, before, after)
     }
 
     fun insertTriangleHelperResult(
         result: RightTriangleResult,
-        includeVectorSketch: Boolean,
+        outputMode: TriangleLabelOutputMode,
         viewportCenterWorld: Point2D,
     ) {
         val page = activePage ?: return
         commitEditingTextBox()
         clearSelection()
 
-        val summary = result.formatSummaryText()
-        val rawColor = _chromeState.value.activePenSlot?.colorArgb
-            ?: _chromeState.value.penSlots.firstOrNull()?.colorArgb
-            ?: ArchNoteInkPalette.INK_BLACK
+        val state = _chromeState.value
+        val slot = state.activePenSlot ?: state.penSlots.firstOrNull()
+        val rawColor = slot?.colorArgb ?: ArchNoteInkPalette.INK_BLACK
         val trueColor = if (rawColor == ArchNoteInkPalette.HIGHLIGHT_LEMON) ArchNoteInkPalette.INK_BLACK else rawColor
-        val fontSize = TextBoxDefaults.DEFAULT_FONT_SIZE_UNITS
-        val boxWidth = 580f.coerceAtMost((page.widthUnits - 80f).coerceAtLeast(240f))
-        val boxHeight = TextBoxCanvasRenderer.measureHeightUnits(
-            text = summary,
-            boxWidthUnits = boxWidth,
-            fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
-            fontSizeUnits = fontSize,
-            alignment = TextBoxAlignment.LEFT,
-            directionMode = TextBoxDirectionMode.LTR,
+        val brushKind = slot?.brushKind ?: BrushKind.FINELINER
+        val sizeUnits = slot?.sizeUnits ?: DinFinelinerWidths.DEFAULT_UNITS
+
+        val dims = ForceTriangleDiagramGeometry.computeRightTriangleDimensions(result.a, result.b)
+        val angU = result.angleSymbol()
+        val showEdgeLabels = outputMode != TriangleLabelOutputMode.SEPARATE_TEXT
+        val params = StampParams(
+            brushKind = brushKind,
+            sizeUnits = sizeUnits,
+            lineStyle = LineStyle.SOLID,
+            diagramWidthUnits = dims.widthUnits,
+            diagramHeightUnits = dims.heightUnits,
+            diagramSignX = dims.signX,
+            diagramSignY = dims.signY,
+            showEdgeLabels = showEdgeLabels,
+            labelHypotenuse = "c = ${MechanicsSolver.formatDiagramValue(result.c)}",
+            labelHorizontal = "b = ${MechanicsSolver.formatDiagramValue(result.b)}",
+            labelVertical = "a = ${MechanicsSolver.formatDiagramValue(result.a)}",
+            labelAlpha = "α = ${MechanicsSolver.formatDiagramValue(result.alphaDisplay())}$angU",
+            labelBeta = "β = ${MechanicsSolver.formatDiagramValue(result.betaDisplay())}$angU",
         )
 
-        val now = clock.nowMillis()
-        val addedShapes = ArrayList<VectorShape>(1)
-
-        val sketchOffsetX = if (includeVectorSketch) 200f else 0f
-        val textX = (viewportCenterWorld.x - boxWidth * 0.5f + sketchOffsetX)
-            .coerceIn(40f, (page.widthUnits - boxWidth - 40f).coerceAtLeast(40f))
-        val textY = (viewportCenterWorld.y - boxHeight * 0.5f)
-            .coerceIn(40f, (page.heightUnits - boxHeight - 40f).coerceAtLeast(40f))
-
-        if (includeVectorSketch) {
-            val ratio = (result.a / result.b).toFloat().coerceIn(0.4f, 2.4f)
-            var triW = 280f
-            var triH = triW * ratio
-            if (triH > 300f) {
-                triH = 300f
-                triW = triH / ratio
-            }
-            val left = (textX - triW - 50f).coerceAtLeast(40f)
-            val bottom = (textY + (boxHeight + triH) * 0.5f).coerceIn(40f + triH, (page.heightUnits - 40f).coerceAtLeast(40f + triH))
-            val top = bottom - triH
-            val right = left + triW
-            val pts = listOf(
-                Point2D(left, bottom),
-                Point2D(right, bottom),
-                Point2D(right, top),
-            )
-            val slot = _chromeState.value.activePenSlot
-            val brushKind = slot?.brushKind ?: BrushKind.FINELINER
-            val sizeUnits = slot?.sizeUnits ?: DinFinelinerWidths.DEFAULT_UNITS
-            val lineStyle = slot?.effectiveLineStyle() ?: LineStyle.SOLID
-            val brush = brushRegistry.createBrush(brushKind, lineStyle, trueColor, sizeUnits).second
-            val render = GeometryStrokeFactory.createPolylineStroke(
-                ShapeGeometry.polyline(ShapeKind.TRIANGLE, pts),
-                brush,
-            )
-            val z = nextZIndex++
-            addedShapes.add(
-                VectorShape(
-                    id = UuidV7.next(now + z),
-                    zIndex = z,
-                    bounds = strokeBox(render, ImmutableBox.fromTwoPoints(ImmutableVec(left, top), ImmutableVec(right, bottom))),
-                    kind = ShapeKind.TRIANGLE,
-                    controlPoints = pts,
-                    rotationDeg = 0f,
-                    brushKind = brushKind,
-                    trueColorArgb = trueColor,
-                    sizeUnits = sizeUnits,
-                    lineStyle = lineStyle,
-                    fillArgb = null,
-                    arrowHeadUnits = null,
-                    render = render,
-                    updatedAt = now,
-                ),
-            )
-        }
-
-        val zText = nextZIndex++
-        val textBox = rebuildTextBox(
-            box = TextBox(
-                id = UuidV7.next(now + zText),
-                zIndex = zText,
-                bounds = ImmutableBox.fromTwoPoints(
-                    ImmutableVec(textX, textY),
-                    ImmutableVec(textX + boxWidth, textY + boxHeight),
-                ),
-                x = textX,
-                y = textY,
-                width = boxWidth,
-                height = boxHeight,
-                rotationDeg = 0f,
-                text = summary,
-                fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
-                fontSizeUnits = fontSize,
-                trueColorArgb = trueColor,
-                alignment = TextBoxAlignment.LEFT,
-                directionMode = TextBoxDirectionMode.LTR,
-                updatedAt = now,
-            ),
-            frame = TextBoxFrame(textX, textY, boxWidth, boxHeight, 0f),
-            now = now,
+        val includeSeparateText = outputMode == TriangleLabelOutputMode.SEPARATE_TEXT ||
+            outputMode == TriangleLabelOutputMode.BOTH
+        val summary = result.formatSummaryText()
+        insertUnifiedDiagram(
+            page = page,
+            kind = StampKind.RIGHT_TRIANGLE_DIAGRAM,
+            params = params,
+            trueColor = trueColor,
+            viewportCenterWorld = viewportCenterWorld,
+            separateSummaryText = if (includeSeparateText) summary else null,
         )
-
         offlineMathEngine.registerPageVariable(page.id, "a", result.a)
         offlineMathEngine.registerPageVariable(page.id, "b", result.b)
         offlineMathEngine.registerPageVariable(page.id, "c", result.c)
+    }
+
+    private fun insertUnifiedDiagram(
+        page: Page,
+        kind: StampKind,
+        params: StampParams,
+        trueColor: Int,
+        viewportCenterWorld: Point2D,
+        separateSummaryText: String?,
+    ) {
+        val state = _chromeState.value
+        val halfW = ((params.diagramWidthUnits ?: ForceTriangleDiagramGeometry.DEFAULT_WIDTH_UNITS) * 0.5f)
+            .coerceAtLeast(140f)
+        val halfH = ((params.diagramHeightUnits ?: ForceTriangleDiagramGeometry.DEFAULT_WIDTH_UNITS * 0.72f) * 0.5f)
+            .coerceAtLeast(140f)
+        val marginX = (halfW + 80f).coerceAtMost(page.widthUnits * 0.45f)
+        val marginY = (halfH + 80f).coerceAtMost(page.heightUnits * 0.45f)
+
+        val anchorOffsetX = if (separateSummaryText != null) -160f else 0f
+        val anchor = Point2D(
+            (viewportCenterWorld.x + anchorOffsetX).coerceIn(marginX, (page.widthUnits - marginX).coerceAtLeast(marginX)),
+            viewportCenterWorld.y.coerceIn(marginY, (page.heightUnits - marginY).coerceAtLeast(marginY)),
+        )
+
+        val now = clock.nowMillis()
+        val zStamp = nextZIndex++
+        val polylines = StampLibrary.worldPolylines(
+            kind = kind,
+            anchor = anchor,
+            rotationDeg = 0f,
+            scale = 1f,
+            mirrored = false,
+            params = params,
+        )
+        val strokes = GeometryStrokeFactory.createStampStrokes(
+            polylines = polylines,
+            brushKind = params.brushKind,
+            lineStyle = params.lineStyle,
+            trueColorArgb = trueColor,
+            baseSizeUnits = params.sizeUnits,
+            brushRegistry = brushRegistry,
+        )
+        val diagramStamp = EngineeringStamp(
+            id = UuidV7.next(now + zStamp),
+            zIndex = zStamp,
+            bounds = GeometryStrokeFactory.unionBounds(
+                strokes,
+                ImmutableBox.fromCenterAndDimensions(ImmutableVec(anchor.x, anchor.y), halfW * 2f, halfH * 2f),
+            ),
+            kind = kind,
+            anchor = anchor,
+            rotationDeg = 0f,
+            scale = 1f,
+            mirrored = false,
+            params = params,
+            trueColorArgb = trueColor,
+            render = strokes,
+            updatedAt = now,
+        )
+
+        val optionalTextBox = if (separateSummaryText != null) {
+            val fontSize = TextBoxDefaults.DEFAULT_FONT_SIZE_UNITS
+            val boxWidth = 520f.coerceAtMost((page.widthUnits - 80f).coerceAtLeast(240f))
+            val boxHeight = TextBoxCanvasRenderer.measureHeightUnits(
+                text = separateSummaryText,
+                boxWidthUnits = boxWidth,
+                fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
+                fontSizeUnits = fontSize,
+                alignment = TextBoxAlignment.LEFT,
+                directionMode = TextBoxDirectionMode.LTR,
+            )
+            val rightOfDiagram = diagramStamp.bounds.xMax + 90f
+            val textX = if (rightOfDiagram + boxWidth <= page.widthUnits - 40f) {
+                rightOfDiagram
+            } else {
+                (diagramStamp.bounds.xMin - boxWidth - 90f)
+                    .coerceIn(40f, (page.widthUnits - boxWidth - 40f).coerceAtLeast(40f))
+            }
+            val textY = (anchor.y - boxHeight * 0.5f)
+                .coerceIn(40f, (page.heightUnits - boxHeight - 40f).coerceAtLeast(40f))
+            val zText = nextZIndex++
+            rebuildTextBox(
+                box = TextBox(
+                    id = UuidV7.next(now + zText),
+                    zIndex = zText,
+                    bounds = ImmutableBox.fromTwoPoints(
+                        ImmutableVec(textX, textY),
+                        ImmutableVec(textX + boxWidth, textY + boxHeight),
+                    ),
+                    x = textX,
+                    y = textY,
+                    width = boxWidth,
+                    height = boxHeight,
+                    rotationDeg = 0f,
+                    text = separateSummaryText,
+                    fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
+                    fontSizeUnits = fontSize,
+                    trueColorArgb = trueColor,
+                    alignment = TextBoxAlignment.LEFT,
+                    directionMode = TextBoxDirectionMode.LTR,
+                    updatedAt = now,
+                ),
+                frame = TextBoxFrame(textX, textY, boxWidth, boxHeight, 0f),
+                now = now,
+            )
+        } else {
+            null
+        }
 
         val before = history.current
         val after = before.copy(
-            shapes = if (addedShapes.isEmpty()) before.shapes else before.shapes.addAll(addedShapes),
-            textBoxes = before.textBoxes.add(textBox),
+            stamps = before.stamps.add(diagramStamp),
+            textBoxes = if (optionalTextBox != null) before.textBoxes.add(optionalTextBox) else before.textBoxes,
         )
+
+        // Immediately select the unified diagram so move/scale/rotate/flip handles appear right away.
+        val ids = persistentSetOf(diagramStamp.id)
+        lastToolByMode[state.workspaceMode] = ActiveTool.LASSO
+        val selInfo = stampUiInfo(diagramStamp)
+        val summary = selectionSummaryFor(after, ids)
+        _pageRenderState.update {
+            it.copy(
+                selectedStrokeIds = ids,
+                selectionBoundsWorld = Rect2D(
+                    diagramStamp.bounds.xMin,
+                    diagramStamp.bounds.yMin,
+                    diagramStamp.bounds.xMax,
+                    diagramStamp.bounds.yMax,
+                ),
+                shapeHandlesWorld = stampScaleHandles(diagramStamp),
+                handleItemsWorld = stampHandleItems(diagramStamp),
+                isSingleStampSelected = true,
+                isSingleImageSelected = false,
+                isSingleTextBoxSelected = false,
+                rotationHandleWorld = stampRotationHandle(diagramStamp),
+                lassoDragOffsetWorld = Point2D(0f, 0f),
+                transformBadgeText = null,
+            )
+        }
+        _chromeState.update {
+            it.copy(
+                activeTool = ActiveTool.LASSO,
+                hasSelection = true,
+                selectedStampInfo = selInfo,
+                selectedImageInfo = null,
+                selectedTextBoxInfo = null,
+                selectionSummary = summary,
+                isEditingDimensionLabel = false,
+            )
+        }
         commitMutation(page.id, before, after)
     }
 

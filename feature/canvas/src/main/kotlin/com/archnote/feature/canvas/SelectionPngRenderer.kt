@@ -31,6 +31,7 @@ import com.archnote.core.model.LineStyle
 import com.archnote.core.sketch.Rect2D
 import com.archnote.core.sketch.ShapeGeometry
 import com.archnote.core.sketch.StampLibrary
+import com.archnote.core.sketch.TriangleLabelColorPolicy
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.ceil
@@ -232,12 +233,13 @@ object SelectionPngRenderer {
                         mirrored = st.mirrored,
                         params = st.params,
                     )
+                    val contrastLabelArgb = TriangleLabelColorPolicy.trueLabelColorFor(st.trueColorArgb)
                     for (lbl in labels) {
                         canvas.withSave {
                             concat(worldToPng)
                             translate(lbl.position.x, lbl.position.y)
                             if (lbl.rotationDeg != 0f) rotate(lbl.rotationDeg)
-                            labelPaint.color = st.trueColorArgb
+                            labelPaint.color = if (lbl.useHighContrastColor) contrastLabelArgb else st.trueColorArgb
                             labelPaint.textSize = lbl.fontSizeUnits
                             drawText(lbl.text, 0f, lbl.fontSizeUnits * 0.15f, labelPaint)
                         }

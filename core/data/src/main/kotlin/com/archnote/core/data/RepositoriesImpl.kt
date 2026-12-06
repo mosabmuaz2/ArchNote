@@ -42,6 +42,7 @@ import com.archnote.core.model.Handedness
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.LineStyle
 import com.archnote.core.model.MathAngleMode
+import com.archnote.core.model.TriangleLabelOutputMode
 import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
 import com.archnote.core.model.PaperType
@@ -421,6 +422,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val STROKE_STABILIZATION = intPreferencesKey("stroke_stabilization")
         val AUTO_MATH_SOLVER_ENABLED = booleanPreferencesKey("auto_math_solver_enabled")
         val MATH_ANGLE_MODE = stringPreferencesKey("math_angle_mode")
+        val TRIANGLE_LABEL_OUTPUT_MODE = stringPreferencesKey("triangle_label_output_mode")
     }
 
     override val settings: Flow<AppSettings> = context.archNoteDataStore.data.map { prefs ->
@@ -435,6 +437,10 @@ class SettingsRepositoryImpl @Inject constructor(
             scribbleToEraseEnabled = prefs[Keys.SCRIBBLE_TO_ERASE] ?: true,
             autoMathSolverEnabled = prefs[Keys.AUTO_MATH_SOLVER_ENABLED] ?: true,
             mathAngleMode = enumOrDefault(prefs[Keys.MATH_ANGLE_MODE], MathAngleMode.DEG),
+            triangleLabelOutputMode = enumOrDefault(
+                prefs[Keys.TRIANGLE_LABEL_OUTPUT_MODE],
+                TriangleLabelOutputMode.ON_TRIANGLE,
+            ),
         )
     }
 
@@ -476,6 +482,10 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setMathAngleMode(mode: MathAngleMode) {
         context.archNoteDataStore.edit { it[Keys.MATH_ANGLE_MODE] = mode.name }
+    }
+
+    override suspend fun setTriangleLabelOutputMode(mode: TriangleLabelOutputMode) {
+        context.archNoteDataStore.edit { it[Keys.TRIANGLE_LABEL_OUTPUT_MODE] = mode.name }
     }
 }
 

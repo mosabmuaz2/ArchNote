@@ -1,5 +1,6 @@
 package com.archnote.core.math
 
+import android.util.Log
 import com.archnote.core.common.IoDispatcher
 import com.archnote.core.domain.MathModelManager
 import com.archnote.core.model.MathAngleMode
@@ -19,6 +20,7 @@ import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -64,12 +66,14 @@ class OfflineMathEngine @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : MathModelManager {
 
-    private val modelIdentifier: DigitalInkRecognitionModelIdentifier =
+    private val modelIdentifier: DigitalInkRecognitionModelIdentifier by lazy {
         DigitalInkRecognitionModelIdentifier.fromLanguageTag("en-US")
             ?: error("ML Kit en-US Digital Ink model identifier unavailable")
+    }
 
-    private val model: DigitalInkRecognitionModel =
+    private val model: DigitalInkRecognitionModel by lazy {
         DigitalInkRecognitionModel.builder(modelIdentifier).build()
+    }
 
     private val remoteModelManager: RemoteModelManager by lazy {
         RemoteModelManager.getInstance()
@@ -160,30 +164,33 @@ class OfflineMathEngine @Inject constructor(
     ): MathRecognitionOutcome {
         if (strokes.isEmpty()) return MathRecognitionOutcome.NoValidExpression
 
-        if (_modelStatus.value != MathModelStatus.Ready) {
-            refreshModelStatus()
+        return try {
             if (_modelStatus.value != MathModelStatus.Ready) {
-                return MathRecognitionOutcome.ModelNotDownloaded
+                refreshModelStatus()
+                if (_modelStatus.value != MathModelStatus.Ready) {
+                    return MathRecognitionOutcome.ModelNotDownloaded
+                }
             }
+
+            withContext(ioDispatcher) {
+                val inkAndContext = buildInkAndContext(strokes)
+                    ?: return@withContext MathRecognitionOutcome.NoValidExpression
+                val (ink, recognitionContext) = inkAndContext
+
+                val recognitionResult = recognizer.recognize(ink, recognitionContext).awaitTask()
+                val candidates = recognitionResult.candidates.map { it.text }
+                evaluateRecognizedCandidates(
+                    candidates = candidates,
+                    angleMode = angleMode,
+                    requireOperator = requireOperator,
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            safeLogError("recognizeAndEvaluate failed", t)
+            MathRecognitionOutcome.Error("Recognition failed")
         }
-
-        val inkAndContext = buildInkAndContext(strokes) ?: return MathRecognitionOutcome.NoValidExpression
-        val (ink, recognitionContext) = inkAndContext
-
-        val recognitionResult = runCatching {
-            recognizer.recognize(ink, recognitionContext).awaitTask()
-        }.getOrElse {
-            return MathRecognitionOutcome.Error("Recognition failed")
-        }
-
-        val candidates = recognitionResult.candidates.map { it.text }
-        val evaluated = evaluator.evaluateCandidates(
-            candidates = candidates,
-            angleMode = angleMode,
-            requireOperator = requireOperator,
-        ) ?: return MathRecognitionOutcome.NoValidExpression
-
-        return MathRecognitionOutcome.Success(evaluated)
     }
 
     suspend fun recognizeAndEvaluateForPage(
@@ -195,47 +202,88 @@ class OfflineMathEngine @Inject constructor(
     ): MathRecognitionOutcome {
         if (strokes.isEmpty()) return MathRecognitionOutcome.NoValidExpression
 
-        if (_modelStatus.value != MathModelStatus.Ready) {
-            refreshModelStatus()
+        return try {
             if (_modelStatus.value != MathModelStatus.Ready) {
-                return MathRecognitionOutcome.ModelNotDownloaded
+                refreshModelStatus()
+                if (_modelStatus.value != MathModelStatus.Ready) {
+                    return MathRecognitionOutcome.ModelNotDownloaded
+                }
             }
-        }
 
-        for ((lineKey, lineStrokes) in assignmentLinesAbove) {
-            val alreadyScanned = synchronized(scannedAssignmentKeysByPage) {
-                lineKey in (scannedAssignmentKeysByPage[pageId] ?: emptySet())
-            }
-            if (alreadyScanned || lineStrokes.isEmpty()) continue
-            val lineInk = buildInkAndContext(lineStrokes) ?: continue
-            val lineRecog = runCatching {
-                recognizer.recognize(lineInk.first, lineInk.second).awaitTask()
-            }.getOrNull()
-            if (lineRecog != null) {
-                evaluator.evaluateCandidatesForPage(
+            withContext(ioDispatcher) {
+                for ((lineKey, lineStrokes) in assignmentLinesAbove) {
+                    val alreadyScanned = synchronized(scannedAssignmentKeysByPage) {
+                        lineKey in (scannedAssignmentKeysByPage[pageId] ?: emptySet())
+                    }
+                    if (alreadyScanned || lineStrokes.isEmpty()) continue
+                    val lineInk = buildInkAndContext(lineStrokes) ?: continue
+                    val lineRecog = runCatching {
+                        recognizer.recognize(lineInk.first, lineInk.second).awaitTask()
+                    }.getOrNull()
+                    if (lineRecog != null) {
+                        runCatching {
+                            evaluator.evaluateCandidatesForPage(
+                                pageId = pageId,
+                                candidates = lineRecog.candidates.map { it.text },
+                                registry = variableRegistry,
+                                angleMode = angleMode,
+                                requireOperator = false,
+                                autoRegisterAssignment = true,
+                            )
+                        }
+                    }
+                    synchronized(scannedAssignmentKeysByPage) {
+                        scannedAssignmentKeysByPage.getOrPut(pageId) { HashSet() }.add(lineKey)
+                    }
+                }
+
+                val inkAndContext = buildInkAndContext(strokes)
+                    ?: return@withContext MathRecognitionOutcome.NoValidExpression
+                val (ink, recognitionContext) = inkAndContext
+
+                val recognitionResult = recognizer.recognize(ink, recognitionContext).awaitTask()
+                val candidates = recognitionResult.candidates.map { it.text }
+                evaluateRecognizedCandidatesForPage(
                     pageId = pageId,
-                    candidates = lineRecog.candidates.map { it.text },
-                    registry = variableRegistry,
+                    candidates = candidates,
                     angleMode = angleMode,
-                    requireOperator = false,
-                    autoRegisterAssignment = true,
+                    requireOperator = requireOperator,
                 )
             }
-            synchronized(scannedAssignmentKeysByPage) {
-                scannedAssignmentKeysByPage.getOrPut(pageId) { HashSet() }.add(lineKey)
-            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            safeLogError("recognizeAndEvaluateForPage failed", t)
+            MathRecognitionOutcome.Error("Recognition failed")
         }
+    }
 
-        val inkAndContext = buildInkAndContext(strokes) ?: return MathRecognitionOutcome.NoValidExpression
-        val (ink, recognitionContext) = inkAndContext
-
-        val recognitionResult = runCatching {
-            recognizer.recognize(ink, recognitionContext).awaitTask()
-        }.getOrElse {
-            return MathRecognitionOutcome.Error("Recognition failed")
+    internal fun evaluateRecognizedCandidates(
+        candidates: List<String>,
+        angleMode: MathAngleMode,
+        requireOperator: Boolean,
+    ): MathRecognitionOutcome = try {
+        val evaluated = evaluator.evaluateCandidates(
+            candidates = candidates,
+            angleMode = angleMode,
+            requireOperator = requireOperator,
+        )
+        if (evaluated != null) {
+            MathRecognitionOutcome.Success(evaluated)
+        } else {
+            MathRecognitionOutcome.NoValidExpression
         }
+    } catch (t: Throwable) {
+        safeLogError("evaluateRecognizedCandidates failed", t)
+        MathRecognitionOutcome.Error("Evaluation failed")
+    }
 
-        val candidates = recognitionResult.candidates.map { it.text }
+    internal fun evaluateRecognizedCandidatesForPage(
+        pageId: String,
+        candidates: List<String>,
+        angleMode: MathAngleMode,
+        requireOperator: Boolean,
+    ): MathRecognitionOutcome = try {
         val evaluated = evaluator.evaluateCandidatesForPage(
             pageId = pageId,
             candidates = candidates,
@@ -243,51 +291,84 @@ class OfflineMathEngine @Inject constructor(
             angleMode = angleMode,
             requireOperator = requireOperator,
             autoRegisterAssignment = true,
-        ) ?: return MathRecognitionOutcome.NoValidExpression
-
-        return MathRecognitionOutcome.Success(evaluated)
+        )
+        if (evaluated != null) {
+            MathRecognitionOutcome.Success(evaluated)
+        } else {
+            MathRecognitionOutcome.NoValidExpression
+        }
+    } catch (t: Throwable) {
+        safeLogError("evaluateRecognizedCandidatesForPage failed", t)
+        MathRecognitionOutcome.Error("Evaluation failed")
     }
 
-    private fun buildInkAndContext(strokes: List<TimedInkStroke>): Pair<Ink, RecognitionContext>? {
-        var minX = Float.POSITIVE_INFINITY
-        var minY = Float.POSITIVE_INFINITY
-        var maxX = Float.NEGATIVE_INFINITY
-        var maxY = Float.NEGATIVE_INFINITY
-        var pointCount = 0
+    internal fun buildInkAndContext(strokes: List<TimedInkStroke>): Pair<Ink, RecognitionContext>? {
+        return try {
+            var minX = Float.POSITIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
+            var pointCount = 0
 
-        for (stroke in strokes) {
-            for (pt in stroke.points) {
-                if (pt.x < minX) minX = pt.x
-                if (pt.y < minY) minY = pt.y
-                if (pt.x > maxX) maxX = pt.x
-                if (pt.y > maxY) maxY = pt.y
-                pointCount++
+            for (stroke in strokes) {
+                for (pt in stroke.points) {
+                    if (!pt.x.isFinite() || !pt.y.isFinite()) continue
+                    if (pt.x < minX) minX = pt.x
+                    if (pt.y < minY) minY = pt.y
+                    if (pt.x > maxX) maxX = pt.x
+                    if (pt.y > maxY) maxY = pt.y
+                    pointCount++
+                }
             }
-        }
-        if (pointCount == 0) return null
+            if (pointCount == 0 || !minX.isFinite() || !minY.isFinite()) return null
 
-        val inkBuilder = Ink.builder()
-        for (stroke in strokes) {
-            if (stroke.points.isEmpty()) continue
-            val strokeBuilder = Ink.Stroke.builder()
-            for (pt in stroke.points) {
-                strokeBuilder.addPoint(
-                    Ink.Point.create(
-                        pt.x - minX,
-                        pt.y - minY,
-                        pt.timestampMs,
-                    ),
-                )
+            val inkBuilder = Ink.builder()
+            var addedStrokes = 0
+            var lastTimestampMs = 0L
+            for (stroke in strokes) {
+                if (stroke.points.isEmpty()) continue
+                val strokeBuilder = Ink.Stroke.builder()
+                var addedPoints = 0
+                for (pt in stroke.points) {
+                    if (!pt.x.isFinite() || !pt.y.isFinite()) continue
+                    val ts = maxOf(pt.timestampMs, lastTimestampMs)
+                    lastTimestampMs = ts
+                    strokeBuilder.addPoint(
+                        Ink.Point.create(
+                            pt.x - minX,
+                            pt.y - minY,
+                            ts,
+                        ),
+                    )
+                    addedPoints++
+                }
+                if (addedPoints > 0) {
+                    inkBuilder.addStroke(strokeBuilder.build())
+                    addedStrokes++
+                }
             }
-            inkBuilder.addStroke(strokeBuilder.build())
-        }
+            if (addedStrokes == 0) return null
 
-        val width = (maxX - minX).coerceAtLeast(10f)
-        val height = (maxY - minY).coerceAtLeast(10f)
-        val context = RecognitionContext.builder()
-            .setWritingArea(WritingArea(width, height))
-            .build()
-        return inkBuilder.build() to context
+            val width = (maxX - minX).takeIf { it.isFinite() }?.coerceAtLeast(10f) ?: 10f
+            val height = (maxY - minY).takeIf { it.isFinite() }?.coerceAtLeast(10f) ?: 10f
+            // ML Kit DigitalInkRecognition 19.0.0 requires preContext to be set explicitly.
+            val context = RecognitionContext.builder()
+                .setPreContext("")
+                .setWritingArea(WritingArea(width, height))
+                .build()
+            inkBuilder.build() to context
+        } catch (t: Throwable) {
+            safeLogError("buildInkAndContext failed", t)
+            null
+        }
+    }
+
+    private fun safeLogError(message: String, t: Throwable) {
+        runCatching { Log.e(TAG, message, t) }
+    }
+
+    companion object {
+        private const val TAG = "OfflineMathEngine"
     }
 }
 

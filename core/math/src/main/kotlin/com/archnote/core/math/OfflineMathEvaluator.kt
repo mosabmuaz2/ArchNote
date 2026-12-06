@@ -36,34 +36,26 @@ class OfflineMathEvaluator @Inject constructor() {
         angleMode: MathAngleMode = MathAngleMode.DEG,
         requireOperator: Boolean = false,
     ): MathEvalResult? {
-        val sanitized = MathExpressionSanitizer.sanitize(rawExpression)
-        if (sanitized.isBlank()) return null
-        if (requireOperator && !MathExpressionSanitizer.isNonTrivialMathExpression(sanitized)) {
-            return null
-        }
-
-        val value = synchronized(evalLock) {
-            License.iConfirmNonCommercialUse("ArchNote Personal")
-            when (angleMode) {
-                MathAngleMode.DEG -> mXparser.setDegreesMode()
-                MathAngleMode.RAD -> mXparser.setRadiansMode()
+        return try {
+            val sanitized = MathExpressionSanitizer.sanitize(rawExpression)
+            if (sanitized.isBlank()) return null
+            if (requireOperator && !MathExpressionSanitizer.isNonTrivialMathExpression(sanitized)) {
+                return null
             }
-            mXparser.setCanonicalRounding(true)
 
-            val expression = Expression(sanitized)
-            if (!expression.checkSyntax()) return@synchronized Double.NaN
-            expression.calculate()
+            val value = calculateRaw(sanitized, angleMode)
+            val formatted = MathExpressionSanitizer.formatResult(value) ?: return null
+            MathEvalResult(
+                rawExpression = rawExpression,
+                sanitizedExpression = sanitized,
+                displayPreview = MathExpressionSanitizer.formatPreview(sanitized, angleMode),
+                value = value,
+                formattedResult = formatted,
+                angleMode = angleMode,
+            )
+        } catch (_: Throwable) {
+            null
         }
-
-        val formatted = MathExpressionSanitizer.formatResult(value) ?: return null
-        return MathEvalResult(
-            rawExpression = rawExpression,
-            sanitizedExpression = sanitized,
-            displayPreview = MathExpressionSanitizer.formatPreview(sanitized, angleMode),
-            value = value,
-            formattedResult = formatted,
-            angleMode = angleMode,
-        )
     }
 
     fun evaluateCandidates(
@@ -96,54 +88,58 @@ class OfflineMathEvaluator @Inject constructor() {
         requireOperator: Boolean = false,
         autoRegisterAssignment: Boolean = true,
     ): MathEvalResult? {
-        val assignment = registry.parseAssignment(rawExpression)
-        if (assignment != null) {
-            val rhsSanitized = MathExpressionSanitizer.sanitize(assignment.rhsExpression)
-            if (rhsSanitized.isBlank()) return null
-            val sub = registry.substitute(pageId, rhsSanitized)
-            val rhsValue = calculateRaw(sub.substitutedExpression, angleMode)
-            val formatted = MathExpressionSanitizer.formatResult(rhsValue) ?: return null
-            if (autoRegisterAssignment) {
-                registry.register(pageId, assignment.variableName, rhsValue)
+        return try {
+            val assignment = registry.parseAssignment(rawExpression)
+            if (assignment != null) {
+                val rhsSanitized = MathExpressionSanitizer.sanitize(assignment.rhsExpression)
+                if (rhsSanitized.isBlank()) return null
+                val sub = registry.substitute(pageId, rhsSanitized)
+                val rhsValue = calculateRaw(sub.substitutedExpression, angleMode)
+                val formatted = MathExpressionSanitizer.formatResult(rhsValue) ?: return null
+                if (autoRegisterAssignment) {
+                    registry.register(pageId, assignment.variableName, rhsValue)
+                }
+                val binding = VariableBinding(
+                    name = assignment.variableName,
+                    value = rhsValue,
+                    formattedValue = formatted,
+                )
+                return MathEvalResult(
+                    rawExpression = rawExpression,
+                    sanitizedExpression = rhsSanitized,
+                    displayPreview = "${assignment.variableName} = ${MathExpressionSanitizer.formatPreview(rhsSanitized, angleMode)}",
+                    value = rhsValue,
+                    formattedResult = formatted,
+                    angleMode = angleMode,
+                    boundVariable = binding,
+                    usedVariables = sub.usedVariables,
+                )
             }
-            val binding = VariableBinding(
-                name = assignment.variableName,
-                value = rhsValue,
-                formattedValue = formatted,
-            )
-            return MathEvalResult(
+
+            val sanitized = MathExpressionSanitizer.sanitize(rawExpression)
+            if (sanitized.isBlank()) return null
+            val sub = registry.substitute(pageId, sanitized)
+            val hasOpOrUsedVar = MathExpressionSanitizer.isNonTrivialMathExpression(sub.substitutedExpression) ||
+                sub.usedVariables.isNotEmpty()
+            if (requireOperator && !hasOpOrUsedVar) {
+                return null
+            }
+
+            val value = calculateRaw(sub.substitutedExpression, angleMode)
+            val formatted = MathExpressionSanitizer.formatResult(value) ?: return null
+            MathEvalResult(
                 rawExpression = rawExpression,
-                sanitizedExpression = rhsSanitized,
-                displayPreview = "${assignment.variableName} = ${MathExpressionSanitizer.formatPreview(rhsSanitized, angleMode)}",
-                value = rhsValue,
+                sanitizedExpression = sanitized,
+                displayPreview = MathExpressionSanitizer.formatPreview(sanitized, angleMode),
+                value = value,
                 formattedResult = formatted,
                 angleMode = angleMode,
-                boundVariable = binding,
+                boundVariable = null,
                 usedVariables = sub.usedVariables,
             )
+        } catch (_: Throwable) {
+            null
         }
-
-        val sanitized = MathExpressionSanitizer.sanitize(rawExpression)
-        if (sanitized.isBlank()) return null
-        val sub = registry.substitute(pageId, sanitized)
-        val hasOpOrUsedVar = MathExpressionSanitizer.isNonTrivialMathExpression(sub.substitutedExpression) ||
-            sub.usedVariables.isNotEmpty()
-        if (requireOperator && !hasOpOrUsedVar) {
-            return null
-        }
-
-        val value = calculateRaw(sub.substitutedExpression, angleMode)
-        val formatted = MathExpressionSanitizer.formatResult(value) ?: return null
-        return MathEvalResult(
-            rawExpression = rawExpression,
-            sanitizedExpression = sanitized,
-            displayPreview = MathExpressionSanitizer.formatPreview(sanitized, angleMode),
-            value = value,
-            formattedResult = formatted,
-            angleMode = angleMode,
-            boundVariable = null,
-            usedVariables = sub.usedVariables,
-        )
     }
 
     fun evaluateCandidatesForPage(
@@ -169,16 +165,20 @@ class OfflineMathEvaluator @Inject constructor() {
     }
 
     private fun calculateRaw(sanitizedExpression: String, angleMode: MathAngleMode): Double =
-        synchronized(evalLock) {
-            License.iConfirmNonCommercialUse("ArchNote Personal")
-            when (angleMode) {
-                MathAngleMode.DEG -> mXparser.setDegreesMode()
-                MathAngleMode.RAD -> mXparser.setRadiansMode()
+        try {
+            synchronized(evalLock) {
+                License.iConfirmNonCommercialUse("ArchNote Personal")
+                when (angleMode) {
+                    MathAngleMode.DEG -> mXparser.setDegreesMode()
+                    MathAngleMode.RAD -> mXparser.setRadiansMode()
+                }
+                mXparser.setCanonicalRounding(true)
+                val expression = Expression(sanitizedExpression)
+                if (!expression.checkSyntax()) return@synchronized Double.NaN
+                expression.calculate()
             }
-            mXparser.setCanonicalRounding(true)
-            val expression = Expression(sanitizedExpression)
-            if (!expression.checkSyntax()) return@synchronized Double.NaN
-            expression.calculate()
+        } catch (_: Throwable) {
+            Double.NaN
         }
 
     companion object {

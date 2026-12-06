@@ -60,6 +60,7 @@ enum class ShapeKind {
 enum class StampCategory {
     SUPPORTS,
     LOADS_DRAFTING,
+    DIAGRAMS,
 }
 
 @Serializable
@@ -78,6 +79,8 @@ enum class StampKind(
     MASSLINIE("Maßlinie", "Dimension Line", StampCategory.LOADS_DRAFTING),
     AXES("X-Y Achsen", "X-Y Axes", StampCategory.LOADS_DRAFTING),
     SCHNITT("Schnitt", "Section Cut", StampCategory.LOADS_DRAFTING),
+    FORCE_DIAGRAM("Kräftedreieck", "Force Diagram", StampCategory.DIAGRAMS),
+    RIGHT_TRIANGLE_DIAGRAM("Dreieck", "Right Triangle", StampCategory.DIAGRAMS),
 }
 
 @Serializable
@@ -93,6 +96,17 @@ data class StampParams(
     val showTicks: Boolean = false,
     val radiusUnits: Float? = null,
     val clockwise: Boolean = true,
+    // Unified parametric Force & Right-Triangle diagram fields (backwards-compatible defaults)
+    val diagramWidthUnits: Float? = null,
+    val diagramHeightUnits: Float? = null,
+    val diagramSignX: Float? = null,
+    val diagramSignY: Float? = null,
+    val showEdgeLabels: Boolean = true,
+    val labelHypotenuse: String? = null,
+    val labelHorizontal: String? = null,
+    val labelVertical: String? = null,
+    val labelAlpha: String? = null,
+    val labelBeta: String? = null,
 )
 
 @Serializable
@@ -158,6 +172,13 @@ enum class PressureSensitivity(val label: String) {
 enum class MathAngleMode(val label: String) {
     DEG("DEG"),
     RAD("RAD"),
+}
+
+@Serializable
+enum class TriangleLabelOutputMode(val label: String) {
+    ON_TRIANGLE("On Triangle"),
+    SEPARATE_TEXT("Separate Text"),
+    BOTH("Both"),
 }
 
 sealed interface MathModelStatus {
@@ -314,6 +335,7 @@ data class AppSettings(
     val scribbleToEraseEnabled: Boolean = true,
     val autoMathSolverEnabled: Boolean = true,
     val mathAngleMode: MathAngleMode = MathAngleMode.DEG,
+    val triangleLabelOutputMode: TriangleLabelOutputMode = TriangleLabelOutputMode.ON_TRIANGLE,
 )
 
 object SeedIds {

@@ -48,6 +48,7 @@ import com.archnote.core.model.Handedness
 import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.PressureSensitivity
+import com.archnote.core.model.TriangleLabelOutputMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -109,6 +110,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setMathAngleMode(mode: MathAngleMode) = viewModelScope.launch {
         settingsRepository.setMathAngleMode(mode)
+    }
+
+    fun setTriangleLabelOutputMode(mode: TriangleLabelOutputMode) = viewModelScope.launch {
+        settingsRepository.setTriangleLabelOutputMode(mode)
     }
 
     fun downloadMathModel() = viewModelScope.launch {
@@ -373,6 +378,30 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+
+            SettingsCard(title = "Engineering Tools") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Force & Triangle Diagram Labels",
+                        style = ArchNoteTypography.bodyLarge,
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = "Choose whether solved values appear directly along the diagram edges, in a separate text box, or both.",
+                        style = ArchNoteTypography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    SegmentedChoiceRow(
+                        options = listOf(
+                            TriangleLabelOutputMode.ON_TRIANGLE to "On Triangle",
+                            TriangleLabelOutputMode.SEPARATE_TEXT to "Separate Text",
+                            TriangleLabelOutputMode.BOTH to "Both",
+                        ),
+                        selected = state.triangleLabelOutputMode,
+                        onSelect = viewModel::setTriangleLabelOutputMode,
+                    )
                 }
             }
         }

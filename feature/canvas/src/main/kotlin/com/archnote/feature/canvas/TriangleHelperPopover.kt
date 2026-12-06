@@ -20,7 +20,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,11 +51,11 @@ import com.archnote.core.designsystem.LocalArchNoteColors
 import com.archnote.core.math.ForceDecompositionResult
 import com.archnote.core.math.ForceSolveOutcome
 import com.archnote.core.math.ForceUnit
-import com.archnote.core.math.MathExpressionSanitizer
 import com.archnote.core.math.MechanicsSolver
 import com.archnote.core.math.RightTriangleOutcome
 import com.archnote.core.math.RightTriangleResult
 import com.archnote.core.model.MathAngleMode
+import com.archnote.core.model.TriangleLabelOutputMode
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -78,14 +77,15 @@ private enum class ForceInputMode(val label: String) {
 @Composable
 fun TriangleHelperPopover(
     angleMode: MathAngleMode,
+    outputMode: TriangleLabelOutputMode,
+    onSelectOutputMode: (TriangleLabelOutputMode) -> Unit,
     onToggleAngleMode: () -> Unit,
-    onInsertForce: (ForceDecompositionResult, Boolean) -> Unit,
-    onInsertTriangle: (RightTriangleResult, Boolean) -> Unit,
+    onInsertForce: (ForceDecompositionResult, TriangleLabelOutputMode) -> Unit,
+    onInsertTriangle: (RightTriangleResult, TriangleLabelOutputMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
     var activeTab by rememberSaveable { mutableStateOf(HelperTab.FORCES) }
-    var includeVectorSketch by rememberSaveable { mutableStateOf(true) }
 
     // Forces state
     var forceInputMode by rememberSaveable { mutableStateOf(ForceInputMode.FROM_FORCE_ANGLE) }
@@ -152,15 +152,15 @@ fun TriangleHelperPopover(
     }
 
     ArchNoteGlassSurface(
-        modifier = modifier.widthIn(min = 316.dp, max = 360.dp),
+        modifier = modifier.widthIn(min = 324.dp, max = 368.dp),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
         surfaceColor = colors.surfacePopover,
     ) {
         Column(
             modifier = Modifier
-                .padding(ArchNoteSpacing.space4)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(ArchNoteSpacing.space3),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             // Header + DEG/RAD badge
             Row(
@@ -273,7 +273,7 @@ fun TriangleHelperPopover(
                         solved = (forceOutcome as? ForceSolveOutcome.Solved)?.result,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(122.dp)
+                            .height(104.dp)
                             .clip(RoundedCornerShape(ArchNoteRadius.radiusSm))
                             .background(colors.desk.copy(alpha = 0.6f))
                             .border(1.dp, colors.outlineHairline, RoundedCornerShape(ArchNoteRadius.radiusSm)),
@@ -375,7 +375,7 @@ fun TriangleHelperPopover(
                         solved = solvedTri,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(122.dp)
+                            .height(104.dp)
                             .clip(RoundedCornerShape(ArchNoteRadius.radiusSm))
                             .background(colors.desk.copy(alpha = 0.6f))
                             .border(1.dp, colors.outlineHairline, RoundedCornerShape(ArchNoteRadius.radiusSm)),
@@ -409,44 +409,49 @@ fun TriangleHelperPopover(
                 }
             }
 
-            // Sketch toggle + Primary "Insert onto Page" action
+            // 3-way Label Output Mode selector + Primary "Insert onto Page" action
             val canInsert = when (activeTab) {
                 HelperTab.FORCES -> forceOutcome is ForceSolveOutcome.Solved
                 HelperTab.TRIANGLE -> triangleOutcome is RightTriangleOutcome.Solved
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Adjacent vector sketch",
-                    style = ArchNoteTypography.labelMedium,
-                    color = colors.onSurface,
+                    text = "Values & Labels",
+                    style = ArchNoteTypography.labelSmall,
+                    color = colors.onSurfaceVariant,
                 )
-                Switch(
-                    checked = includeVectorSketch,
-                    onCheckedChange = { includeVectorSketch = it },
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TriangleLabelOutputMode.entries.forEach { mode ->
+                        HelperChip(
+                            label = mode.label,
+                            selected = outputMode == mode,
+                            onClick = { onSelectOutputMode(mode) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
 
             val insertShape = RoundedCornerShape(ArchNoteRadius.radiusSm)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .height(46.dp)
                     .clip(insertShape)
                     .background(if (canInsert) colors.primary else colors.desk)
                     .clickable(enabled = canInsert) {
                         when (activeTab) {
                             HelperTab.FORCES -> {
                                 val r = (forceOutcome as? ForceSolveOutcome.Solved)?.result ?: return@clickable
-                                onInsertForce(r, includeVectorSketch)
+                                onInsertForce(r, outputMode)
                             }
                             HelperTab.TRIANGLE -> {
                                 val r = (triangleOutcome as? RightTriangleOutcome.Solved)?.result ?: return@clickable
-                                onInsertTriangle(r, includeVectorSketch)
+                                onInsertTriangle(r, outputMode)
                             }
                         }
                     },
@@ -805,4 +810,4 @@ private fun parseOptionalDecimalInput(raw: String): Double? {
     return parseDecimalInput(trimmed) ?: Double.NaN
 }
 
-private fun fmt(v: Double): String = MathExpressionSanitizer.formatResult(v) ?: "0"
+private fun fmt(v: Double): String = MechanicsSolver.formatDiagramValue(v)
