@@ -22,6 +22,7 @@ import com.archnote.core.model.PdfImportPreview
 import com.archnote.core.model.PdfImportRequest
 import com.archnote.core.model.PdfImportResult
 import com.archnote.core.model.PdfPageLayoutMath
+import com.archnote.core.model.ScrollingDirection
 import com.archnote.core.model.WorkspaceMode
 import com.archnote.core.model.WorldUnits
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -178,6 +179,7 @@ class PdfImportEngine @Inject constructor(
                     alwaysLight = false,
                     defaultTemplate = marginTemplate.name,
                     workspaceMode = WorkspaceMode.STUDY.name,
+                    scrollingDirection = ScrollingDirection.VERTICAL.name,
                     sourcePdfId = pdfId,
                     isQuickNote = false,
                     isArchived = false,

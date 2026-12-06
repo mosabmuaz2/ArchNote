@@ -100,6 +100,7 @@ sealed interface TransientSurface {
     data object SelectionBar : TransientSurface
     data object PageMenu : TransientSurface
     data object TabPicker : TransientSurface
+    data object LaserConfig : TransientSurface
 }
 
 enum class DockVisibility {

@@ -56,9 +56,13 @@ import com.archnote.core.ink.MathFormulaCardRenderer
 import com.archnote.core.ink.RenderMathAnswerAnimation
 import com.archnote.core.ink.RenderMathAnswerPreview
 import com.archnote.core.ink.RenderMathFormulaCardItem
+import com.archnote.core.ink.RenderShapeFillItem
 import com.archnote.core.ink.SpatialIndex
 import com.archnote.core.ink.StrokeEraserEngine
 import com.archnote.core.ink.TextBoxCanvasRenderer
+import com.archnote.core.ink.VerticalPageRenderData
+import com.archnote.core.ink.VerticalPageSpec
+import com.archnote.core.ink.VerticalStackLayout
 import com.archnote.core.math.ClassWizController
 import com.archnote.core.math.ClassWizHistoryItem
 import com.archnote.core.math.ClassWizKey
@@ -94,10 +98,14 @@ import com.archnote.core.model.ClipStroke
 import com.archnote.core.model.ClipTextBox
 import com.archnote.core.model.ClipboardPayload
 import com.archnote.core.model.DinFinelinerWidths
+import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.EraserSize
 import com.archnote.core.model.GraphiteHardness
 import com.archnote.core.model.InkLayer
+import com.archnote.core.model.LaserPointerMode
 import com.archnote.core.model.LineStyle
+import com.archnote.core.model.ScrollingDirection
+import com.archnote.core.model.ShapeToolKind
 import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.MathFormulaCardCodec
@@ -141,6 +149,7 @@ import com.archnote.core.sketch.ScribbleTarget
 import com.archnote.core.sketch.ShapeEditor
 import com.archnote.core.sketch.ShapeGeometry
 import com.archnote.core.sketch.ShapeState
+import com.archnote.core.sketch.ShapeToolEngine
 import com.archnote.core.sketch.SketchGeometry
 import com.archnote.core.sketch.StampHandleKind
 import com.archnote.core.sketch.StampLibrary
@@ -232,6 +241,8 @@ data class PageRenderState(
     val pageId: String = "",
     val strokesRevision: Long = 0L,
     val strokes: ImmutableList<RenderStrokeItem> = persistentListOf(),
+    val shapeFills: ImmutableList<RenderShapeFillItem> = persistentListOf(),
+    val existingShapesForSnap: List<ShapeState> = emptyList(),
     val images: ImmutableList<RenderImageItem> = persistentListOf(),
     val textBoxes: ImmutableList<RenderTextBoxItem> = persistentListOf(),
     val mathFormulaCards: ImmutableList<RenderMathFormulaCardItem> = persistentListOf(),
@@ -258,6 +269,9 @@ data class PageRenderState(
     val transformBadgeText: String? = null,
     val mathAnswerAnimation: RenderMathAnswerAnimation? = null,
     val mathAnswerPreview: RenderMathAnswerPreview? = null,
+    val scrollingDirection: ScrollingDirection = ScrollingDirection.HORIZONTAL,
+    val verticalStackLayout: VerticalStackLayout? = null,
+    val verticalPageSnapshots: Map<String, VerticalPageRenderData> = emptyMap(),
 )
 
 /**
@@ -303,6 +317,11 @@ data class EditorChromeUiState(
     val pdfImportStatusText: String? = null,
     val pdfExportProgress: PdfExportProgress? = null,
     val completedPdfExportUri: String? = null,
+    val scrollingDirection: ScrollingDirection = ScrollingDirection.HORIZONTAL,
+    val laserPointerMode: LaserPointerMode = LaserPointerMode.DOT,
+    val shapeToolKind: ShapeToolKind = ShapeToolKind.FREEFORM,
+    val shapeFillEnabled: Boolean = false,
+    val snapToShapesEnabled: Boolean = true,
 ) {
     val activePenSlot: PenSlot?
         get() = when (activeTool) {
@@ -322,6 +341,8 @@ data class EditorChromeUiState(
     val isEraserTool: Boolean get() = activeTool == ActiveTool.ERASER
     val isLassoTool: Boolean get() = activeTool == ActiveTool.LASSO
     val isTextTool: Boolean get() = activeTool == ActiveTool.TEXT
+    val isLaserTool: Boolean get() = activeTool == ActiveTool.LASER
+    val isShapesTool: Boolean get() = activeTool == ActiveTool.SHAPES
 }
 
 @HiltViewModel
@@ -567,6 +588,7 @@ class EditorViewModel @Inject constructor(
                 notebookTitle = nb.title,
                 workspaceMode = nb.workspaceMode,
                 notebookPaper = nb.paperType,
+                scrollingDirection = nb.scrollingDirection,
             )
         }
         observePenSlots(nb.workspaceMode)
@@ -575,6 +597,7 @@ class EditorViewModel @Inject constructor(
         pages = loadedPages.ifEmpty {
             listOf(notebookRepository.addPage(targetId, nb.defaultTemplate))
         }
+        rebuildVerticalStackLayout(nb.scrollingDirection)
         val targetPageIndex = existingTab?.let { tab ->
             tab.activePageId?.let { pid -> pages.indexOfFirst { it.id == pid }.takeIf { it >= 0 } }
                 ?: tab.activePageIndex.coerceIn(0, pages.lastIndex)
@@ -882,6 +905,27 @@ class EditorViewModel @Inject constructor(
                 .mapNotNull { stamp -> stamp.toMathFormulaCardRenderItem(paper) }
                 .toImmutableList()
 
+            val shapeFillsList = content.shapes.mapNotNull { shape ->
+                val rawFill = shape.fillArgb ?: return@mapNotNull null
+                if (!ShapeGeometry.isClosed(shape.kind)) return@mapNotNull null
+                val poly = ShapeGeometry.polyline(shape.kind, shape.controlPoints, shape.arrowHeadUnits)
+                if (poly.size < 3) return@mapNotNull null
+                val mappedStrokeColor = displayInkMapper.mapColor(shape.trueColorArgb, paper, InkLayer.INK)
+                val alphaByte = (rawFill ushr 24) and 0xFF
+                val fillDisplay = (alphaByte shl 24) or (mappedStrokeColor and 0x00FFFFFF)
+                RenderShapeFillItem(
+                    id = shape.id,
+                    zIndex = shape.zIndex,
+                    polygon = poly.toImmutableList(),
+                    fillDisplayArgb = fillDisplay,
+                    minX = shape.bounds.xMin,
+                    minY = shape.bounds.yMin,
+                    maxX = shape.bounds.xMax,
+                    maxY = shape.bounds.yMax,
+                )
+            }.toImmutableList()
+            val snapShapesList = content.shapes.map { ShapeState(it.kind, it.controlPoints) }
+
             spatialIndex.rebuild(boxes)
             val ordered = if (shapeItems.isEmpty() && stampItems.isEmpty()) {
                 renderItems.toImmutableList()
@@ -892,7 +936,7 @@ class EditorViewModel @Inject constructor(
                 content.stamps.forEach { zById[it.id] = it.zIndex }
                 (renderItems + shapeItems + stampItems).sortedBy { zById[it.id] ?: 0L }.toImmutableList()
             }
-            PublishedLists(ordered, imageItems, textBoxItems, mathCardItems, stampLabelsList)
+            PublishedLists(ordered, shapeFillsList, snapShapesList, imageItems, textBoxItems, mathCardItems, stampLabelsList)
         }
 
         val currentSel = _pageRenderState.value.selectedStrokeIds
@@ -905,6 +949,8 @@ class EditorViewModel @Inject constructor(
                 pageId = page?.id.orEmpty(),
                 strokesRevision = current.strokesRevision + 1L,
                 strokes = published.strokes,
+                shapeFills = published.shapeFills,
+                existingShapesForSnap = published.snapShapes,
                 images = published.images,
                 textBoxes = published.textBoxes,
                 mathFormulaCards = published.mathFormulaCards,
@@ -969,6 +1015,269 @@ class EditorViewModel @Inject constructor(
         if (tool != ActiveTool.LASSO) clearSelection()
         _chromeState.update { it.copy(activeTool = tool) }
         rebuildWetBrush()
+    }
+
+    fun setDockAnchor(anchor: DockAnchor) {
+        viewModelScope.launch {
+            settingsRepository.setDockAnchor(anchor)
+        }
+    }
+
+    fun setScrollingDirection(direction: ScrollingDirection) {
+        val nb = activeNotebook ?: return
+        if (nb.scrollingDirection == direction) return
+        activeNotebook = nb.copy(scrollingDirection = direction)
+        _chromeState.update { it.copy(scrollingDirection = direction) }
+        rebuildVerticalStackLayout(direction)
+        viewModelScope.launch {
+            notebookRepository.updateNotebookScrollingDirection(nb.id, direction)
+        }
+    }
+
+    fun setLaserPointerMode(mode: LaserPointerMode) {
+        _chromeState.update { it.copy(laserPointerMode = mode) }
+    }
+
+    fun setPinnedLaserToDock(pinned: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setPinnedLaserToDock(pinned)
+        }
+    }
+
+    fun setPinnedShapesToDock(pinned: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setPinnedShapesToDock(pinned)
+        }
+    }
+
+    fun setShapeToolKind(kind: ShapeToolKind) {
+        _chromeState.update { it.copy(shapeToolKind = kind) }
+    }
+
+    fun toggleShapeFill() {
+        _chromeState.update { it.copy(shapeFillEnabled = !it.shapeFillEnabled) }
+    }
+
+    fun toggleSnapToShapes() {
+        _chromeState.update { it.copy(snapToShapesEnabled = !it.snapToShapesEnabled) }
+    }
+
+    private var verticalPrefetchJob: Job? = null
+
+    private fun rebuildVerticalStackLayout(direction: ScrollingDirection = _chromeState.value.scrollingDirection) {
+        val layout = if (direction == ScrollingDirection.VERTICAL) {
+            VerticalStackLayout.build(
+                pages.mapIndexed { idx, p ->
+                    VerticalPageSpec(
+                        pageId = p.id,
+                        pageIndex = idx,
+                        widthUnits = p.logicalWidthUnits,
+                        heightUnits = p.logicalHeightUnits,
+                    )
+                },
+            )
+        } else {
+            null
+        }
+        _pageRenderState.update { cur ->
+            cur.copy(
+                scrollingDirection = direction,
+                verticalStackLayout = layout,
+                verticalPageSnapshots = if (direction == ScrollingDirection.VERTICAL) cur.verticalPageSnapshots else emptyMap(),
+            )
+        }
+    }
+
+    fun onVerticalVisiblePagesChanged(visibleRange: IntRange, dominantIndex: Int) {
+        if (_chromeState.value.scrollingDirection != ScrollingDirection.VERTICAL) return
+        if (dominantIndex in pages.indices && dominantIndex != _chromeState.value.pageIndex) {
+            _chromeState.update { it.copy(pageIndex = dominantIndex) }
+        }
+        val targetPages = visibleRange.mapNotNull { pages.getOrNull(it) }
+        val keepIds = targetPages.map { it.id }.toSet()
+
+        for (p in targetPages) {
+            val absPath = pdfRepository.resolvePdfAbsolutePath(p.pdfAssetPath)
+            val pdfIdx = p.pdfPageIndex
+            if (!absPath.isNullOrBlank() && pdfIdx != null) {
+                pdfPageRenderer.requestBasePage(absPath, pdfIdx)
+            }
+        }
+
+        verticalPrefetchJob?.cancel()
+        verticalPrefetchJob = viewModelScope.launch {
+            val currentMap = _pageRenderState.value.verticalPageSnapshots
+            val nextMap = LinkedHashMap<String, VerticalPageRenderData>()
+            for ((k, v) in currentMap) {
+                if (k in keepIds) nextMap[k] = v
+            }
+            val paper = computeEffectivePaper()
+            for (p in targetPages) {
+                if (p.id == activePage?.id) continue
+                if (nextMap.containsKey(p.id)) continue
+                val loaded = pageRepository.loadPageContent(p.id)
+                val snap = buildVerticalPageSnapshot(p, loaded, p.paperOverride ?: paper)
+                nextMap[p.id] = snap
+            }
+            _pageRenderState.update { it.copy(verticalPageSnapshots = nextMap) }
+        }
+    }
+
+    fun activateVerticalPageForInput(pageIndex: Int) {
+        if (pageIndex !in pages.indices) return
+        val target = pages[pageIndex]
+        if (target.id == activePage?.id) return
+        commitEditingTextBox()
+        viewModelScope.launch {
+            pendingPageInsertJob?.join()
+            pageRepository.flush()
+            openPageAt(pageIndex)
+        }
+    }
+
+    private suspend fun buildVerticalPageSnapshot(
+        page: Page,
+        content: PageContent,
+        paper: PaperType,
+    ): VerticalPageRenderData = withContext(defaultDispatcher) {
+        val renderStrokes = content.strokes.map { item ->
+            val displayStroke = displayInkMapper.mapStroke(item.id, item.stroke, item.trueColorArgb, paper, item.layer)
+            val needsDash = (item.layer == InkLayer.INK) &&
+                (item.lineStyle == LineStyle.DASHED || item.lineStyle == LineStyle.DASH_DOT)
+            val dashPts = if (needsDash) GeometryStrokeFactory.strokeInputPoints(displayStroke).toImmutableList() else null
+            RenderStrokeItem(
+                id = item.id,
+                displayStroke = displayStroke,
+                layer = item.layer,
+                minX = item.bounds.xMin,
+                minY = item.bounds.yMin,
+                maxX = item.bounds.xMax,
+                maxY = item.bounds.yMax,
+                zIndex = item.zIndex,
+                lineStyle = if (needsDash) item.lineStyle else LineStyle.SOLID,
+                displayColorArgb = if (needsDash) displayStroke.brush.colorIntArgb else 0,
+                strokeWidthUnits = if (needsDash) item.sizeUnits else 0f,
+                dashPolyline = dashPts,
+            )
+        }
+        val shapeStrokes = content.shapes.map { shape ->
+            val displayStroke = displayInkMapper.mapStroke(shape.id, shape.render, shape.trueColorArgb, paper, InkLayer.INK)
+            val needsDash = (shape.lineStyle == LineStyle.DASHED || shape.lineStyle == LineStyle.DASH_DOT)
+            val dashPts = if (needsDash) {
+                ShapeGeometry.polyline(shape.kind, shape.controlPoints, shape.arrowHeadUnits).toImmutableList()
+            } else {
+                null
+            }
+            RenderStrokeItem(
+                id = shape.id,
+                displayStroke = displayStroke,
+                layer = InkLayer.INK,
+                minX = shape.bounds.xMin,
+                minY = shape.bounds.yMin,
+                maxX = shape.bounds.xMax,
+                maxY = shape.bounds.yMax,
+                zIndex = shape.zIndex,
+                lineStyle = if (needsDash) shape.lineStyle else LineStyle.SOLID,
+                displayColorArgb = if (needsDash) displayStroke.brush.colorIntArgb else 0,
+                strokeWidthUnits = if (needsDash) shape.sizeUnits else 0f,
+                dashPolyline = dashPts,
+            )
+        }
+        val shapeFills = content.shapes.mapNotNull { shape ->
+            val rawFill = shape.fillArgb ?: return@mapNotNull null
+            if (!ShapeGeometry.isClosed(shape.kind)) return@mapNotNull null
+            val poly = ShapeGeometry.polyline(shape.kind, shape.controlPoints, shape.arrowHeadUnits)
+            if (poly.size < 3) return@mapNotNull null
+            val mappedColor = displayInkMapper.mapColor(shape.trueColorArgb, paper, InkLayer.INK)
+            val alphaByte = (rawFill ushr 24) and 0xFF
+            RenderShapeFillItem(
+                id = shape.id,
+                zIndex = shape.zIndex,
+                polygon = poly.toImmutableList(),
+                fillDisplayArgb = (alphaByte shl 24) or (mappedColor and 0x00FFFFFF),
+                minX = shape.bounds.xMin,
+                minY = shape.bounds.yMin,
+                maxX = shape.bounds.xMax,
+                maxY = shape.bounds.yMax,
+            )
+        }.toImmutableList()
+        val stampStrokes = content.stamps.flatMap { stamp ->
+            stamp.render.mapIndexed { idx, sub ->
+                RenderStrokeItem(
+                    id = stamp.id,
+                    displayStroke = displayInkMapper.mapStroke("${stamp.id}:$idx", sub, stamp.trueColorArgb, paper, InkLayer.INK),
+                    layer = InkLayer.INK,
+                    minX = stamp.bounds.xMin,
+                    minY = stamp.bounds.yMin,
+                    maxX = stamp.bounds.xMax,
+                    maxY = stamp.bounds.yMax,
+                    zIndex = stamp.zIndex,
+                )
+            }
+        }
+        val allStrokes = (renderStrokes + shapeStrokes + stampStrokes).sortedBy { it.zIndex }.toImmutableList()
+        val images = content.images.map { img ->
+            RenderImageItem(
+                id = img.id,
+                zIndex = img.zIndex,
+                mediaSha256 = img.mediaSha256,
+                filePath = img.filePath,
+                x = img.x,
+                y = img.y,
+                width = img.width,
+                height = img.height,
+                rotationDeg = img.rotationDeg,
+                crop = img.crop,
+                minX = img.bounds.xMin,
+                minY = img.bounds.yMin,
+                maxX = img.bounds.xMax,
+                maxY = img.bounds.yMax,
+            )
+        }.toImmutableList()
+        val textBoxes = content.textBoxes.map { tb ->
+            RenderTextBoxItem(
+                id = tb.id,
+                zIndex = tb.zIndex,
+                x = tb.x,
+                y = tb.y,
+                width = tb.width,
+                height = tb.height,
+                rotationDeg = tb.rotationDeg,
+                text = tb.text,
+                fontKey = tb.fontKey,
+                fontSizeUnits = tb.fontSizeUnits,
+                displayColorArgb = displayInkMapper.mapColor(tb.trueColorArgb, paper, InkLayer.INK),
+                alignment = tb.alignment,
+                directionMode = tb.directionMode,
+                minX = tb.bounds.xMin,
+                minY = tb.bounds.yMin,
+                maxX = tb.bounds.xMax,
+                maxY = tb.bounds.yMax,
+            )
+        }.toImmutableList()
+        val mathCards = content.stamps
+            .filter { it.kind == StampKind.MATH_FORMULA_CARD }
+            .sortedBy { it.zIndex }
+            .mapNotNull { it.toMathFormulaCardRenderItem(paper) }
+            .toImmutableList()
+
+        VerticalPageRenderData(
+            pageId = page.id,
+            pageIndex = page.position,
+            strokes = allStrokes,
+            shapeFills = shapeFills,
+            images = images,
+            textBoxes = textBoxes,
+            mathFormulaCards = mathCards,
+            effectivePaper = paper,
+            template = page.template,
+            pageWidthUnits = page.logicalWidthUnits,
+            pageHeightUnits = page.logicalHeightUnits,
+            pdfAbsolutePath = pdfRepository.resolvePdfAbsolutePath(page.pdfAssetPath),
+            pdfPageIndex = page.pdfPageIndex,
+            pdfSlideWidthUnits = page.widthUnits,
+            pdfSlideHeightUnits = page.heightUnits,
+        )
     }
 
     fun toggleWorkspaceMode() {
@@ -1351,6 +1660,16 @@ class EditorViewModel @Inject constructor(
                 mathSuggestion = null,
             )
         }
+        rebuildVerticalStackLayout()
+        if (_chromeState.value.scrollingDirection == ScrollingDirection.VERTICAL) {
+            val vLayout = _pageRenderState.value.verticalStackLayout
+            val cam = persistentCameraState
+            if (vLayout != null && cam != null) {
+                val targetY = vLayout.computeScrollPanYForPage(pages.lastIndex, cam.worldToScreenScale)
+                cam.setPanForAnimation(cam.panX, targetY)
+                cam.markSettled()
+            }
+        }
         rebuildWetBrush()
 
         val priorInsert = pendingPageInsertJob
@@ -1364,9 +1683,19 @@ class EditorViewModel @Inject constructor(
     }
 
     fun goToPage(index: Int) {
-        if (index !in pages.indices || index == _chromeState.value.pageIndex) return
+        if (index !in pages.indices) return
+        if (index == _chromeState.value.pageIndex && _chromeState.value.scrollingDirection == ScrollingDirection.HORIZONTAL) return
         commitEditingTextBox()
         undoableAddedPageId = null
+        if (_chromeState.value.scrollingDirection == ScrollingDirection.VERTICAL) {
+            val vLayout = _pageRenderState.value.verticalStackLayout
+            val cam = persistentCameraState
+            if (vLayout != null && cam != null) {
+                val targetY = vLayout.computeScrollPanYForPage(index, cam.worldToScreenScale)
+                cam.setPanForAnimation(cam.panX, targetY)
+                cam.markSettled()
+            }
+        }
         viewModelScope.launch {
             pendingPageInsertJob?.join()
             pageRepository.flush()
@@ -2293,7 +2622,7 @@ class EditorViewModel @Inject constructor(
     fun onShapeSnapped(recognized: RecognizedShape): Stroke? {
         val page = activePage ?: return null
         val state = _chromeState.value
-        val slot = state.activePenSlot ?: return null
+        val slot = state.activePenSlot ?: state.penSlots.firstOrNull() ?: return null
         val now = clock.nowMillis()
         val z = nextZIndex++
         val lineStyle = slot.effectiveLineStyle()
@@ -2302,6 +2631,11 @@ class EditorViewModel @Inject constructor(
             ShapeGeometry.polyline(recognized.kind, recognized.points, recognized.arrowHeadUnits),
             brush,
         )
+        val fillArgb = if (state.shapeFillEnabled && ShapeGeometry.isClosed(recognized.kind)) {
+            ShapeToolEngine.computeFillArgb(slot.colorArgb)
+        } else {
+            null
+        }
         val shape = VectorShape(
             id = UuidV7.next(now + z),
             zIndex = z,
@@ -2313,7 +2647,7 @@ class EditorViewModel @Inject constructor(
             trueColorArgb = slot.colorArgb,
             sizeUnits = slot.sizeUnits,
             lineStyle = lineStyle,
-            fillArgb = null,
+            fillArgb = fillArgb,
             arrowHeadUnits = recognized.arrowHeadUnits,
             render = render,
             updatedAt = now,
@@ -5955,6 +6289,8 @@ class EditorViewModel @Inject constructor(
     private data class Tuple5<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
     private data class PublishedLists(
         val strokes: ImmutableList<RenderStrokeItem>,
+        val shapeFills: ImmutableList<RenderShapeFillItem>,
+        val snapShapes: List<ShapeState>,
         val images: ImmutableList<RenderImageItem>,
         val textBoxes: ImmutableList<RenderTextBoxItem>,
         val mathFormulaCards: ImmutableList<RenderMathFormulaCardItem>,

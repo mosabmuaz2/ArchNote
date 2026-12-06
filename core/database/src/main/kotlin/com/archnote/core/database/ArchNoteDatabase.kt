@@ -89,7 +89,7 @@ class FloatArrayConverter {
         OrganizerKeywordEntity::class,
         OrganizerEventEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 @TypeConverters(FloatArrayConverter::class)
@@ -107,6 +107,14 @@ abstract class ArchNoteDatabase : RoomDatabase() {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE pages ADD COLUMN pdf_asset_path TEXT DEFAULT NULL")
+            }
+        }
+
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE notebooks ADD COLUMN scrolling_direction TEXT NOT NULL DEFAULT 'HORIZONTAL'",
+                )
             }
         }
     }
@@ -311,7 +319,7 @@ object DatabaseModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): ArchNoteDatabase =
         Room.databaseBuilder(context, ArchNoteDatabase::class.java, "archnote.db")
-            .addMigrations(ArchNoteDatabase.MIGRATION_1_2)
+            .addMigrations(ArchNoteDatabase.MIGRATION_1_2, ArchNoteDatabase.MIGRATION_2_3)
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .build()
 

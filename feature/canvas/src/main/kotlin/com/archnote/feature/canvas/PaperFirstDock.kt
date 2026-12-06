@@ -89,7 +89,11 @@ object DockLayoutSpec {
     fun hasActivePersistentToolBadge(
         state: EditorChromeUiState,
         isClassWizOpen: Boolean = false,
-    ): Boolean = state.isRulerVisible || state.activeTool == ActiveTool.TEXT || isClassWizOpen
+    ): Boolean = state.isRulerVisible ||
+        state.activeTool == ActiveTool.TEXT ||
+        state.activeTool == ActiveTool.LASER ||
+        state.activeTool == ActiveTool.SHAPES ||
+        isClassWizOpen
 
     fun isToolsHubOrChildSurface(surface: TransientSurface?): Boolean = when (surface) {
         TransientSurface.ToolsHub,
@@ -98,6 +102,7 @@ object DockLayoutSpec {
         TransientSurface.TriangleHelper,
         TransientSurface.MathControls,
         TransientSurface.LineStylePicker,
+        TransientSurface.LaserConfig,
         -> true
         else -> false
     }
@@ -128,8 +133,13 @@ fun FloatingPenDock(
     onEraserClick: () -> Unit,
     onLassoClick: () -> Unit,
     onToolsClick: () -> Unit,
+    onLaserClick: () -> Unit = {},
+    onShapesClick: () -> Unit = {},
     onQuickColorClick: (Int) -> Unit,
     onTogglePin: () -> Unit,
+    onDockDragStart: () -> Unit = {},
+    onDockDragDelta: (androidx.compose.ui.geometry.Offset) -> Unit = {},
+    onDockDragEnd: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val isVertical = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
@@ -212,6 +222,15 @@ fun FloatingPenDock(
 
         // Layer 2: Tools & quick swatches protruding cleanly above/inward from the pill case
         val content: @Composable () -> Unit = {
+            // Tactile Drag Grip Handle (⋮⋮) — press & drag with finger or stylus to dock at Bottom/Left/Right
+            DockDragHandle(
+                isVertical = isVertical,
+                onDragStart = onDockDragStart,
+                onDragDelta = onDockDragDelta,
+                onDragEnd = onDockDragEnd,
+                modifier = dockItemPad,
+            )
+
             // Mode Switch (Study & Languages <-> Engineering & Math)
             DockIconButton(
                 icon = if (state.workspaceMode == WorkspaceMode.STUDY) {
@@ -300,6 +319,25 @@ fun FloatingPenDock(
                         )
                     }
                     CoreDockTool.TOOLS_HUB -> {
+                        if (state.settings.pinnedShapesToDock || state.activeTool == ActiveTool.SHAPES) {
+                            DockIconButton(
+                                icon = ArchNoteIcons.ShapesTool,
+                                contentDesc = "Precision shapes tool",
+                                selected = state.activeTool == ActiveTool.SHAPES,
+                                onClick = onShapesClick,
+                                modifier = dockItemPad,
+                            )
+                        }
+                        if (state.settings.pinnedLaserToDock || state.activeTool == ActiveTool.LASER) {
+                            DockIconButton(
+                                icon = ArchNoteIcons.LaserPointer,
+                                contentDesc = "Laser pointer",
+                                selected = state.activeTool == ActiveTool.LASER,
+                                tintOverride = if (state.activeTool == ActiveTool.LASER) Color(0xFFFF2D2D) else null,
+                                onClick = onLaserClick,
+                                modifier = dockItemPad,
+                            )
+                        }
                         DockSeparator(
                             isVertical = isVertical,
                             modifier = dockItemPad,
@@ -390,6 +428,48 @@ fun FloatingPenDock(
                 content()
             }
         }
+    }
+}
+
+@Composable
+private fun DockDragHandle(
+    isVertical: Boolean,
+    onDragStart: () -> Unit,
+    onDragDelta: (androidx.compose.ui.geometry.Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    Box(
+        modifier = modifier
+            .size(
+                width = if (isVertical) 44.dp else 28.dp,
+                height = if (isVertical) 28.dp else 54.dp,
+            )
+            .semantics { contentDescription = "Drag to reposition dock" }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { onDragStart() },
+                    onDragEnd = { onDragEnd() },
+                    onDragCancel = { onDragEnd() },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        onDragDelta(dragAmount)
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = ArchNoteIcons.DragGrip,
+            contentDescription = null,
+            tint = colors.onSurfaceVariant.copy(alpha = 0.72f),
+            modifier = Modifier
+                .size(18.dp)
+                .graphicsLayer {
+                    rotationZ = if (isVertical) 90f else 0f
+                },
+        )
     }
 }
 

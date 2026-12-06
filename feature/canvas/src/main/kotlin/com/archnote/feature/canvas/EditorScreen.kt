@@ -62,6 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -101,6 +103,7 @@ import com.archnote.core.model.ActiveTool
 import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.MathModelStatus
+import com.archnote.core.model.ScrollingDirection
 import com.archnote.core.model.TextBoxDefaults
 import com.archnote.core.model.TextBoxFontStyle
 import com.archnote.core.model.WorkspaceMode
@@ -366,6 +369,8 @@ fun EditorScreen(
             // Sibling 2: Paper-First Chrome Overlay (reads ONLY chromeState & ChromeStateHolder)
             EditorChromeOverlay(
                 viewModel = viewModel,
+                cameraState = cameraState,
+                viewportSizeHolder = viewportSizeHolder,
                 chromeHolder = chromeHolder,
                 chromeBoundsRegistry = chromeBoundsRegistry,
                 getViewportCenterWorld = getViewportCenterWorld,
@@ -717,6 +722,7 @@ private fun EditorCanvasLayer(
         pageId = pageState.pageId,
         strokesRevision = pageState.strokesRevision,
         strokes = pageState.strokes,
+        shapeFills = pageState.shapeFills,
         images = pageState.images,
         textBoxes = pageState.textBoxes,
         mathFormulaCards = pageState.mathFormulaCards,
@@ -758,6 +764,18 @@ private fun EditorCanvasLayer(
         isEraserTool = chromeState.isEraserTool,
         isLassoTool = chromeState.isLassoTool,
         isTextTool = chromeState.isTextTool,
+        isLaserTool = chromeState.isLaserTool,
+        laserPointerMode = chromeState.laserPointerMode,
+        isShapesTool = chromeState.isShapesTool,
+        shapeToolKind = chromeState.shapeToolKind,
+        shapeFillEnabled = chromeState.shapeFillEnabled,
+        snapToShapesEnabled = chromeState.snapToShapesEnabled,
+        existingShapesForSnap = pageState.existingShapesForSnap,
+        scrollingDirection = pageState.scrollingDirection,
+        verticalStackLayout = pageState.verticalStackLayout,
+        verticalPageSnapshots = pageState.verticalPageSnapshots,
+        onVerticalViewportChanged = viewModel::onVerticalVisiblePagesChanged,
+        onActivateVerticalPage = viewModel::activateVerticalPageForInput,
         eraserRadiusUnits = chromeState.eraserSize.radiusUnits,
         onStrokesFinished = viewModel::onStrokesFinished,
         onShapeSnapped = viewModel::onShapeSnapped,
@@ -1032,6 +1050,8 @@ private fun SelectedTextBoxActionOverlay(
 @Composable
 private fun EditorChromeOverlay(
     viewModel: EditorViewModel,
+    cameraState: CameraState,
+    viewportSizeHolder: ViewportSizeHolder,
     chromeHolder: ChromeStateHolder,
     chromeBoundsRegistry: ChromeBoundsRegistry,
     getViewportCenterWorld: () -> Point2D,
@@ -1053,6 +1073,10 @@ private fun EditorChromeOverlay(
     var isClassWizOpen by remember { mutableStateOf(false) }
     var isClassWizMinimized by remember { mutableStateOf(false) }
     var classWizOnRight by remember { mutableStateOf(true) }
+    var isDraggingDock by remember { mutableStateOf(false) }
+    var dockDragOffset by remember { mutableStateOf(Offset.Zero) }
+    var dockDragStartCenter by remember { mutableStateOf(Offset.Zero) }
+    var dockDragTargetAnchor by remember { mutableStateOf(state.settings.dockAnchor) }
 
     LaunchedEffect(state.hasSelection) {
         chromeHolder.syncSelectionState(state.hasSelection)
@@ -1337,11 +1361,26 @@ private fun EditorChromeOverlay(
                                 chromeHolder.onChromeInteraction()
                                 viewModel.setTemplateType(tpl)
                             },
+                            scrollingDirection = state.scrollingDirection,
+                            onSelectScrollingDirection = { dir ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setScrollingDirection(dir)
+                            },
                             isPdfPage = state.isPdfPage,
                             pdfMarginMode = state.pdfMarginMode,
                             onSelectPdfMargin = { mode, pattern ->
                                 chromeHolder.onChromeInteraction()
                                 viewModel.setPdfMarginExpansion(mode, pattern)
+                            },
+                        )
+                    }
+                    TransientSurface.LaserConfig -> {
+                        LaserConfigPopover(
+                            selectedMode = state.laserPointerMode,
+                            onSelectMode = { mode ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setLaserPointerMode(mode)
+                                chromeHolder.dismissSurface()
                             },
                         )
                     }
@@ -1355,6 +1394,10 @@ private fun EditorChromeOverlay(
                         ToolsHubPopover(
                             isEngineeringMode = isEngineering,
                             isTextToolActive = state.activeTool == ActiveTool.TEXT,
+                            isLaserToolActive = state.activeTool == ActiveTool.LASER,
+                            isShapesToolActive = state.activeTool == ActiveTool.SHAPES,
+                            isLaserPinned = state.settings.pinnedLaserToDock,
+                            isShapesPinned = state.settings.pinnedShapesToDock,
                             isRulerVisible = state.isRulerVisible,
                             hasClipboardContent = state.hasInternalClipboard || hasSystemClip,
                             showLineStyle = isEngineering && activeSlot != null && activeSlot.supportsLineStyle(),
@@ -1364,6 +1407,24 @@ private fun EditorChromeOverlay(
                                 chromeHolder.onChromeInteraction()
                                 chromeHolder.dismissSurface()
                                 viewModel.selectTool(ActiveTool.TEXT)
+                            },
+                            onLaserClick = {
+                                chromeHolder.onChromeInteraction()
+                                viewModel.selectTool(ActiveTool.LASER)
+                                chromeHolder.openSurface(TransientSurface.LaserConfig)
+                            },
+                            onTogglePinLaser = {
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setPinnedLaserToDock(!state.settings.pinnedLaserToDock)
+                            },
+                            onShapesClick = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.selectTool(ActiveTool.SHAPES)
+                            },
+                            onTogglePinShapes = {
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setPinnedShapesToDock(!state.settings.pinnedShapesToDock)
                             },
                             onImageClick = {
                                 viewModel.commitEditingTextBox()
@@ -1538,6 +1599,153 @@ private fun EditorChromeOverlay(
             }
         }
 
+        // Translucent Magnetic Drop-Zone Previews along Bottom, Left, and Right edges while dragging the dock
+        if (isDraggingDock) {
+            val colors = LocalArchNoteColors.current
+            DockDropZonePreview(
+                anchor = DockAnchor.BOTTOM,
+                isHighlighted = dockDragTargetAnchor == DockAnchor.BOTTOM,
+                accentColor = colors.primary,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                    .padding(bottom = 16.dp),
+            )
+            DockDropZonePreview(
+                anchor = DockAnchor.LEFT,
+                isHighlighted = dockDragTargetAnchor == DockAnchor.LEFT,
+                accentColor = colors.primary,
+                modifier = Modifier
+                    .align(AbsoluteAlignment.CenterLeft)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Left))
+                    .absolutePadding(left = 14.dp),
+            )
+            DockDropZonePreview(
+                anchor = DockAnchor.RIGHT,
+                isHighlighted = dockDragTargetAnchor == DockAnchor.RIGHT,
+                accentColor = colors.primary,
+                modifier = Modifier
+                    .align(AbsoluteAlignment.CenterRight)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Right))
+                    .absolutePadding(right = 14.dp),
+            )
+        }
+
+        // Compact Precision Shapes Sub-Bar (inward from dock, Zero-Overlap compliant)
+        if (state.isShapesTool && !isRetreated && surface == null) {
+            val shapesBarAlign = when (effectiveAnchor) {
+                DockAnchor.BOTTOM -> Alignment.BottomCenter
+                DockAnchor.LEFT, DockAnchor.RIGHT -> Alignment.BottomCenter
+            }
+            val shapesBarPad = when (effectiveAnchor) {
+                DockAnchor.BOTTOM -> Modifier
+                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                    .padding(bottom = ArchNoteSpacing.dockThickness + 34.dp, start = 24.dp, end = 24.dp)
+                DockAnchor.LEFT -> Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                    .padding(bottom = 18.dp, start = ArchNoteSpacing.dockThickness + 28.dp, end = 24.dp)
+                DockAnchor.RIGHT -> Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+                    .padding(bottom = 18.dp, start = 24.dp, end = ArchNoteSpacing.dockThickness + 28.dp)
+            }
+            ShapesToolSubBar(
+                selectedKind = state.shapeToolKind,
+                fillEnabled = state.shapeFillEnabled,
+                snapToShapesEnabled = state.snapToShapesEnabled,
+                onSelectKind = { kind ->
+                    chromeHolder.onChromeInteraction()
+                    viewModel.setShapeToolKind(kind)
+                },
+                onToggleFill = {
+                    chromeHolder.onChromeInteraction()
+                    viewModel.toggleShapeFill()
+                },
+                onToggleSnapToShapes = {
+                    chromeHolder.onChromeInteraction()
+                    viewModel.toggleSnapToShapes()
+                },
+                modifier = Modifier
+                    .align(shapesBarAlign)
+                    .then(shapesBarPad)
+                    .registerChromeBounds(chromeBoundsRegistry, "shapes_sub_bar"),
+            )
+        }
+
+        // Compact Non-Intrusive Reading HUD: Bottom-left Page Pill ("2 of 8") + Bottom-right Zoom Pill ("− | 62% | +")
+        if (state.editingTextBox == null && !isDraggingDock) {
+            val hudBottomPad = Modifier
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.mandatorySystemGestures)
+                        .only(WindowInsetsSides.Bottom),
+                )
+                .padding(bottom = 14.dp)
+            val hudLeftPad = if (effectiveAnchor == DockAnchor.LEFT && !isRetreated) {
+                ArchNoteSpacing.dockThickness + 24.dp
+            } else {
+                16.dp
+            }
+            val hudRightPad = if (effectiveAnchor == DockAnchor.RIGHT && !isRetreated) {
+                ArchNoteSpacing.dockThickness + 24.dp
+            } else {
+                16.dp
+            }
+            CompactPageHudPill(
+                pageIndex = state.pageIndex,
+                pageCount = state.pageCount,
+                onClick = { chromeHolder.toggleSurface(TransientSurface.PageMenu) },
+                modifier = Modifier
+                    .align(AbsoluteAlignment.BottomLeft)
+                    .then(hudBottomPad)
+                    .absolutePadding(left = hudLeftPad)
+                    .registerChromeBounds(chromeBoundsRegistry, "hud_page_pill"),
+            )
+            CompactZoomHudPill(
+                cameraState = cameraState,
+                onZoomStep = { factor ->
+                    val vp = viewportSizeHolder.size
+                    val vpW = vp.width.toFloat().coerceAtLeast(320f)
+                    val vpH = vp.height.toFloat().coerceAtLeast(320f)
+                    val pr = viewModel.pageRenderState.value
+                    val vLayout = pr.verticalStackLayout
+                    val isVert = pr.scrollingDirection == ScrollingDirection.VERTICAL && vLayout != null
+                    val cw = if (isVert) vLayout!!.maxWidthUnits else pr.pageWidthUnits
+                    val ch = if (isVert) vLayout!!.totalHeightUnits else pr.pageHeightUnits
+                    cameraState.setZoomAnchoredAt(
+                        targetZoom = cameraState.zoom * factor,
+                        anchorX = vpW * 0.5f,
+                        anchorY = vpH * 0.5f,
+                        viewportWidth = vpW,
+                        viewportHeight = vpH,
+                        contentWidthUnits = cw,
+                        contentHeightUnits = ch,
+                    )
+                },
+                onResetFitWidth = {
+                    val vp = viewportSizeHolder.size
+                    val vpW = vp.width.toFloat().coerceAtLeast(320f)
+                    val vpH = vp.height.toFloat().coerceAtLeast(320f)
+                    val pr = viewModel.pageRenderState.value
+                    val vLayout = pr.verticalStackLayout
+                    val isVert = pr.scrollingDirection == ScrollingDirection.VERTICAL && vLayout != null
+                    val cw = if (isVert) vLayout!!.maxWidthUnits else pr.pageWidthUnits
+                    val ch = if (isVert) vLayout!!.totalHeightUnits else pr.pageHeightUnits
+                    cameraState.resetToFitWidth(
+                        viewportWidth = vpW,
+                        viewportHeight = vpH,
+                        contentWidthUnits = cw,
+                        contentHeightUnits = ch,
+                        preserveVerticalScroll = isVert,
+                    )
+                },
+                modifier = Modifier
+                    .align(AbsoluteAlignment.BottomRight)
+                    .then(hudBottomPad)
+                    .absolutePadding(right = hudRightPad)
+                    .registerChromeBounds(chromeBoundsRegistry, "hud_zoom_pill"),
+            )
+        }
+
         // Floating Pen Dock — physical AbsoluteAlignment so Left/Right are NEVER flipped by RTL
         val dockAlignment = when (effectiveAnchor) {
             DockAnchor.BOTTOM -> Alignment.BottomCenter
@@ -1613,6 +1821,20 @@ private fun EditorChromeOverlay(
                     chromeHolder.openSurface(TransientSurface.ToolsHub)
                 }
             },
+            onLaserClick = {
+                if (state.activeTool == ActiveTool.LASER) {
+                    chromeHolder.toggleSurface(TransientSurface.LaserConfig)
+                } else {
+                    chromeHolder.onChromeInteraction()
+                    chromeHolder.dismissSurface()
+                    viewModel.selectTool(ActiveTool.LASER)
+                }
+            },
+            onShapesClick = {
+                chromeHolder.onChromeInteraction()
+                chromeHolder.dismissSurface()
+                viewModel.selectTool(ActiveTool.SHAPES)
+            },
             onQuickColorClick = { argb ->
                 chromeHolder.onChromeInteraction()
                 viewModel.selectQuickColor(argb)
@@ -1620,16 +1842,55 @@ private fun EditorChromeOverlay(
             onTogglePin = {
                 chromeHolder.togglePin(state.workspaceMode)
             },
+            onDockDragStart = {
+                chromeHolder.onChromeInteraction()
+                chromeHolder.dismissSurface()
+                val vp = viewportSizeHolder.size
+                val dockRect = chromeBoundsRegistry.dockRectInRoot
+                val origin = chromeBoundsRegistry.canvasOriginInRoot
+                dockDragStartCenter = if (dockRect != null) {
+                    Offset(dockRect.center.x - origin.x, dockRect.center.y - origin.y)
+                } else {
+                    Offset(vp.width * 0.5f, vp.height * 0.9f)
+                }
+                dockDragOffset = Offset.Zero
+                dockDragTargetAnchor = effectiveAnchor
+                isDraggingDock = true
+            },
+            onDockDragDelta = { delta ->
+                dockDragOffset += delta
+                val vp = viewportSizeHolder.size
+                val currentPos = dockDragStartCenter + dockDragOffset
+                dockDragTargetAnchor = DockDragPolicy.resolveSnapAnchor(
+                    releaseX = currentPos.x,
+                    releaseY = currentPos.y,
+                    viewportWidth = vp.width.toFloat().coerceAtLeast(1f),
+                    viewportHeight = vp.height.toFloat().coerceAtLeast(1f),
+                )
+            },
+            onDockDragEnd = {
+                val target = dockDragTargetAnchor
+                isDraggingDock = false
+                dockDragOffset = Offset.Zero
+                if (target != effectiveAnchor) {
+                    viewModel.setDockAnchor(target)
+                }
+            },
             modifier = Modifier
                 .align(dockAlignment)
                 .then(dockPaddingModifier)
                 .graphicsLayer {
                     when (effectiveAnchor) {
-                        DockAnchor.BOTTOM -> translationY = (1f - dockProgress) * retreatDistancePx
-                        DockAnchor.LEFT -> translationX = -(1f - dockProgress) * retreatDistancePx
-                        DockAnchor.RIGHT -> translationX = (1f - dockProgress) * retreatDistancePx
+                        DockAnchor.BOTTOM -> translationY = (1f - dockProgress) * retreatDistancePx + dockDragOffset.y
+                        DockAnchor.LEFT -> translationX = -(1f - dockProgress) * retreatDistancePx + dockDragOffset.x
+                        DockAnchor.RIGHT -> translationX = (1f - dockProgress) * retreatDistancePx + dockDragOffset.x
                     }
-                    alpha = dockAlpha.coerceIn(0f, 1f)
+                    if (effectiveAnchor == DockAnchor.BOTTOM) {
+                        translationX = dockDragOffset.x
+                    } else {
+                        translationY = dockDragOffset.y
+                    }
+                    alpha = if (isDraggingDock) 0.92f else dockAlpha.coerceIn(0f, 1f)
                 }
                 .then(
                     if (!isRetreated) Modifier.registerChromeBounds(chromeBoundsRegistry, "pen_dock") else Modifier,
@@ -1914,4 +2175,118 @@ private fun OfflineMathModelBannerOverlay(
             }
         }
     }
+}
+
+@Composable
+private fun CompactPageHudPill(
+    pageIndex: Int,
+    pageCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    ArchNoteGlassSurface(
+        modifier = modifier.height(34.dp),
+        shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+        surfaceColor = colors.surfacePopover.copy(alpha = 0.86f),
+        elevation = 6.dp,
+    ) {
+        Box(
+            modifier = Modifier
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "${pageIndex + 1} of ${pageCount.coerceAtLeast(1)}",
+                style = ArchNoteTypography.labelMedium,
+                color = colors.onSurface,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactZoomHudPill(
+    cameraState: CameraState,
+    onZoomStep: (Float) -> Unit,
+    onResetFitWidth: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    val zoomPercent by remember(cameraState) {
+        derivedStateOf { (cameraState.zoom * 100f).roundToInt() }
+    }
+    ArchNoteGlassSurface(
+        modifier = modifier.height(34.dp),
+        shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+        surfaceColor = colors.surfacePopover.copy(alpha = 0.86f),
+        elevation = 6.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable { onZoomStep(0.85f) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("−", style = ArchNoteTypography.labelLarge, color = colors.onSurface)
+            }
+            Box(
+                modifier = Modifier
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onResetFitWidth)
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "$zoomPercent%",
+                    style = ArchNoteTypography.labelMedium,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable { onZoomStep(1.18f) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("+", style = ArchNoteTypography.labelLarge, color = colors.onSurface)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockDropZonePreview(
+    anchor: DockAnchor,
+    isHighlighted: Boolean,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val isVertical = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
+    val shape = RoundedCornerShape(ArchNoteRadius.radiusXl)
+    val bgColor = if (isHighlighted) accentColor.copy(alpha = 0.24f) else Color(0x22808080)
+    val borderColor = if (isHighlighted) accentColor else Color(0x55808080)
+    Box(
+        modifier = modifier
+            .size(
+                width = if (isVertical) 56.dp else 280.dp,
+                height = if (isVertical) 240.dp else 56.dp,
+            )
+            .clip(shape)
+            .background(bgColor)
+            .border(width = if (isHighlighted) 2.dp else 1.dp, color = borderColor, shape = shape),
+    )
 }

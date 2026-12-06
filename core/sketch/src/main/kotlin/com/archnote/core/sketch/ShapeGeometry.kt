@@ -71,17 +71,34 @@ object ShapeGeometry {
         }
         ShapeKind.TRIANGLE -> listOf(p[0], p[1], p[2], p[0])
         ShapeKind.RECTANGLE -> listOf(p[0], p[1], p[2], p[3], p[0])
+        ShapeKind.DIAMOND -> listOf(p[0], p[1], p[2], p[3], p[0])
+        ShapeKind.POLYLINE -> p
+    }
+
+    fun isClosed(kind: ShapeKind): Boolean = when (kind) {
+        ShapeKind.CIRCLE, ShapeKind.ELLIPSE, ShapeKind.TRIANGLE, ShapeKind.RECTANGLE, ShapeKind.DIAMOND -> true
+        ShapeKind.LINE, ShapeKind.ARROW, ShapeKind.POLYLINE -> false
     }
 
     fun expectedPointCount(kind: ShapeKind): Int = when (kind) {
         ShapeKind.LINE, ShapeKind.ARROW -> 2
         ShapeKind.CIRCLE, ShapeKind.ELLIPSE, ShapeKind.TRIANGLE -> 3
-        ShapeKind.RECTANGLE -> 4
+        ShapeKind.RECTANGLE, ShapeKind.DIAMOND -> 4
+        ShapeKind.POLYLINE -> -1 // variable >= 2
+    }
+
+    fun isValidPointCount(kind: ShapeKind, count: Int): Boolean = when (kind) {
+        ShapeKind.POLYLINE -> count >= 2
+        else -> count == expectedPointCount(kind)
     }
 
     fun rotationDeg(kind: ShapeKind, p: List<Point2D>): Float = when (kind) {
-        ShapeKind.TRIANGLE -> 0f
-        else -> Math.toDegrees(atan2((p[1].y - p[0].y).toDouble(), (p[1].x - p[0].x).toDouble())).toFloat()
+        ShapeKind.TRIANGLE, ShapeKind.DIAMOND, ShapeKind.POLYLINE -> 0f
+        else -> if (p.size >= 2) {
+            Math.toDegrees(atan2((p[1].y - p[0].y).toDouble(), (p[1].x - p[0].x).toDouble())).toFloat()
+        } else {
+            0f
+        }
     }
 
     fun distanceToOutline(kind: ShapeKind, p: List<Point2D>, at: Point2D, arrowHeadUnits: Float? = null): Float {
@@ -123,7 +140,8 @@ object ShapeEditor {
                 val np = if (snap) ShapeRecognizer.snapEndpoint(other, to, 2f) else to
                 state.copy(points = if (index == 0) listOf(np, other) else listOf(other, np))
             }
-            ShapeKind.TRIANGLE -> state.copy(points = p.toMutableList().also { it[index] = to })
+            ShapeKind.TRIANGLE, ShapeKind.DIAMOND, ShapeKind.POLYLINE ->
+                state.copy(points = p.toMutableList().also { it[index] = to })
             ShapeKind.RECTANGLE -> state.copy(points = dragRectCorner(p, index, to))
             ShapeKind.CIRCLE, ShapeKind.ELLIPSE -> dragEllipse(state, index, to)
         }

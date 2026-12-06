@@ -417,10 +417,10 @@ class CameraState(
         val pageScreenW = pageWidthUnits * scale
         val pageScreenH = pageHeightUnits * scale
 
-        // Generous live-gesture safety rails only (never fight the focal point mid-pinch;
+        // Generous live-gesture safety rails only (never fight the focal point mid-pinch across 25%..500%;
         // comfortable bounds settle smoothly via spring on gesture UP).
-        val liveLeewayX = (viewportWidth * 0.90f).coerceAtLeast(160f)
-        val liveLeewayY = (viewportHeight * 0.90f).coerceAtLeast(160f)
+        val liveLeewayX = (viewportWidth * 1.25f).coerceAtLeast(160f)
+        val liveLeewayY = (viewportHeight * 1.25f).coerceAtLeast(160f)
         panX = nextPanX.coerceIn(viewportWidth - pageScreenW - liveLeewayX, liveLeewayX)
         panY = nextPanY.coerceIn(viewportHeight - pageScreenH - liveLeewayY, liveLeewayY)
 
@@ -610,8 +610,78 @@ class CameraState(
         }
     }
 
+    /**
+     * Steps zoom cleanly by [targetZoom] while keeping the viewport center focal-locked.
+     */
+    fun setZoomAnchoredAt(
+        targetZoom: Float,
+        anchorX: Float,
+        anchorY: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        contentWidthUnits: Float,
+        contentHeightUnits: Float,
+    ) {
+        val prevZoom = zoom
+        val nextZoom = targetZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        val factor = nextZoom / prevZoom.coerceAtLeast(1e-4f)
+        val rawPanX = anchorX - (anchorX - panX) * factor
+        val rawPanY = anchorY - (anchorY - panY) * factor
+        zoom = nextZoom
+        val clamped = PageViewportTransform.clampPan(
+            panX = rawPanX,
+            panY = rawPanY,
+            scale = worldToScreenScale,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            pageWidthUnits = contentWidthUnits,
+            pageHeightUnits = contentHeightUnits,
+        )
+        panX = clamped.x
+        panY = clamped.y
+        zoomIndicatorTrigger++
+        settledVersion++
+    }
+
+    /**
+     * Resets zoom cleanly to fit-width (`100%` fit-width) while preserving vertical scroll position
+     * proportionally when in vertical scroll mode.
+     */
+    fun resetToFitWidth(
+        viewportWidth: Float,
+        viewportHeight: Float,
+        contentWidthUnits: Float = WorldUnits.A4_WIDTH_UNITS,
+        contentHeightUnits: Float = WorldUnits.A4_HEIGHT_UNITS,
+        preserveVerticalScroll: Boolean = false,
+    ) {
+        val prevScale = worldToScreenScale
+        val centerWorldY = if (preserveVerticalScroll) (viewportHeight * 0.5f - panY) / prevScale else 0f
+        val fit = computeFitZoom(viewportWidth = viewportWidth, pageWidthUnits = contentWidthUnits)
+        zoom = fit
+        val nextScale = worldToScreenScale
+        val rawPanX = (viewportWidth - contentWidthUnits * nextScale) * 0.5f
+        val rawPanY = if (preserveVerticalScroll) {
+            viewportHeight * 0.5f - centerWorldY * nextScale
+        } else {
+            PageViewportTransform.DEFAULT_TOP_MARGIN_PX.coerceAtMost(viewportHeight * 0.15f)
+        }
+        val clamped = PageViewportTransform.clampPan(
+            panX = rawPanX,
+            panY = rawPanY,
+            scale = nextScale,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            pageWidthUnits = contentWidthUnits,
+            pageHeightUnits = contentHeightUnits,
+        )
+        panX = clamped.x
+        panY = clamped.y
+        zoomIndicatorTrigger++
+        settledVersion++
+    }
+
     companion object {
-        const val MIN_ZOOM = 0.5f
+        const val MIN_ZOOM = 0.25f
         const val MAX_ZOOM = 5.0f
     }
 }

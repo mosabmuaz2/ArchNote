@@ -68,6 +68,7 @@ import com.archnote.core.model.DinFinelinerWidths
 import com.archnote.core.model.EraserSize
 import com.archnote.core.model.GraphiteHardness
 import com.archnote.core.model.InkLayer
+import com.archnote.core.model.LaserPointerMode
 import com.archnote.core.model.LineStyle
 import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathAnswerInsertMode
@@ -77,6 +78,8 @@ import com.archnote.core.model.PdfMarginExpansionMode
 import com.archnote.core.model.PdfMarginPattern
 import com.archnote.core.model.PenSlot
 import com.archnote.core.model.PressureSensitivity
+import com.archnote.core.model.ScrollingDirection
+import com.archnote.core.model.ShapeToolKind
 import com.archnote.core.model.TemplateType
 import kotlin.math.roundToInt
 
@@ -472,6 +475,8 @@ fun PaperAndTemplatePopover(
     currentTemplate: TemplateType,
     onSelectPaper: (PaperType) -> Unit,
     onSelectTemplate: (TemplateType) -> Unit,
+    scrollingDirection: ScrollingDirection = ScrollingDirection.HORIZONTAL,
+    onSelectScrollingDirection: (ScrollingDirection) -> Unit = {},
     isPdfPage: Boolean = false,
     pdfMarginMode: PdfMarginExpansionMode = PdfMarginExpansionMode.ORIGINAL,
     onSelectPdfMargin: (PdfMarginExpansionMode, PdfMarginPattern) -> Unit = { _, _ -> },
@@ -528,6 +533,50 @@ fun PaperAndTemplatePopover(
                             color = if (selected) colors.primary else colors.onSurface,
                             maxLines = 1,
                             softWrap = false,
+                        )
+                    }
+                }
+            }
+
+            Text("Scrolling Direction", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ScrollingDirection.entries.forEach { dir ->
+                    val selected = dir == scrollingDirection
+                    val shape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(38.dp)
+                            .clip(shape)
+                            .background(if (selected) colors.primaryContainer else colors.desk.copy(alpha = 0.55f))
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) colors.primary else colors.outlineHairline,
+                                shape = shape,
+                            )
+                            .clickable { onSelectScrollingDirection(dir) }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    ) {
+                        Icon(
+                            imageVector = if (dir == ScrollingDirection.VERTICAL) {
+                                ArchNoteIcons.ScrollVertical
+                            } else {
+                                ArchNoteIcons.ScrollHorizontal
+                            },
+                            contentDescription = null,
+                            tint = if (selected) colors.onPrimaryContainer else colors.onSurface,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = dir.displayName,
+                            style = ArchNoteTypography.labelMedium,
+                            color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -1325,12 +1374,20 @@ fun MathControlsPopover(
 fun ToolsHubPopover(
     isEngineeringMode: Boolean,
     isTextToolActive: Boolean,
+    isLaserToolActive: Boolean = false,
+    isShapesToolActive: Boolean = false,
+    isLaserPinned: Boolean = false,
+    isShapesPinned: Boolean = false,
     isRulerVisible: Boolean,
     hasClipboardContent: Boolean,
     showLineStyle: Boolean,
     activeLineStyle: LineStyle,
     mathAngleMode: MathAngleMode,
     onTextClick: () -> Unit,
+    onLaserClick: () -> Unit = {},
+    onTogglePinLaser: () -> Unit = {},
+    onShapesClick: () -> Unit = {},
+    onTogglePinShapes: () -> Unit = {},
     onImageClick: () -> Unit,
     onPasteClick: () -> Unit,
     onRulerClick: () -> Unit,
@@ -1377,6 +1434,30 @@ fun ToolsHubPopover(
                     label = "Image",
                     selected = false,
                     onClick = onImageClick,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PinnableToolsHubTile(
+                    icon = ArchNoteIcons.ShapesTool,
+                    label = "Shapes",
+                    selected = isShapesToolActive,
+                    isPinned = isShapesPinned,
+                    onClick = onShapesClick,
+                    onTogglePin = onTogglePinShapes,
+                    modifier = Modifier.weight(1f),
+                )
+                PinnableToolsHubTile(
+                    icon = ArchNoteIcons.LaserPointer,
+                    label = "Laser",
+                    selected = isLaserToolActive,
+                    isPinned = isLaserPinned,
+                    onClick = onLaserClick,
+                    onTogglePin = onTogglePinLaser,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1525,5 +1606,175 @@ private fun ToolsHubTile(
             color = if (selected) colors.onPrimaryContainer else colors.onSurface,
             maxLines = 1,
         )
+    }
+}
+
+@Composable
+private fun PinnableToolsHubTile(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    isPinned: Boolean,
+    onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    val shape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+    Row(
+        modifier = modifier
+            .height(48.dp)
+            .clip(shape)
+            .background(if (selected) colors.primaryContainer else colors.desk.copy(alpha = 0.55f))
+            .border(
+                width = 1.dp,
+                color = if (selected) colors.primary else colors.outlineHairline,
+                shape = shape,
+            )
+            .clickable(onClick = onClick)
+            .padding(start = 10.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) colors.onPrimaryContainer else colors.onSurface,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = label,
+            style = ArchNoteTypography.labelMedium,
+            color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onTogglePin),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (isPinned) ArchNoteIcons.PinFilled else ArchNoteIcons.PinOutline,
+                contentDescription = if (isPinned) "Unpin $label from dock" else "Pin $label to dock",
+                tint = if (isPinned) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Clean 2-option Laser Pointer popover matching GoodNotes (`Dot` Mode vs `Line` Mode).
+ */
+@Composable
+fun LaserConfigPopover(
+    selectedMode: LaserPointerMode,
+    onSelectMode: (LaserPointerMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    ArchNoteGlassSurface(
+        modifier = modifier.widthIn(min = 210.dp, max = 270.dp),
+        shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
+        surfaceColor = colors.surfacePopover,
+    ) {
+        Column(
+            modifier = Modifier.padding(ArchNoteSpacing.space4),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Laser Pointer", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LaserPointerMode.entries.forEach { mode ->
+                    val selected = mode == selectedMode
+                    val shape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(shape)
+                            .background(if (selected) Color(0x28FF2D2D) else colors.desk.copy(alpha = 0.55f))
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) Color(0xFFFF2D2D) else colors.outlineHairline,
+                                shape = shape,
+                            )
+                            .clickable { onSelectMode(mode) }
+                            .padding(vertical = 10.dp, horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(if (mode == LaserPointerMode.DOT) 12.dp else 16.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFF2D2D)),
+                        )
+                        Text(
+                            text = mode.label,
+                            style = ArchNoteTypography.labelMedium,
+                            color = if (selected) Color(0xFFFF2D2D) else colors.onSurface,
+                        )
+                        Text(
+                            text = if (mode == LaserPointerMode.DOT) "Instant" else "Fades 1.5s",
+                            style = ArchNoteTypography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact Precision Shapes sub-bar (`Freeform`, `Line`, `Corner`, `Rect`, `Triangle`, `Circle`, `Diamond`,
+ * plus Fill 18% toggle and Snap-to-Other-Shapes toggle).
+ */
+@Composable
+fun ShapesToolSubBar(
+    selectedKind: ShapeToolKind,
+    fillEnabled: Boolean,
+    snapToShapesEnabled: Boolean,
+    onSelectKind: (ShapeToolKind) -> Unit,
+    onToggleFill: () -> Unit,
+    onToggleSnapToShapes: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    ArchNoteGlassSurface(
+        modifier = modifier,
+        shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+        surfaceColor = colors.surfacePopover,
+        elevation = 10.dp,
+    ) {
+        FlowRow(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ShapeToolKind.entries.forEach { kind ->
+                CompactChip(
+                    label = kind.label,
+                    selected = kind == selectedKind,
+                    onClick = { onSelectKind(kind) },
+                )
+            }
+            CompactChip(
+                label = if (fillEnabled) "Fill ON" else "Fill OFF",
+                selected = fillEnabled,
+                onClick = onToggleFill,
+            )
+            CompactChip(
+                label = if (snapToShapesEnabled) "Snap ON" else "Snap OFF",
+                selected = snapToShapesEnabled,
+                onClick = onToggleSnapToShapes,
+            )
+        }
     }
 }

@@ -20,6 +20,7 @@ import com.archnote.core.model.PdfMarginPattern
 import com.archnote.core.model.PenSlot
 import com.archnote.core.model.PersistedOpenTab
 import com.archnote.core.model.PressureSensitivity
+import com.archnote.core.model.ScrollingDirection
 import com.archnote.core.model.Subject
 import com.archnote.core.model.TemplateType
 import com.archnote.core.model.WorkspaceMode
@@ -45,6 +46,7 @@ interface NotebookRepository {
     suspend fun deleteNotebook(notebookId: String)
     suspend fun updateNotebookPaper(notebookId: String, paperType: PaperType)
     suspend fun updateNotebookMode(notebookId: String, mode: WorkspaceMode)
+    suspend fun updateNotebookScrollingDirection(notebookId: String, direction: ScrollingDirection)
     suspend fun touchLastOpened(notebookId: String)
     suspend fun addPage(notebookId: String, template: TemplateType): Page
     suspend fun insertPage(page: Page)
@@ -88,6 +90,8 @@ interface SettingsRepository {
     suspend fun setMathAnswerInsertMode(mode: MathAnswerInsertMode)
     suspend fun setTriangleLabelOutputMode(mode: TriangleLabelOutputMode)
     suspend fun setLastBackupAtEpochMs(epochMs: Long)
+    suspend fun setPinnedLaserToDock(pinned: Boolean)
+    suspend fun setPinnedShapesToDock(pinned: Boolean)
 }
 
 interface OpenTabRepository {

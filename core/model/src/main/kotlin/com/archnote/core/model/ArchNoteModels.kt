@@ -54,6 +54,31 @@ enum class ShapeKind {
     ELLIPSE,
     TRIANGLE,
     RECTANGLE,
+    DIAMOND,
+    POLYLINE,
+}
+
+@Serializable
+enum class ScrollingDirection(val displayName: String) {
+    VERTICAL("Vertical"),
+    HORIZONTAL("Horizontal"),
+}
+
+@Serializable
+enum class LaserPointerMode(val label: String) {
+    DOT("Dot"),
+    LINE("Line"),
+}
+
+@Serializable
+enum class ShapeToolKind(val label: String) {
+    FREEFORM("Freeform"),
+    LINE("Line"),
+    CORNER_POLYLINE("Corner"),
+    RECTANGLE("Rect"),
+    TRIANGLE("Triangle"),
+    CIRCLE_ELLIPSE("Circle"),
+    DIAMOND("Diamond"),
 }
 
 @Serializable
@@ -206,6 +231,8 @@ enum class ActiveTool {
     ERASER,
     LASSO,
     TEXT,
+    LASER,
+    SHAPES,
 }
 
 @Serializable
@@ -312,6 +339,7 @@ data class Notebook(
     val alwaysLight: Boolean,
     val defaultTemplate: TemplateType,
     val workspaceMode: WorkspaceMode,
+    val scrollingDirection: ScrollingDirection = ScrollingDirection.HORIZONTAL,
     val sourcePdfId: String? = null,
     val isQuickNote: Boolean,
     val isArchived: Boolean,
@@ -381,6 +409,8 @@ data class AppSettings(
     val mathAnswerInsertMode: MathAnswerInsertMode = MathAnswerInsertMode.INSERT_AUTOMATICALLY,
     val triangleLabelOutputMode: TriangleLabelOutputMode = TriangleLabelOutputMode.ON_TRIANGLE,
     val lastBackupAtEpochMs: Long = 0L,
+    val pinnedLaserToDock: Boolean = false,
+    val pinnedShapesToDock: Boolean = false,
 )
 
 object SeedIds {

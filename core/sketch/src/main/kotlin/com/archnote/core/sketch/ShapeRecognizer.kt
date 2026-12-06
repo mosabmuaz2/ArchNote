@@ -116,6 +116,7 @@ class ShapeRecognizer(
         if (!ellipseClosed) {
             detectArrow(pts, diag)?.let { return it }
             detectLine(pts, chord)?.let { return it }
+            ShapeToolEngine.detectCornerPolyline(deduped, angleSnapEnabled = true)?.let { return it }
             return null
         }
         if (polygonClosed) {

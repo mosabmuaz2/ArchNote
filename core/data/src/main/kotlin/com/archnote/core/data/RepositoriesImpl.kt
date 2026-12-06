@@ -178,6 +178,13 @@ class NotebookRepositoryImpl @Inject constructor(
         notebookDao.updateWorkspaceMode(notebookId, mode.name, clock.nowMillis())
     }
 
+    override suspend fun updateNotebookScrollingDirection(
+        notebookId: String,
+        direction: com.archnote.core.model.ScrollingDirection,
+    ) = withContext(ioDispatcher) {
+        notebookDao.updateScrollingDirection(notebookId, direction.name, clock.nowMillis())
+    }
+
     override suspend fun touchLastOpened(notebookId: String) = withContext(ioDispatcher) {
         notebookDao.touchLastOpened(notebookId, clock.nowMillis())
     }
@@ -450,6 +457,8 @@ class SettingsRepositoryImpl @Inject constructor(
         val TRIANGLE_LABEL_OUTPUT_MODE = stringPreferencesKey("triangle_label_output_mode")
         val LAST_BACKUP_AT_EPOCH_MS = longPreferencesKey("last_backup_at_epoch_ms")
         val ACTIVE_TAB_NOTEBOOK_ID = stringPreferencesKey("active_tab_notebook_id")
+        val PINNED_LASER_TO_DOCK = booleanPreferencesKey("pinned_laser_to_dock")
+        val PINNED_SHAPES_TO_DOCK = booleanPreferencesKey("pinned_shapes_to_dock")
     }
 
     override val settings: Flow<AppSettings> = context.archNoteDataStore.data.map { prefs ->
@@ -474,6 +483,8 @@ class SettingsRepositoryImpl @Inject constructor(
                 TriangleLabelOutputMode.ON_TRIANGLE,
             ),
             lastBackupAtEpochMs = prefs[Keys.LAST_BACKUP_AT_EPOCH_MS] ?: 0L,
+            pinnedLaserToDock = prefs[Keys.PINNED_LASER_TO_DOCK] ?: false,
+            pinnedShapesToDock = prefs[Keys.PINNED_SHAPES_TO_DOCK] ?: false,
         )
     }
 
@@ -531,6 +542,14 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setLastBackupAtEpochMs(epochMs: Long) {
         context.archNoteDataStore.edit { it[Keys.LAST_BACKUP_AT_EPOCH_MS] = epochMs }
+    }
+
+    override suspend fun setPinnedLaserToDock(pinned: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.PINNED_LASER_TO_DOCK] = pinned }
+    }
+
+    override suspend fun setPinnedShapesToDock(pinned: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.PINNED_SHAPES_TO_DOCK] = pinned }
     }
 }
 
@@ -607,6 +626,7 @@ private fun NotebookEntity.toDomain() = Notebook(
     alwaysLight = alwaysLight,
     defaultTemplate = enumOrDefault(defaultTemplate, TemplateType.GRID_5MM),
     workspaceMode = enumOrDefault(workspaceMode, WorkspaceMode.STUDY),
+    scrollingDirection = enumOrDefault(scrollingDirection, com.archnote.core.model.ScrollingDirection.HORIZONTAL),
     sourcePdfId = sourcePdfId,
     isQuickNote = isQuickNote,
     isArchived = isArchived,

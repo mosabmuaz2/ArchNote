@@ -53,7 +53,7 @@ internal object ShapeMapping {
     fun toDomain(e: ShapeEntity, brushRegistry: BrushRegistry): VectorShape? {
         val kind = runCatching { ShapeKind.valueOf(e.kind) }.getOrNull() ?: return null
         val points = decodePoints(e.controlPoints)
-        if (points.size != ShapeGeometry.expectedPointCount(kind)) return null
+        if (!ShapeGeometry.isValidPointCount(kind, points.size)) return null
         val brushKind = runCatching { BrushKind.valueOf(e.brushKind) }.getOrDefault(BrushKind.FINELINER)
         val lineStyle = runCatching { LineStyle.valueOf(e.lineStyle) }.getOrDefault(LineStyle.SOLID)
         val brush = brushRegistry.createBrush(brushKind, lineStyle, e.colorArgb, e.sizeUnits).second

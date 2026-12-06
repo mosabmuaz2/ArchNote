@@ -61,6 +61,9 @@ interface NotebookDao {
     @Query("UPDATE notebooks SET workspace_mode = :mode, updated_at = :now WHERE id = :notebookId")
     suspend fun updateWorkspaceMode(notebookId: String, mode: String, now: Long)
 
+    @Query("UPDATE notebooks SET scrolling_direction = :direction, updated_at = :now WHERE id = :notebookId")
+    suspend fun updateScrollingDirection(notebookId: String, direction: String, now: Long)
+
     @Query("UPDATE notebooks SET last_opened_at = :now WHERE id = :notebookId")
     suspend fun touchLastOpened(notebookId: String, now: Long)
 

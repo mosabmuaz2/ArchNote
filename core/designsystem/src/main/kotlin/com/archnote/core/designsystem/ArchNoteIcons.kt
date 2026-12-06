@@ -767,4 +767,62 @@ object ArchNoteIcons {
             }
         }
     }
+
+    val LaserPointer: ImageVector by lazy {
+        icon("LaserPointer") {
+            strokePath {
+                // Sleek laser pointer wand + glowing tip rays
+                moveTo(4f, 20f); lineTo(14.5f, 9.5f)
+                moveTo(17.5f, 6.5f); lineTo(19.5f, 4.5f)
+                moveTo(15.5f, 4f); lineTo(15.5f, 2.2f)
+                moveTo(20f, 8.5f); lineTo(21.8f, 8.5f)
+                moveTo(12.2f, 5.2f); lineTo(11f, 4f)
+                moveTo(18.8f, 11.8f); lineTo(20f, 13f)
+            }
+        }
+    }
+
+    val ShapesTool: ImageVector by lazy {
+        icon("ShapesTool") {
+            strokePath {
+                // Triangle + overlapping square/circle icon for precision shapes
+                moveTo(11f, 4f); lineTo(17f, 14f); lineTo(5f, 14f); close()
+                moveTo(13f, 13f); horizontalLineTo(20f); verticalLineTo(20f); horizontalLineTo(13f); close()
+            }
+        }
+    }
+
+    val DragGrip: ImageVector by lazy {
+        icon("DragGrip") {
+            strokePath {
+                // 6-dot tactile grip handle (⋮⋮)
+                moveTo(9f, 6f); horizontalLineTo(9.1f)
+                moveTo(15f, 6f); horizontalLineTo(15.1f)
+                moveTo(9f, 12f); horizontalLineTo(9.1f)
+                moveTo(15f, 12f); horizontalLineTo(15.1f)
+                moveTo(9f, 18f); horizontalLineTo(9.1f)
+                moveTo(15f, 18f); horizontalLineTo(15.1f)
+            }
+        }
+    }
+
+    val ScrollVertical: ImageVector by lazy {
+        icon("ScrollVertical") {
+            strokePath {
+                moveTo(12f, 4f); verticalLineTo(20f)
+                moveTo(8.5f, 7.5f); lineTo(12f, 4f); lineTo(15.5f, 7.5f)
+                moveTo(8.5f, 16.5f); lineTo(12f, 20f); lineTo(15.5f, 16.5f)
+            }
+        }
+    }
+
+    val ScrollHorizontal: ImageVector by lazy {
+        icon("ScrollHorizontal") {
+            strokePath {
+                moveTo(4f, 12f); horizontalLineTo(20f)
+                moveTo(7.5f, 8.5f); lineTo(4f, 12f); lineTo(7.5f, 15.5f)
+                moveTo(16.5f, 8.5f); lineTo(20f, 12f); lineTo(16.5f, 15.5f)
+            }
+        }
+    }
 }

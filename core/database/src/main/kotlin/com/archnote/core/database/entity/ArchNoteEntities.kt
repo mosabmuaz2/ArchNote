@@ -37,6 +37,7 @@ data class NotebookEntity(
     @ColumnInfo(name = "always_light") val alwaysLight: Boolean,
     @ColumnInfo(name = "default_template") val defaultTemplate: String,
     @ColumnInfo(name = "workspace_mode") val workspaceMode: String,
+    @ColumnInfo(name = "scrolling_direction", defaultValue = "HORIZONTAL") val scrollingDirection: String = "HORIZONTAL",
     @ColumnInfo(name = "source_pdf_id") val sourcePdfId: String?,
     @ColumnInfo(name = "is_quick_note") val isQuickNote: Boolean,
     @ColumnInfo(name = "is_archived") val isArchived: Boolean,

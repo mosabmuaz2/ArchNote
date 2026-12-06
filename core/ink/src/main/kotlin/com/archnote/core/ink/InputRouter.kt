@@ -10,6 +10,7 @@ import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import com.archnote.core.designsystem.ArchNoteMotion
+import com.archnote.core.model.ShapeToolKind
 import com.archnote.core.sketch.HoldDwellTracker
 import com.archnote.core.sketch.Point2D
 import com.archnote.core.sketch.RecognizedShape
@@ -18,11 +19,17 @@ import com.archnote.core.sketch.RulerMath
 import com.archnote.core.sketch.RulerState
 import com.archnote.core.sketch.ShapeGeometry
 import com.archnote.core.sketch.ShapeRecognizer
+import com.archnote.core.sketch.ShapeState
+import com.archnote.core.sketch.ShapeToolEngine
 import kotlin.math.atan2
 import kotlin.math.hypot
 
-/** Live hold-to-snap ghost: the snapped [shape] and an optional angle/length [badge] (lines/arrows). */
-data class SnapPreview(val shape: RecognizedShape, val badge: String?)
+/** Live hold-to-snap / shapes tool ghost: the snapped [shape], optional angle/length [badge], and magnetic snap rings. */
+data class SnapPreview(
+    val shape: RecognizedShape,
+    val badge: String?,
+    val snapIndicators: List<Point2D> = emptyList(),
+)
 
 /**
  * Pure, testable decision state for Spike S-1 / ADR-06 Hardware Palm Rejection & Input Routing.
@@ -38,9 +45,11 @@ data class SnapPreview(val shape: RecognizedShape, val badge: String?)
 enum class PointerRoute {
     STYLUS_INK_FALLTHROUGH,
     STYLUS_RULER_DRAW,
+    STYLUS_SHAPE_DRAW,
     STYLUS_ERASER,
     STYLUS_LASSO,
     STYLUS_TEXT_TAP,
+    LASER_POINTER,
     TOUCH_NAVIGATION,
     TOUCH_RULER_MANIPULATE,
     CHROME_BLOCKED,
@@ -101,12 +110,17 @@ class InputRouterState(
 
     private fun trySnap(callbacks: Callbacks) {
         if (!callbacks.isHoldToSnapEnabled()) return
-        val shape = shapeRecognizer.recognize(holdPoints) ?: return
-        snapShape = shape
+        val rawShape = shapeRecognizer.recognize(holdPoints) ?: return
+        val result = if (callbacks.isSnapToShapesEnabled()) {
+            ShapeToolEngine.snapShapeToNeighbors(rawShape, callbacks.getExistingShapesForSnap())
+        } else {
+            com.archnote.core.sketch.ShapeBuildResult(rawShape)
+        }
+        snapShape = result.shape
         suppressNextFinishedWetStroke = true
         callbacks.onCancelWetStroke()
         callbacks.onSnapHaptic()
-        callbacks.onSnapPreview(SnapPreview(shape, badgeFor(shape)))
+        callbacks.onSnapPreview(SnapPreview(result.shape, badgeFor(result.shape), result.snapIndicators))
     }
 
     private fun badgeFor(shape: RecognizedShape): String? = when (shape.kind) {
@@ -166,6 +180,12 @@ class InputRouterState(
         holdActive = false
         holdTracker.reset()
     }
+    // Dedicated Shapes Tool drag state
+    private var shapeDrawStartWorld: Point2D? = null
+    private val shapeDrawRawPoints = ArrayList<Point2D>(256)
+    private var shapeDrawPreview: com.archnote.core.sketch.ShapeBuildResult? = null
+    private var activeLaserPointerId: PointerId? = null
+
     private val pointerRoutes = HashMap<PointerId, PointerRoute>()
     private val activeStylusPointers = HashSet<PointerId>()
     private var activeHandlePointerId: PointerId? = null
@@ -241,6 +261,8 @@ class InputRouterState(
         isLassoTool: Boolean,
         isEraserTool: Boolean,
         isTextTool: Boolean = false,
+        isLaserTool: Boolean = false,
+        isShapesTool: Boolean = false,
     ): PointerRoute {
         val isStylus = change.type == PointerType.Stylus
         val isEraserTip = change.type == PointerType.Eraser
@@ -252,6 +274,8 @@ class InputRouterState(
 
             val route = when {
                 isEraserTip || barrelButtonHeld || isEraserTool -> PointerRoute.STYLUS_ERASER
+                isLaserTool -> PointerRoute.LASER_POINTER
+                isShapesTool -> PointerRoute.STYLUS_SHAPE_DRAW
                 isLassoTool -> PointerRoute.STYLUS_LASSO
                 isTextTool -> PointerRoute.STYLUS_TEXT_TAP
                 isStylusInkingTool -> PointerRoute.STYLUS_INK_FALLTHROUGH
@@ -275,6 +299,11 @@ class InputRouterState(
             return PointerRoute.IGNORED_PALM_OR_GRACE
         }
 
+        // Allow single-finger laser pointer directly under fingertip (2-finger touch still pans/zooms)
+        if (isLaserTool && activeNavTouchPositions.isEmpty() && activeLaserPointerId == null) {
+            return PointerRoute.LASER_POINTER
+        }
+
         return PointerRoute.TOUCH_NAVIGATION
     }
 
@@ -294,6 +323,16 @@ class InputRouterState(
         val isLassoTool: () -> Boolean,
         val isEraserTool: () -> Boolean,
         val isTextTool: () -> Boolean = { false },
+        val isLaserTool: () -> Boolean = { false },
+        val isShapesTool: () -> Boolean = { false },
+        val getShapeToolKind: () -> ShapeToolKind = { ShapeToolKind.FREEFORM },
+        val isSnapToShapesEnabled: () -> Boolean = { true },
+        val getExistingShapesForSnap: () -> List<ShapeState> = { emptyList() },
+        val onLaserDown: (Offset) -> Unit = {},
+        val onLaserMove: (Offset) -> Unit = {},
+        val onLaserUp: () -> Unit = {},
+        val onStylusDownAt: (Offset) -> Unit = {},
+        val isHorizontalSwipeEnabled: () -> Boolean = { true },
         val screenToWorld: (Offset) -> Point2D,
         val onInkOrEraseDown: () -> Unit = {},
         val onStylusDown: () -> Unit,
@@ -401,6 +440,9 @@ class InputRouterState(
                     allowNextStylusBrush = false
                     PointerRoute.CHROME_BLOCKED
                 } else {
+                    if (change.type == PointerType.Stylus || change.type == PointerType.Eraser) {
+                        callbacks.onStylusDownAt(change.position)
+                    }
                     classifyNewPointer(
                         change = change,
                         motionEvent = motionEvent,
@@ -409,6 +451,8 @@ class InputRouterState(
                         isLassoTool = callbacks.isLassoTool(),
                         isEraserTool = callbacks.isEraserTool(),
                         isTextTool = callbacks.isTextTool(),
+                        isLaserTool = callbacks.isLaserTool(),
+                        isShapesTool = callbacks.isShapesTool(),
                     )
                 }
                 if (activeHandlePointerId == null &&
@@ -622,6 +666,94 @@ class InputRouterState(
                     }
                 }
 
+                PointerRoute.STYLUS_SHAPE_DRAW -> {
+                    change.consume()
+                    if (isNewDown) {
+                        callbacks.onInkOrEraseDown()
+                        callbacks.onStylusDown()
+                        val w = callbacks.screenToWorld(change.position)
+                        shapeDrawStartWorld = w
+                        shapeDrawRawPoints.clear()
+                        shapeDrawRawPoints.add(w)
+                        shapeDrawPreview = null
+                    } else if (change.pressed) {
+                        val start = shapeDrawStartWorld
+                        if (start != null) {
+                            for (h in change.historical) {
+                                if (shapeDrawRawPoints.size < MAX_HOLD_POINTS) {
+                                    shapeDrawRawPoints.add(callbacks.screenToWorld(h.position))
+                                }
+                            }
+                            val w = callbacks.screenToWorld(change.position)
+                            if (shapeDrawRawPoints.size < MAX_HOLD_POINTS) {
+                                shapeDrawRawPoints.add(w)
+                            }
+                            val result = ShapeToolEngine.buildGuidedShape(
+                                toolKind = callbacks.getShapeToolKind(),
+                                start = start,
+                                end = w,
+                                rawPoints = shapeDrawRawPoints,
+                                existingShapes = callbacks.getExistingShapesForSnap(),
+                                snapToShapes = callbacks.isSnapToShapesEnabled(),
+                                angleSnap = true,
+                            )
+                            shapeDrawPreview = result
+                            callbacks.onSnapPreview(
+                                result?.let { SnapPreview(it.shape, badgeFor(it.shape), it.snapIndicators) },
+                            )
+                        }
+                    }
+                    if (isUp) {
+                        val finalRes = shapeDrawPreview ?: shapeDrawStartWorld?.let { start ->
+                            val w = callbacks.screenToWorld(change.position)
+                            ShapeToolEngine.buildGuidedShape(
+                                toolKind = callbacks.getShapeToolKind(),
+                                start = start,
+                                end = w,
+                                rawPoints = shapeDrawRawPoints,
+                                existingShapes = callbacks.getExistingShapesForSnap(),
+                                snapToShapes = callbacks.isSnapToShapesEnabled(),
+                                angleSnap = true,
+                            )
+                        }
+                        callbacks.onSnapPreview(null)
+                        if (finalRes != null) {
+                            callbacks.onSnapCommitHaptic()
+                            callbacks.onCommitSnappedShape(finalRes.shape)
+                        }
+                        shapeDrawStartWorld = null
+                        shapeDrawRawPoints.clear()
+                        shapeDrawPreview = null
+                        activeStylusPointers.remove(change.id)
+                        lastStylusUpTimeMs = nowMs
+                        pointerRoutes.remove(change.id)
+                    }
+                }
+
+                PointerRoute.LASER_POINTER -> {
+                    change.consume()
+                    if (isNewDown) {
+                        activeLaserPointerId = change.id
+                        if (change.type == PointerType.Stylus || change.type == PointerType.Eraser) {
+                            callbacks.onStylusDown()
+                        }
+                        callbacks.onLaserDown(change.position)
+                    } else if (change.pressed) {
+                        callbacks.onLaserMove(change.position)
+                    }
+                    if (isUp) {
+                        if (activeLaserPointerId == change.id) {
+                            activeLaserPointerId = null
+                        }
+                        callbacks.onLaserUp()
+                        if (change.type == PointerType.Stylus || change.type == PointerType.Eraser) {
+                            activeStylusPointers.remove(change.id)
+                            lastStylusUpTimeMs = nowMs
+                        }
+                        pointerRoutes.remove(change.id)
+                    }
+                }
+
                 PointerRoute.STYLUS_ERASER -> {
                     change.consume()
                     if (isNewDown) {
@@ -742,8 +874,10 @@ class InputRouterState(
                         if (activeNavTouchPositions.size > navMaxPointerCount) {
                             navMaxPointerCount = activeNavTouchPositions.size
                         }
-                        if (activeNavTouchPositions.size >= 2) {
-                            pinchOccurredInGesture = true
+                        if (activeNavTouchPositions.size >= 2 || !callbacks.isHorizontalSwipeEnabled()) {
+                            if (activeNavTouchPositions.size >= 2) {
+                                pinchOccurredInGesture = true
+                            }
                             pageSwipeController.cancelGesture()
                             callbacks.onPageSwipeVisualUpdate(PageSwipeVisualState())
                         } else {
@@ -766,7 +900,7 @@ class InputRouterState(
                             touchMajorMm = touchMajorMm,
                             isCanceled = isCanceled,
                         )
-                        if (activeNavTouchPositions.size == 1 && !pinchOccurredInGesture) {
+                        if (activeNavTouchPositions.size == 1 && !pinchOccurredInGesture && callbacks.isHorizontalSwipeEnabled()) {
                             val ctx = callbacks.getPageSwipeContext()
                             val visual = pageSwipeController.onPointerMove(
                                 pointerId = change.id,
@@ -807,7 +941,7 @@ class InputRouterState(
                             isCanceled = isCanceled,
                             enabled = callbacks.isMultiFingerTapUndoRedoEnabled(),
                         )
-                        val swipeAction = if (countBeforeRemove == 1 && !pinchOccurredInGesture) {
+                        val swipeAction = if (countBeforeRemove == 1 && !pinchOccurredInGesture && callbacks.isHorizontalSwipeEnabled()) {
                             val ctx = callbacks.getPageSwipeContext()
                             pageSwipeController.onPointerUp(
                                 pointerId = change.id,
