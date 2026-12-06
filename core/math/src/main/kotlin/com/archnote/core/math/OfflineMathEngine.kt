@@ -60,6 +60,7 @@ sealed interface MathRecognitionOutcome {
 @Singleton
 class OfflineMathEngine @Inject constructor(
     private val evaluator: OfflineMathEvaluator,
+    val variableRegistry: PageVariableRegistry,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : MathModelManager {
 
@@ -82,6 +83,7 @@ class OfflineMathEngine @Inject constructor(
 
     private val downloadMutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val scannedAssignmentKeysByPage = HashMap<String, MutableSet<String>>()
 
     private val _modelStatus = MutableStateFlow<MathModelStatus>(MathModelStatus.NotDownloaded)
     override val modelStatus: StateFlow<MathModelStatus> = _modelStatus.asStateFlow()
@@ -131,6 +133,26 @@ class OfflineMathEngine @Inject constructor(
         }
     }
 
+    fun registerPageVariable(pageId: String, name: String, value: Double): Boolean =
+        variableRegistry.register(pageId, name, value)
+
+    fun registerVariablesFromText(pageId: String, text: String) {
+        val extracted = variableRegistry.extractVariablesFromText(text)
+        if (extracted.isNotEmpty()) {
+            variableRegistry.registerAll(pageId, extracted)
+        }
+    }
+
+    fun getPageVariables(pageId: String): Map<String, Double> =
+        variableRegistry.getAll(pageId)
+
+    fun clearPageVariables(pageId: String) {
+        variableRegistry.clearPage(pageId)
+        synchronized(scannedAssignmentKeysByPage) {
+            scannedAssignmentKeysByPage.remove(pageId)
+        }
+    }
+
     suspend fun recognizeAndEvaluate(
         strokes: List<TimedInkStroke>,
         angleMode: MathAngleMode,
@@ -159,6 +181,68 @@ class OfflineMathEngine @Inject constructor(
             candidates = candidates,
             angleMode = angleMode,
             requireOperator = requireOperator,
+        ) ?: return MathRecognitionOutcome.NoValidExpression
+
+        return MathRecognitionOutcome.Success(evaluated)
+    }
+
+    suspend fun recognizeAndEvaluateForPage(
+        pageId: String,
+        strokes: List<TimedInkStroke>,
+        angleMode: MathAngleMode,
+        requireOperator: Boolean,
+        assignmentLinesAbove: List<Pair<String, List<TimedInkStroke>>> = emptyList(),
+    ): MathRecognitionOutcome {
+        if (strokes.isEmpty()) return MathRecognitionOutcome.NoValidExpression
+
+        if (_modelStatus.value != MathModelStatus.Ready) {
+            refreshModelStatus()
+            if (_modelStatus.value != MathModelStatus.Ready) {
+                return MathRecognitionOutcome.ModelNotDownloaded
+            }
+        }
+
+        for ((lineKey, lineStrokes) in assignmentLinesAbove) {
+            val alreadyScanned = synchronized(scannedAssignmentKeysByPage) {
+                lineKey in (scannedAssignmentKeysByPage[pageId] ?: emptySet())
+            }
+            if (alreadyScanned || lineStrokes.isEmpty()) continue
+            val lineInk = buildInkAndContext(lineStrokes) ?: continue
+            val lineRecog = runCatching {
+                recognizer.recognize(lineInk.first, lineInk.second).awaitTask()
+            }.getOrNull()
+            if (lineRecog != null) {
+                evaluator.evaluateCandidatesForPage(
+                    pageId = pageId,
+                    candidates = lineRecog.candidates.map { it.text },
+                    registry = variableRegistry,
+                    angleMode = angleMode,
+                    requireOperator = false,
+                    autoRegisterAssignment = true,
+                )
+            }
+            synchronized(scannedAssignmentKeysByPage) {
+                scannedAssignmentKeysByPage.getOrPut(pageId) { HashSet() }.add(lineKey)
+            }
+        }
+
+        val inkAndContext = buildInkAndContext(strokes) ?: return MathRecognitionOutcome.NoValidExpression
+        val (ink, recognitionContext) = inkAndContext
+
+        val recognitionResult = runCatching {
+            recognizer.recognize(ink, recognitionContext).awaitTask()
+        }.getOrElse {
+            return MathRecognitionOutcome.Error("Recognition failed")
+        }
+
+        val candidates = recognitionResult.candidates.map { it.text }
+        val evaluated = evaluator.evaluateCandidatesForPage(
+            pageId = pageId,
+            candidates = candidates,
+            registry = variableRegistry,
+            angleMode = angleMode,
+            requireOperator = requireOperator,
+            autoRegisterAssignment = true,
         ) ?: return MathRecognitionOutcome.NoValidExpression
 
         return MathRecognitionOutcome.Success(evaluated)

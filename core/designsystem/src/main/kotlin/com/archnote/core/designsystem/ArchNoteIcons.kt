@@ -725,4 +725,19 @@ object ArchNoteIcons {
             }
         }
     }
+
+    val TriangleHelper: ImageVector by lazy {
+        icon("TriangleHelper") {
+            strokePath {
+                // Right triangle outline + right-angle corner mark
+                moveTo(5f, 19f)
+                lineTo(19f, 19f)
+                lineTo(5f, 5f)
+                close()
+                moveTo(5f, 15.2f)
+                horizontalLineTo(8.8f)
+                verticalLineTo(19f)
+            }
+        }
+    }
 }

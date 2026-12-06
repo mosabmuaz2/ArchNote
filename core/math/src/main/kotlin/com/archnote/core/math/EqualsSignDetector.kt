@@ -31,6 +31,12 @@ data class LassoMathSelection(
     val estimatedLineHeightUnits: Float,
 )
 
+data class DetectedInlineAssignmentLine(
+    val equalsStrokeIds: List<String>,
+    val lineStrokeIds: List<String>,
+    val lineBounds: Rect2D,
+)
+
 /**
  * Pure-JVM geometric detector for trailing handwritten `=` signs and horizontal line grouping
  * in world units (1 unit = 0.1 mm).
@@ -215,6 +221,89 @@ object EqualsSignDetector {
             selectionBounds = union,
             estimatedLineHeightUnits = lineHeight,
         )
+    }
+
+    /**
+     * Finds earlier horizontal lines containing an inline `=` (e.g. `F = 100`, `a = 4.5`) above
+     * [aboveY] so `OfflineMathEngine` can register their numeric bindings before evaluating a new
+     * expression on the same page.
+     */
+    fun findInlineAssignmentLinesAbove(
+        strokesInOrder: List<MathStrokeGeometry>,
+        aboveY: Float,
+        excludeStrokeIds: Set<String> = emptySet(),
+    ): List<DetectedInlineAssignmentLine> {
+        if (strokesInOrder.size < 4) return emptyList()
+        val found = ArrayList<DetectedInlineAssignmentLine>()
+        val claimedIds = HashSet<String>(excludeStrokeIds)
+
+        var i = 0
+        while (i < strokesInOrder.size - 1) {
+            val s1 = strokesInOrder[i]
+            val s2 = strokesInOrder[i + 1]
+            if (s1.id in claimedIds || s2.id in claimedIds || !isEqualsSignPair(s1, s2)) {
+                i++
+                continue
+            }
+            val eqBounds = Rect2D.unionOf(listOf(s1.bounds, s2.bounds))
+            if (eqBounds == null || eqBounds.centerY >= aboveY - 30f) {
+                i++
+                continue
+            }
+            val eqCenterY = eqBounds.centerY
+            val eqHeight = eqBounds.height.coerceAtLeast(24f)
+            val halfBand = max(eqHeight * 2.2f, 95f)
+            val maxGap = max(eqHeight * 3.8f, 190f)
+
+            val bandCandidates = strokesInOrder.filter { cand ->
+                cand.id !in claimedIds &&
+                    cand.id != s1.id &&
+                    cand.id != s2.id &&
+                    (cand.bounds.bottom >= eqCenterY - halfBand && cand.bounds.top <= eqCenterY + halfBand ||
+                        abs(cand.bounds.centerY - eqCenterY) <= halfBand)
+            }
+
+            // Collect LHS strokes moving left from '='
+            val lhsIds = LinkedHashSet<String>()
+            var frontierLeft = eqBounds.left
+            for (cand in bandCandidates.filter { it.bounds.centerX < eqBounds.left + 10f }.sortedByDescending { it.bounds.right }) {
+                if (frontierLeft - cand.bounds.right <= maxGap) {
+                    lhsIds.add(cand.id)
+                    frontierLeft = min(frontierLeft, cand.bounds.left)
+                }
+            }
+
+            // Collect RHS strokes moving right from '='
+            val rhsIds = LinkedHashSet<String>()
+            var frontierRight = eqBounds.right
+            for (cand in bandCandidates.filter { it.bounds.centerX > eqBounds.right - 10f }.sortedBy { it.bounds.left }) {
+                if (cand.bounds.left - frontierRight <= maxGap) {
+                    rhsIds.add(cand.id)
+                    frontierRight = max(frontierRight, cand.bounds.right)
+                }
+            }
+
+            if (lhsIds.isNotEmpty() && rhsIds.isNotEmpty()) {
+                val allIds = lhsIds + setOf(s1.id, s2.id) + rhsIds
+                val orderedLine = strokesInOrder.filter { it.id in allIds }
+                val lineBounds = Rect2D.unionOf(orderedLine.map { it.bounds })
+                if (lineBounds != null) {
+                    found.add(
+                        DetectedInlineAssignmentLine(
+                            equalsStrokeIds = listOf(s1.id, s2.id),
+                            lineStrokeIds = orderedLine.map { it.id },
+                            lineBounds = lineBounds,
+                        ),
+                    )
+                    claimedIds.addAll(allIds)
+                    i += 2
+                    continue
+                }
+            }
+            i++
+        }
+
+        return found.sortedBy { it.lineBounds.centerY }
     }
 
     private fun estimateLineHeight(strokes: List<MathStrokeGeometry>, fallback: Float): Float {

@@ -94,6 +94,7 @@ sealed interface TransientSurface {
     data object PaperAndTemplate : TransientSurface
     data object StampPicker : TransientSurface
     data object MathControls : TransientSurface
+    data object TriangleHelper : TransientSurface
     data object ImageInsert : TransientSurface
     data object SelectionBar : TransientSurface
     data object PageMenu : TransientSurface

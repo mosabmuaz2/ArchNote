@@ -101,4 +101,30 @@ class EqualsSignDetectorTest {
         assertThat(prepNoEq.trailingEqualsIds).isEmpty()
         assertThat(prepNoEq.expressionStrokeIds).containsExactly("a", "plus", "b").inOrder()
     }
+
+    @Test
+    fun findsInlineAssignmentLinesAboveCurrentExpression() {
+        val strokes = listOf(
+            // Line 1 (y = 140): F = 100
+            digitStroke("f_char", 120f, 100f, 160f, 180f, 1000L),
+            bar("eq1_top", 190f, 240f, 130f, 1100L),
+            bar("eq1_bot", 190f, 240f, 152f, 1200L),
+            digitStroke("val_100", 270f, 100f, 350f, 180f, 1300L),
+            // Line 2 (y = 340): F * cos(30) =
+            digitStroke("f2", 120f, 300f, 160f, 380f, 2000L),
+            digitStroke("cos30", 190f, 300f, 320f, 380f, 2100L),
+            bar("eq2_top", 360f, 410f, 330f, 2200L),
+            bar("eq2_bot", 360f, 410f, 352f, 2300L),
+        )
+
+        val lines = EqualsSignDetector.findInlineAssignmentLinesAbove(
+            strokesInOrder = strokes,
+            aboveY = 330f,
+            excludeStrokeIds = setOf("f2", "cos30", "eq2_top", "eq2_bot"),
+        )
+        assertThat(lines).hasSize(1)
+        assertThat(lines.first().lineStrokeIds)
+            .containsExactly("f_char", "eq1_top", "eq1_bot", "val_100")
+            .inOrder()
+    }
 }

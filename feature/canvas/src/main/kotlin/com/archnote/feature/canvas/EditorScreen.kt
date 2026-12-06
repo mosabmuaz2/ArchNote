@@ -1081,6 +1081,10 @@ private fun EditorChromeOverlay(
         val surfaceAlignment = when (surface) {
             TransientSurface.PaperAndTemplate -> AbsoluteAlignment.TopRight
             TransientSurface.SelectionBar -> Alignment.TopCenter
+            TransientSurface.TriangleHelper -> when (effectiveAnchor) {
+                DockAnchor.BOTTOM -> AbsoluteAlignment.CenterRight
+                DockAnchor.LEFT, DockAnchor.RIGHT -> Alignment.BottomCenter
+            }
             else -> when (effectiveAnchor) {
                 DockAnchor.BOTTOM -> Alignment.BottomCenter
                 DockAnchor.LEFT -> AbsoluteAlignment.CenterLeft
@@ -1251,6 +1255,23 @@ private fun EditorChromeOverlay(
                             },
                         )
                     }
+                    TransientSurface.TriangleHelper -> {
+                        TriangleHelperPopover(
+                            angleMode = state.settings.mathAngleMode,
+                            onToggleAngleMode = {
+                                chromeHolder.onChromeInteraction()
+                                viewModel.toggleMathAngleMode()
+                            },
+                            onInsertForce = { res, includeSketch ->
+                                chromeHolder.dismissSurface()
+                                viewModel.insertForceHelperResult(res, includeSketch, getViewportCenterWorld())
+                            },
+                            onInsertTriangle = { res, includeSketch ->
+                                chromeHolder.dismissSurface()
+                                viewModel.insertTriangleHelperResult(res, includeSketch, getViewportCenterWorld())
+                            },
+                        )
+                    }
                     TransientSurface.ImageInsert -> {
                         ImageInsertPopover(
                             onGalleryClick = onPickGallery,
@@ -1308,6 +1329,7 @@ private fun EditorChromeOverlay(
             isPinned = isPinned,
             isStampPickerOpen = surface == TransientSurface.StampPicker,
             isMathPopoverOpen = surface == TransientSurface.MathControls,
+            isTriangleHelperOpen = surface == TransientSurface.TriangleHelper,
             isImagePickerOpen = surface == TransientSurface.ImageInsert,
             anchor = effectiveAnchor,
             isCompact = isCompact,
@@ -1363,6 +1385,9 @@ private fun EditorChromeOverlay(
             },
             onMathClick = {
                 chromeHolder.toggleSurface(TransientSurface.MathControls)
+            },
+            onTriangleHelperClick = {
+                chromeHolder.toggleSurface(TransientSurface.TriangleHelper)
             },
             onImageClick = {
                 viewModel.commitEditingTextBox()
@@ -1519,10 +1544,28 @@ private fun MathResultFloatingOverlay(
             elevation = 10.dp,
         ) {
             Row(
-                modifier = Modifier.padding(start = 14.dp, end = 6.dp),
+                modifier = Modifier.padding(start = 12.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val varChip = suggestion.variableChipText
+                if (varChip != null) {
+                    val chipShape = RoundedCornerShape(ArchNoteRadius.radiusXs)
+                    Box(
+                        modifier = Modifier
+                            .background(colors.primaryContainer, chipShape)
+                            .border(1.dp, colors.primary.copy(alpha = 0.4f), chipShape)
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = varChip,
+                            style = ArchNoteTypography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.onPrimaryContainer,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .clickable { viewModel.stampMathSuggestion() }

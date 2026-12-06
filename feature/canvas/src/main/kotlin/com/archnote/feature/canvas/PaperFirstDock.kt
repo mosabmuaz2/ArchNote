@@ -71,6 +71,7 @@ fun FloatingPenDock(
     isPinned: Boolean,
     isStampPickerOpen: Boolean,
     isMathPopoverOpen: Boolean = false,
+    isTriangleHelperOpen: Boolean = false,
     isImagePickerOpen: Boolean = false,
     anchor: DockAnchor,
     isCompact: Boolean,
@@ -84,6 +85,7 @@ fun FloatingPenDock(
     onLineStyleClick: () -> Unit,
     onStampsClick: () -> Unit,
     onMathClick: () -> Unit = {},
+    onTriangleHelperClick: () -> Unit = {},
     onImageClick: () -> Unit = {},
     onTextClick: () -> Unit = {},
     onQuickColorClick: (Int) -> Unit,
@@ -303,6 +305,13 @@ fun FloatingPenDock(
                     contentDesc = "Offline math solver",
                     selected = isMathPopoverOpen,
                     onClick = onMathClick,
+                    modifier = dockItemPad,
+                )
+                DockIconButton(
+                    icon = ArchNoteIcons.TriangleHelper,
+                    contentDesc = "Force and triangle helper",
+                    selected = isTriangleHelperOpen,
+                    onClick = onTriangleHelperClick,
                     modifier = dockItemPad,
                 )
                 DockIconButton(

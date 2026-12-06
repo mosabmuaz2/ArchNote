@@ -51,10 +51,13 @@ import com.archnote.core.ink.SpatialIndex
 import com.archnote.core.ink.StrokeEraserEngine
 import com.archnote.core.ink.TextBoxCanvasRenderer
 import com.archnote.core.math.EqualsSignDetector
+import com.archnote.core.math.ForceDecompositionResult
+import com.archnote.core.math.MathEvalResult
 import com.archnote.core.math.MathRecognitionOutcome
 import com.archnote.core.math.MathStrokeGeometry
 import com.archnote.core.math.OfflineMathEngine
 import com.archnote.core.math.OfflineMathEvaluator
+import com.archnote.core.math.RightTriangleResult
 import com.archnote.core.math.TimedInkPoint
 import com.archnote.core.math.TimedInkStroke
 import com.archnote.core.model.ActiveTool
@@ -78,6 +81,7 @@ import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PenSlot
+import com.archnote.core.model.ShapeKind
 import com.archnote.core.model.StampKind
 import com.archnote.core.model.StampParams
 import com.archnote.core.model.TemplateType
@@ -178,6 +182,7 @@ data class MathSuggestionUiState(
     val angleMode: MathAngleMode,
     val anchorWorldRect: Rect2D,
     val estimatedLineHeightUnits: Float,
+    val variableChipText: String? = null,
 )
 
 /**
@@ -483,6 +488,7 @@ class EditorViewModel @Inject constructor(
         _chromeState.update { it.copy(editingTextBox = null, editingTextSession = null, mathSuggestion = null) }
         _pageRenderState.update { it.copy(editingTextBoxId = null) }
         history.seed(content)
+        syncPageVariablesFromTextBoxes(page.id, content.textBoxes)
         if (_rulerState.value.visible) {
             _rulerState.value = _rulerState.value.copy(visible = false)
         }
@@ -4170,10 +4176,14 @@ class EditorViewModel @Inject constructor(
             settingsRepository.setMathAngleMode(mode)
         }
         val currentSuggestion = _chromeState.value.mathSuggestion ?: return
-        val reEvaluated = offlineMathEvaluator.evaluate(
+        val pageId = activePage?.id ?: return
+        val reEvaluated = offlineMathEvaluator.evaluateForPage(
+            pageId = pageId,
             rawExpression = currentSuggestion.rawExpression,
+            registry = offlineMathEngine.variableRegistry,
             angleMode = mode,
             requireOperator = currentSuggestion.source == MathSuggestionSource.AUTO_EQUALS,
+            autoRegisterAssignment = false,
         ) ?: return
         _chromeState.update {
             it.copy(
@@ -4181,6 +4191,7 @@ class EditorViewModel @Inject constructor(
                     expressionPreview = reEvaluated.displayPreview,
                     formattedResult = reEvaluated.formattedResult,
                     angleMode = mode,
+                    variableChipText = formatVariableChip(reEvaluated),
                 ),
             )
         }
@@ -4203,7 +4214,8 @@ class EditorViewModel @Inject constructor(
             showTransientMessage("Select handwritten math strokes first")
             return
         }
-        val selectedInk = history.current.strokes.filter { it.id in selectedIds && it.layer == InkLayer.INK }
+        val snapshot = history.current
+        val selectedInk = snapshot.strokes.filter { it.id in selectedIds && it.layer == InkLayer.INK }
         if (selectedInk.isEmpty()) {
             showTransientMessage("Select handwritten math strokes first")
             return
@@ -4211,6 +4223,7 @@ class EditorViewModel @Inject constructor(
 
         val angleMode = state.settings.mathAngleMode
         val pageId = activePage?.id ?: return
+        syncPageVariablesFromTextBoxes(pageId, snapshot.textBoxes)
         autoMathJob?.cancel()
         autoMathJob = viewModelScope.launch {
             val prepAndTimed = withContext(defaultDispatcher) {
@@ -4224,20 +4237,29 @@ class EditorViewModel @Inject constructor(
                 } else {
                     emptyList()
                 }
-                Triple(prep, primaryTimed, allTimed)
+                val unselectedInk = snapshot.strokes.filter { it.layer == InkLayer.INK && it.id !in selectedIds }
+                val aboveAssignments = collectAssignmentLinesAbove(
+                    inkStrokes = unselectedInk,
+                    aboveY = prep.selectionBounds.top,
+                    excludeIds = selectedIds,
+                )
+                Tuple4(prep, primaryTimed, allTimed, aboveAssignments)
             } ?: run {
                 showTransientMessage("No valid math expression recognized")
                 return@launch
             }
 
-            val (prep, primaryTimed, allTimed) = prepAndTimed
-            var outcome = offlineMathEngine.recognizeAndEvaluate(
+            val (prep, primaryTimed, allTimed, aboveAssignments) = prepAndTimed
+            var outcome = offlineMathEngine.recognizeAndEvaluateForPage(
+                pageId = pageId,
                 strokes = primaryTimed,
                 angleMode = angleMode,
                 requireOperator = false,
+                assignmentLinesAbove = aboveAssignments,
             )
             if (outcome is MathRecognitionOutcome.NoValidExpression && allTimed.isNotEmpty()) {
-                outcome = offlineMathEngine.recognizeAndEvaluate(
+                outcome = offlineMathEngine.recognizeAndEvaluateForPage(
+                    pageId = pageId,
                     strokes = allTimed,
                     angleMode = angleMode,
                     requireOperator = false,
@@ -4260,6 +4282,7 @@ class EditorViewModel @Inject constructor(
                                 angleMode = eval.angleMode,
                                 anchorWorldRect = prep.selectionBounds,
                                 estimatedLineHeightUnits = prep.estimatedLineHeightUnits,
+                                variableChipText = formatVariableChip(eval),
                             ),
                         )
                     }
@@ -4361,21 +4384,32 @@ class EditorViewModel @Inject constructor(
                 return@launch
             }
 
+            val snapshot = history.current
+            syncPageVariablesFromTextBoxes(pageId, snapshot.textBoxes)
+
             val detectedAndTimed = withContext(defaultDispatcher) {
                 val geometries = inkOnly.map { it.toMathGeometry() }
                 val detected = EqualsSignDetector.detectTrailingEquals(geometries) ?: return@withContext null
                 val byId = inkOnly.associateBy { it.id }
                 val exprStrokes = detected.expressionStrokeIds.mapNotNull { byId[it] }
                 if (exprStrokes.isEmpty()) return@withContext null
-                detected to buildTimedInkStrokes(exprStrokes)
+                val exclude = (detected.equalsStrokeIds + detected.expressionStrokeIds).toSet()
+                val aboveAssignments = collectAssignmentLinesAbove(
+                    inkStrokes = inkOnly,
+                    aboveY = detected.equalsBounds.top,
+                    excludeIds = exclude,
+                )
+                Triple(detected, buildTimedInkStrokes(exprStrokes), aboveAssignments)
             } ?: return@launch
 
-            val (detected, timedStrokes) = detectedAndTimed
+            val (detected, timedStrokes, aboveAssignments) = detectedAndTimed
             val angleMode = _chromeState.value.settings.mathAngleMode
-            val outcome = offlineMathEngine.recognizeAndEvaluate(
+            val outcome = offlineMathEngine.recognizeAndEvaluateForPage(
+                pageId = pageId,
                 strokes = timedStrokes,
                 angleMode = angleMode,
                 requireOperator = true,
+                assignmentLinesAbove = aboveAssignments,
             )
             if (activePage?.id != pageId || _chromeState.value.workspaceMode != WorkspaceMode.ENGINEERING) {
                 return@launch
@@ -4393,12 +4427,300 @@ class EditorViewModel @Inject constructor(
                             angleMode = eval.angleMode,
                             anchorWorldRect = detected.equalsBounds,
                             estimatedLineHeightUnits = detected.estimatedLineHeightUnits,
+                            variableChipText = formatVariableChip(eval),
                         ),
                     )
                 }
             }
         }
     }
+
+    // --- Mechanics Force Decomposition & Right-Triangle Helper (Phase 4B) ---
+
+    fun insertForceHelperResult(
+        result: ForceDecompositionResult,
+        includeVectorSketch: Boolean,
+        viewportCenterWorld: Point2D,
+    ) {
+        val page = activePage ?: return
+        commitEditingTextBox()
+        clearSelection()
+
+        val summary = result.formatSummaryText()
+        val rawColor = _chromeState.value.activePenSlot?.colorArgb
+            ?: _chromeState.value.penSlots.firstOrNull()?.colorArgb
+            ?: ArchNoteInkPalette.INK_BLACK
+        val trueColor = if (rawColor == ArchNoteInkPalette.HIGHLIGHT_LEMON) ArchNoteInkPalette.INK_BLACK else rawColor
+        val fontSize = TextBoxDefaults.DEFAULT_FONT_SIZE_UNITS
+        val boxWidth = 560f.coerceAtMost((page.widthUnits - 80f).coerceAtLeast(240f))
+        val boxHeight = TextBoxCanvasRenderer.measureHeightUnits(
+            text = summary,
+            boxWidthUnits = boxWidth,
+            fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
+            fontSizeUnits = fontSize,
+            alignment = TextBoxAlignment.LEFT,
+            directionMode = TextBoxDirectionMode.LTR,
+        )
+
+        val now = clock.nowMillis()
+        val addedShapes = ArrayList<VectorShape>()
+
+        val sketchOffsetX = if (includeVectorSketch) 190f else 0f
+        val textX = (viewportCenterWorld.x - boxWidth * 0.5f + sketchOffsetX)
+            .coerceIn(40f, (page.widthUnits - boxWidth - 40f).coerceAtLeast(40f))
+        val textY = (viewportCenterWorld.y - boxHeight * 0.5f)
+            .coerceIn(40f, (page.heightUnits - boxHeight - 40f).coerceAtLeast(40f))
+
+        if (includeVectorSketch) {
+            val baseLen = 260f
+            val ux = kotlin.math.cos(result.angleRad).toFloat()
+            val uy = -kotlin.math.sin(result.angleRad).toFloat() // world Y points down
+            val rawPts = listOf(Point2D(0f, 0f), Point2D(ux * baseLen, 0f), Point2D(ux * baseLen, uy * baseLen))
+            val minX = rawPts.minOf { it.x }
+            val maxX = rawPts.maxOf { it.x }
+            val minY = rawPts.minOf { it.y }
+            val maxY = rawPts.maxOf { it.y }
+            val spanW = (maxX - minX).coerceAtLeast(60f)
+            val spanH = (maxY - minY).coerceAtLeast(60f)
+            val diagLeft = (textX - spanW - 50f).coerceAtLeast(40f)
+            val diagTop = (textY + (boxHeight - spanH) * 0.5f).coerceIn(40f, (page.heightUnits - spanH - 40f).coerceAtLeast(40f))
+            val origin = Point2D(diagLeft - minX, diagTop - minY)
+            val fxTip = Point2D(origin.x + ux * baseLen, origin.y)
+            val fTip = Point2D(origin.x + ux * baseLen, origin.y + uy * baseLen)
+
+            val slot = _chromeState.value.activePenSlot
+            val brushKind = slot?.brushKind ?: BrushKind.FINELINER
+            val sizeUnits = slot?.sizeUnits ?: DinFinelinerWidths.DEFAULT_UNITS
+
+            fun buildArrow(start: Point2D, end: Point2D, lineStyle: LineStyle): VectorShape {
+                val len = kotlin.math.hypot((end.x - start.x).toDouble(), (end.y - start.y).toDouble()).toFloat()
+                val headUnits = ShapeGeometry.defaultArrowHead(len).coerceAtMost(len * 0.35f)
+                val pts = listOf(start, end)
+                val brush = brushRegistry.createBrush(brushKind, lineStyle, trueColor, sizeUnits).second
+                val render = GeometryStrokeFactory.createPolylineStroke(
+                    ShapeGeometry.polyline(ShapeKind.ARROW, pts, headUnits),
+                    brush,
+                )
+                val z = nextZIndex++
+                return VectorShape(
+                    id = UuidV7.next(now + z),
+                    zIndex = z,
+                    bounds = strokeBox(render, ImmutableBox.fromCenterAndDimensions(ImmutableVec(start.x, start.y), 10f, 10f)),
+                    kind = ShapeKind.ARROW,
+                    controlPoints = pts,
+                    rotationDeg = ShapeGeometry.rotationDeg(ShapeKind.ARROW, pts),
+                    brushKind = brushKind,
+                    trueColorArgb = trueColor,
+                    sizeUnits = sizeUnits,
+                    lineStyle = lineStyle,
+                    fillArgb = null,
+                    arrowHeadUnits = headUnits,
+                    render = render,
+                    updatedAt = now,
+                )
+            }
+
+            if (kotlin.math.abs(fxTip.x - origin.x) >= 24f) {
+                addedShapes.add(buildArrow(origin, fxTip, LineStyle.DASHED))
+            }
+            if (kotlin.math.abs(fTip.y - fxTip.y) >= 24f) {
+                addedShapes.add(buildArrow(fxTip, fTip, LineStyle.DASHED))
+            }
+            if (kotlin.math.hypot((fTip.x - origin.x).toDouble(), (fTip.y - origin.y).toDouble()) >= 24.0) {
+                addedShapes.add(buildArrow(origin, fTip, LineStyle.SOLID))
+            }
+        }
+
+        val zText = nextZIndex++
+        val textBox = rebuildTextBox(
+            box = TextBox(
+                id = UuidV7.next(now + zText),
+                zIndex = zText,
+                bounds = ImmutableBox.fromTwoPoints(
+                    ImmutableVec(textX, textY),
+                    ImmutableVec(textX + boxWidth, textY + boxHeight),
+                ),
+                x = textX,
+                y = textY,
+                width = boxWidth,
+                height = boxHeight,
+                rotationDeg = 0f,
+                text = summary,
+                fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
+                fontSizeUnits = fontSize,
+                trueColorArgb = trueColor,
+                alignment = TextBoxAlignment.LEFT,
+                directionMode = TextBoxDirectionMode.LTR,
+                updatedAt = now,
+            ),
+            frame = TextBoxFrame(textX, textY, boxWidth, boxHeight, 0f),
+            now = now,
+        )
+
+        offlineMathEngine.registerPageVariable(page.id, "F", result.magnitudeF)
+
+        val before = history.current
+        val after = before.copy(
+            shapes = if (addedShapes.isEmpty()) before.shapes else before.shapes.addAll(addedShapes),
+            textBoxes = before.textBoxes.add(textBox),
+        )
+        commitMutation(page.id, before, after)
+    }
+
+    fun insertTriangleHelperResult(
+        result: RightTriangleResult,
+        includeVectorSketch: Boolean,
+        viewportCenterWorld: Point2D,
+    ) {
+        val page = activePage ?: return
+        commitEditingTextBox()
+        clearSelection()
+
+        val summary = result.formatSummaryText()
+        val rawColor = _chromeState.value.activePenSlot?.colorArgb
+            ?: _chromeState.value.penSlots.firstOrNull()?.colorArgb
+            ?: ArchNoteInkPalette.INK_BLACK
+        val trueColor = if (rawColor == ArchNoteInkPalette.HIGHLIGHT_LEMON) ArchNoteInkPalette.INK_BLACK else rawColor
+        val fontSize = TextBoxDefaults.DEFAULT_FONT_SIZE_UNITS
+        val boxWidth = 580f.coerceAtMost((page.widthUnits - 80f).coerceAtLeast(240f))
+        val boxHeight = TextBoxCanvasRenderer.measureHeightUnits(
+            text = summary,
+            boxWidthUnits = boxWidth,
+            fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
+            fontSizeUnits = fontSize,
+            alignment = TextBoxAlignment.LEFT,
+            directionMode = TextBoxDirectionMode.LTR,
+        )
+
+        val now = clock.nowMillis()
+        val addedShapes = ArrayList<VectorShape>(1)
+
+        val sketchOffsetX = if (includeVectorSketch) 200f else 0f
+        val textX = (viewportCenterWorld.x - boxWidth * 0.5f + sketchOffsetX)
+            .coerceIn(40f, (page.widthUnits - boxWidth - 40f).coerceAtLeast(40f))
+        val textY = (viewportCenterWorld.y - boxHeight * 0.5f)
+            .coerceIn(40f, (page.heightUnits - boxHeight - 40f).coerceAtLeast(40f))
+
+        if (includeVectorSketch) {
+            val ratio = (result.a / result.b).toFloat().coerceIn(0.4f, 2.4f)
+            var triW = 280f
+            var triH = triW * ratio
+            if (triH > 300f) {
+                triH = 300f
+                triW = triH / ratio
+            }
+            val left = (textX - triW - 50f).coerceAtLeast(40f)
+            val bottom = (textY + (boxHeight + triH) * 0.5f).coerceIn(40f + triH, (page.heightUnits - 40f).coerceAtLeast(40f + triH))
+            val top = bottom - triH
+            val right = left + triW
+            val pts = listOf(
+                Point2D(left, bottom),
+                Point2D(right, bottom),
+                Point2D(right, top),
+            )
+            val slot = _chromeState.value.activePenSlot
+            val brushKind = slot?.brushKind ?: BrushKind.FINELINER
+            val sizeUnits = slot?.sizeUnits ?: DinFinelinerWidths.DEFAULT_UNITS
+            val lineStyle = slot?.effectiveLineStyle() ?: LineStyle.SOLID
+            val brush = brushRegistry.createBrush(brushKind, lineStyle, trueColor, sizeUnits).second
+            val render = GeometryStrokeFactory.createPolylineStroke(
+                ShapeGeometry.polyline(ShapeKind.TRIANGLE, pts),
+                brush,
+            )
+            val z = nextZIndex++
+            addedShapes.add(
+                VectorShape(
+                    id = UuidV7.next(now + z),
+                    zIndex = z,
+                    bounds = strokeBox(render, ImmutableBox.fromTwoPoints(ImmutableVec(left, top), ImmutableVec(right, bottom))),
+                    kind = ShapeKind.TRIANGLE,
+                    controlPoints = pts,
+                    rotationDeg = 0f,
+                    brushKind = brushKind,
+                    trueColorArgb = trueColor,
+                    sizeUnits = sizeUnits,
+                    lineStyle = lineStyle,
+                    fillArgb = null,
+                    arrowHeadUnits = null,
+                    render = render,
+                    updatedAt = now,
+                ),
+            )
+        }
+
+        val zText = nextZIndex++
+        val textBox = rebuildTextBox(
+            box = TextBox(
+                id = UuidV7.next(now + zText),
+                zIndex = zText,
+                bounds = ImmutableBox.fromTwoPoints(
+                    ImmutableVec(textX, textY),
+                    ImmutableVec(textX + boxWidth, textY + boxHeight),
+                ),
+                x = textX,
+                y = textY,
+                width = boxWidth,
+                height = boxHeight,
+                rotationDeg = 0f,
+                text = summary,
+                fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
+                fontSizeUnits = fontSize,
+                trueColorArgb = trueColor,
+                alignment = TextBoxAlignment.LEFT,
+                directionMode = TextBoxDirectionMode.LTR,
+                updatedAt = now,
+            ),
+            frame = TextBoxFrame(textX, textY, boxWidth, boxHeight, 0f),
+            now = now,
+        )
+
+        offlineMathEngine.registerPageVariable(page.id, "a", result.a)
+        offlineMathEngine.registerPageVariable(page.id, "b", result.b)
+        offlineMathEngine.registerPageVariable(page.id, "c", result.c)
+
+        val before = history.current
+        val after = before.copy(
+            shapes = if (addedShapes.isEmpty()) before.shapes else before.shapes.addAll(addedShapes),
+            textBoxes = before.textBoxes.add(textBox),
+        )
+        commitMutation(page.id, before, after)
+    }
+
+    private fun syncPageVariablesFromTextBoxes(pageId: String, textBoxes: List<TextBox>) {
+        for (tb in textBoxes) {
+            offlineMathEngine.registerVariablesFromText(pageId, tb.text)
+        }
+    }
+
+    private fun collectAssignmentLinesAbove(
+        inkStrokes: List<InkStroke>,
+        aboveY: Float,
+        excludeIds: Set<String>,
+    ): List<Pair<String, List<TimedInkStroke>>> {
+        if (inkStrokes.size < 4) return emptyList()
+        val geometries = inkStrokes.map { it.toMathGeometry() }
+        val lines = EqualsSignDetector.findInlineAssignmentLinesAbove(
+            strokesInOrder = geometries,
+            aboveY = aboveY,
+            excludeStrokeIds = excludeIds,
+        )
+        if (lines.isEmpty()) return emptyList()
+        val byId = inkStrokes.associateBy { it.id }
+        return lines.mapNotNull { line ->
+            val strokes = line.lineStrokeIds.mapNotNull { byId[it] }
+            if (strokes.isEmpty()) null
+            else line.lineStrokeIds.joinToString(":") to buildTimedInkStrokes(strokes)
+        }
+    }
+
+    private fun formatVariableChip(eval: MathEvalResult): String? {
+        val bound = eval.boundVariable
+        if (bound != null) return "${bound.name}=${bound.formattedValue}"
+        if (eval.usedVariables.isEmpty()) return null
+        return eval.usedVariables.joinToString(", ") { "${it.name}=${it.formattedValue}" }
+    }
+
+    private data class Tuple4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     private fun InkStroke.toMathGeometry(): MathStrokeGeometry {
         val pts = GeometryStrokeFactory.strokeInputPoints(stroke)
