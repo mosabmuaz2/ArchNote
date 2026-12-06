@@ -1047,6 +1047,7 @@ fun EditorTopBar(
     onAddPage: () -> Unit,
     onExportPdf: () -> Unit = {},
     onOpenBookmarksOutline: () -> Unit = {},
+    onToggleDocumentSearch: () -> Unit = {},
     onToggleWritingLock: () -> Unit = {},
     onMoreMenuClick: () -> Unit = {},
     onOpenSettings: () -> Unit,
@@ -1148,6 +1149,13 @@ fun EditorTopBar(
                 contentDesc = "Export PDF",
                 enabled = true,
                 onClick = onExportPdf,
+            )
+            TopBarIconButton(
+                icon = ArchNoteIcons.Search,
+                contentDesc = "Search in document",
+                enabled = true,
+                tintOverride = if (state.isDocumentSearchVisible) colors.primary else null,
+                onClick = onToggleDocumentSearch,
             )
             TopBarIconButton(
                 icon = if (state.isCurrentPageBookmarked) ArchNoteIcons.BookmarkFilled else ArchNoteIcons.BookmarkOutline,

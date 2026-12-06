@@ -105,6 +105,72 @@ class NotebookRepositoryImpl @Inject constructor(
         return source.map { list -> list.map { it.toDomain() } }
     }
 
+    override fun observeTrashedNotebooks(): Flow<List<Notebook>> =
+        notebookDao.observeTrashed().map { list -> list.map { it.toDomain() } }
+
+    override suspend fun createSubject(
+        name: String,
+        colorArgb: Int,
+        parentId: String?,
+    ): Subject = withContext(ioDispatcher) {
+        ensureSeeded()
+        val now = clock.nowMillis()
+        val trimmed = name.trim().ifEmpty { "Folder" }
+        val shortName = trimmed.split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.take(2).uppercase() }
+            .take(3)
+            .ifEmpty { "FD" }
+        val existing = subjectDao.getAll()
+        val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: 0) + 1
+        val entity = SubjectEntity(
+            id = UuidV7.next(now),
+            name = trimmed,
+            shortName = shortName,
+            colorArgb = colorArgb,
+            iconKey = "folder",
+            defaultMode = WorkspaceMode.STUDY.name,
+            defaultTemplate = TemplateType.GRID_5MM.name,
+            languageHints = "de-DE,en-US,ar",
+            isInbox = false,
+            sortOrder = nextOrder,
+            parentId = parentId,
+            createdAt = now,
+            updatedAt = now,
+        )
+        subjectDao.upsert(entity)
+        entity.toDomain()
+    }
+
+    override suspend fun renameSubject(
+        subjectId: String,
+        newName: String,
+        colorArgb: Int?,
+    ) = withContext(ioDispatcher) {
+        val trimmed = newName.trim().ifEmpty { "Folder" }
+        val shortName = trimmed.split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.take(2).uppercase() }
+            .take(3)
+            .ifEmpty { "FD" }
+        val now = clock.nowMillis()
+        if (colorArgb != null) {
+            subjectDao.renameAndRecolor(subjectId, trimmed, shortName, colorArgb, now)
+        } else {
+            subjectDao.rename(subjectId, trimmed, shortName, now)
+        }
+    }
+
+    override suspend fun deleteSubject(subjectId: String) = withContext(ioDispatcher) {
+        if (subjectId == SeedIds.SUBJECT_INBOX) return@withContext
+        val now = clock.nowMillis()
+        notebookDao.reassignSubject(subjectId, SeedIds.SUBJECT_INBOX, now)
+        subjectDao.clearParentReference(subjectId)
+        subjectDao.deleteById(subjectId)
+    }
+
     override fun observeNotebook(notebookId: String): Flow<Notebook?> =
         notebookDao.observeById(notebookId).map { it?.toDomain() }
 
@@ -172,9 +238,31 @@ class NotebookRepositoryImpl @Inject constructor(
         notebookDao.rename(notebookId, newTitle.trim().ifEmpty { "Untitled Note" }, clock.nowMillis())
     }
 
-    override suspend fun deleteNotebook(notebookId: String) = withContext(ioDispatcher) {
+    override suspend fun moveNotebookToSubject(notebookId: String, subjectId: String) = withContext(ioDispatcher) {
+        notebookDao.updateSubjectId(notebookId, subjectId, clock.nowMillis())
+    }
+
+    override suspend fun toggleNotebookFavorite(notebookId: String, isFavorite: Boolean) = withContext(ioDispatcher) {
+        notebookDao.updateFavorite(notebookId, isFavorite, clock.nowMillis())
+    }
+
+    override suspend fun moveNotebookToTrash(notebookId: String) = withContext(ioDispatcher) {
+        notebookDao.softDelete(notebookId, clock.nowMillis())
+    }
+
+    override suspend fun restoreNotebookFromTrash(notebookId: String) = withContext(ioDispatcher) {
+        notebookDao.restoreFromTrash(notebookId, clock.nowMillis())
+    }
+
+    override suspend fun permanentlyDeleteNotebook(notebookId: String) = withContext(ioDispatcher) {
         notebookDao.deleteById(notebookId)
     }
+
+    override suspend fun emptyTrash() = withContext(ioDispatcher) {
+        notebookDao.emptyTrash()
+    }
+
+    override suspend fun deleteNotebook(notebookId: String) = moveNotebookToTrash(notebookId)
 
     override suspend fun updateNotebookPaper(notebookId: String, paperType: PaperType) = withContext(ioDispatcher) {
         notebookDao.updatePaperType(notebookId, paperType.name, clock.nowMillis())
@@ -729,6 +817,7 @@ private fun SubjectEntity.toDomain() = Subject(
     defaultTemplate = enumOrDefault(defaultTemplate, TemplateType.GRID_5MM),
     isInbox = isInbox,
     sortOrder = sortOrder,
+    parentId = parentId,
 )
 
 private fun NotebookEntity.toDomain() = Notebook(
@@ -743,6 +832,8 @@ private fun NotebookEntity.toDomain() = Notebook(
     sourcePdfId = sourcePdfId,
     isQuickNote = isQuickNote,
     isArchived = isArchived,
+    isFavorite = isFavorite,
+    deletedAt = deletedAt,
     createdAt = createdAt,
     updatedAt = updatedAt,
     lastOpenedAt = lastOpenedAt,

@@ -14,6 +14,7 @@ import com.archnote.core.database.entity.OutlineEntryEntity
 import com.archnote.core.database.entity.PageEntity
 import com.archnote.core.database.entity.PdfDocumentEntity
 import com.archnote.core.database.entity.PenSlotEntity
+import com.archnote.core.database.entity.RecognizedLineEntity
 import com.archnote.core.database.entity.ShapeEntity
 import com.archnote.core.database.entity.StampEntity
 import com.archnote.core.database.entity.StickyNoteEntity
@@ -24,23 +25,47 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface SubjectDao {
-    @Query("SELECT * FROM subjects ORDER BY sort_order ASC")
+    @Query("SELECT * FROM subjects ORDER BY sort_order ASC, name ASC")
     fun observeAll(): Flow<List<SubjectEntity>>
+
+    @Query("SELECT * FROM subjects ORDER BY sort_order ASC, name ASC")
+    suspend fun getAll(): List<SubjectEntity>
 
     @Query("SELECT COUNT(*) FROM subjects")
     suspend fun count(): Int
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(subjects: List<SubjectEntity>)
+
+    @Upsert
+    suspend fun upsert(subject: SubjectEntity)
+
+    @Query("UPDATE subjects SET name = :name, short_name = :shortName, updated_at = :now WHERE id = :subjectId")
+    suspend fun rename(subjectId: String, name: String, shortName: String, now: Long)
+
+    @Query("UPDATE subjects SET name = :name, short_name = :shortName, color_argb = :colorArgb, updated_at = :now WHERE id = :subjectId")
+    suspend fun renameAndRecolor(subjectId: String, name: String, shortName: String, colorArgb: Int, now: Long)
+
+    @Query("UPDATE subjects SET parent_id = NULL WHERE parent_id = :parentId")
+    suspend fun clearParentReference(parentId: String)
+
+    @Query("DELETE FROM subjects WHERE id = :subjectId")
+    suspend fun deleteById(subjectId: String)
 }
 
 @Dao
 interface NotebookDao {
-    @Query("SELECT * FROM notebooks WHERE is_archived = 0 ORDER BY last_opened_at DESC")
+    @Query("SELECT * FROM notebooks WHERE is_archived = 0 AND deleted_at IS NULL ORDER BY last_opened_at DESC")
     fun observeAllActive(): Flow<List<NotebookEntity>>
 
-    @Query("SELECT * FROM notebooks WHERE subject_id = :subjectId AND is_archived = 0 ORDER BY last_opened_at DESC")
+    @Query("SELECT * FROM notebooks WHERE is_archived = 0 AND deleted_at IS NULL ORDER BY last_opened_at DESC")
+    suspend fun getAllActive(): List<NotebookEntity>
+
+    @Query("SELECT * FROM notebooks WHERE subject_id = :subjectId AND is_archived = 0 AND deleted_at IS NULL ORDER BY last_opened_at DESC")
     fun observeBySubject(subjectId: String): Flow<List<NotebookEntity>>
+
+    @Query("SELECT * FROM notebooks WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC")
+    fun observeTrashed(): Flow<List<NotebookEntity>>
 
     @Query("SELECT * FROM notebooks WHERE id = :notebookId")
     fun observeById(notebookId: String): Flow<NotebookEntity?>
@@ -56,6 +81,24 @@ interface NotebookDao {
 
     @Query("UPDATE notebooks SET title = :title, updated_at = :now WHERE id = :notebookId")
     suspend fun rename(notebookId: String, title: String, now: Long)
+
+    @Query("UPDATE notebooks SET subject_id = :subjectId, updated_at = :now WHERE id = :notebookId")
+    suspend fun updateSubjectId(notebookId: String, subjectId: String, now: Long)
+
+    @Query("UPDATE notebooks SET subject_id = :targetSubjectId, updated_at = :now WHERE subject_id = :fromSubjectId")
+    suspend fun reassignSubject(fromSubjectId: String, targetSubjectId: String, now: Long)
+
+    @Query("UPDATE notebooks SET is_favorite = :isFavorite, updated_at = :now WHERE id = :notebookId")
+    suspend fun updateFavorite(notebookId: String, isFavorite: Boolean, now: Long)
+
+    @Query("UPDATE notebooks SET deleted_at = :deletedAt, updated_at = :deletedAt WHERE id = :notebookId")
+    suspend fun softDelete(notebookId: String, deletedAt: Long)
+
+    @Query("UPDATE notebooks SET deleted_at = NULL, updated_at = :now WHERE id = :notebookId")
+    suspend fun restoreFromTrash(notebookId: String, now: Long)
+
+    @Query("DELETE FROM notebooks WHERE deleted_at IS NOT NULL")
+    suspend fun emptyTrash()
 
     @Query("UPDATE notebooks SET paper_type = :paperType, updated_at = :now WHERE id = :notebookId")
     suspend fun updatePaperType(notebookId: String, paperType: String, now: Long)
@@ -321,4 +364,94 @@ interface OutlineDao {
 
     @Query("DELETE FROM outline_entries WHERE id = :entryId")
     suspend fun deleteById(entryId: String)
+}
+
+data class SearchLineJoinRow(
+    val notebookId: String,
+    val notebookTitle: String,
+    val subjectId: String,
+    val pageId: String,
+    val pagePosition: Int,
+    val source: String,
+    val text: String,
+)
+
+@Dao
+interface SearchDao {
+    @Query("DELETE FROM recognized_lines WHERE page_id = :pageId AND source = :source")
+    suspend fun deleteByPageAndSource(pageId: String, source: String)
+
+    @Query("DELETE FROM recognized_lines WHERE page_id = :pageId AND source IN (:sources)")
+    suspend fun deleteByPageAndSources(pageId: String, sources: List<String>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(lines: List<RecognizedLineEntity>)
+
+    @Query("SELECT COUNT(*) FROM recognized_lines WHERE page_id = :pageId AND source = :source")
+    suspend fun countByPageAndSource(pageId: String, source: String): Int
+
+    @Transaction
+    suspend fun replaceForPageAndSource(pageId: String, source: String, lines: List<RecognizedLineEntity>) {
+        deleteByPageAndSource(pageId, source)
+        if (lines.isNotEmpty()) insertAll(lines)
+    }
+
+    @Transaction
+    suspend fun replaceForPageAndSources(
+        pageId: String,
+        sources: List<String>,
+        lines: List<RecognizedLineEntity>,
+    ) {
+        deleteByPageAndSources(pageId, sources)
+        if (lines.isNotEmpty()) insertAll(lines)
+    }
+
+    @Query(
+        """
+        SELECT
+            n.id AS notebookId,
+            n.title AS notebookTitle,
+            n.subject_id AS subjectId,
+            p.id AS pageId,
+            p.position AS pagePosition,
+            l.source AS source,
+            l.text AS text
+        FROM recognized_lines l
+        JOIN recognized_lines_fts fts ON l.rowid = fts.rowid
+        JOIN pages p ON p.id = l.page_id
+        JOIN notebooks n ON n.id = p.notebook_id
+        WHERE fts.normalized_text MATCH :ftsQuery
+          AND n.is_archived = 0
+          AND n.deleted_at IS NULL
+        ORDER BY n.last_opened_at DESC, p.position ASC, l.rowid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun searchGlobalFts(ftsQuery: String, limit: Int = 120): List<SearchLineJoinRow>
+
+    @Query(
+        """
+        SELECT
+            n.id AS notebookId,
+            n.title AS notebookTitle,
+            n.subject_id AS subjectId,
+            p.id AS pageId,
+            p.position AS pagePosition,
+            l.source AS source,
+            l.text AS text
+        FROM recognized_lines l
+        JOIN recognized_lines_fts fts ON l.rowid = fts.rowid
+        JOIN pages p ON p.id = l.page_id
+        JOIN notebooks n ON n.id = p.notebook_id
+        WHERE fts.normalized_text MATCH :ftsQuery
+          AND p.notebook_id = :notebookId
+        ORDER BY p.position ASC, l.rowid ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun searchInNotebookFts(
+        notebookId: String,
+        ftsQuery: String,
+        limit: Int = 200,
+    ): List<SearchLineJoinRow>
 }

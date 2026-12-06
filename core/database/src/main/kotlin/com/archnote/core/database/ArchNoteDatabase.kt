@@ -16,6 +16,7 @@ import com.archnote.core.database.dao.PageContentDao
 import com.archnote.core.database.dao.PageDao
 import com.archnote.core.database.dao.PdfDocumentDao
 import com.archnote.core.database.dao.PenSlotDao
+import com.archnote.core.database.dao.SearchDao
 import com.archnote.core.database.dao.SubjectDao
 import com.archnote.core.database.entity.ImageEntity
 import com.archnote.core.database.entity.MathResultEntity
@@ -94,7 +95,7 @@ class FloatArrayConverter {
         OutlineEntryEntity::class,
         StickyNoteEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 @TypeConverters(FloatArrayConverter::class)
@@ -108,6 +109,7 @@ abstract class ArchNoteDatabase : RoomDatabase() {
     abstract fun openTabDao(): OpenTabDao
     abstract fun pdfDocumentDao(): PdfDocumentDao
     abstract fun outlineDao(): OutlineDao
+    abstract fun searchDao(): SearchDao
 
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -165,6 +167,14 @@ abstract class ArchNoteDatabase : RoomDatabase() {
                     """.trimIndent(),
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_sticky_notes_page_id_z_index` ON `sticky_notes` (`page_id`, `z_index`)")
+            }
+        }
+
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE subjects ADD COLUMN parent_id TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE notebooks ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE notebooks ADD COLUMN deleted_at INTEGER DEFAULT NULL")
             }
         }
     }
@@ -373,6 +383,7 @@ object DatabaseModule {
                 ArchNoteDatabase.MIGRATION_1_2,
                 ArchNoteDatabase.MIGRATION_2_3,
                 ArchNoteDatabase.MIGRATION_3_4,
+                ArchNoteDatabase.MIGRATION_4_5,
             )
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .build()
@@ -386,4 +397,5 @@ object DatabaseModule {
     @Provides fun provideOpenTabDao(db: ArchNoteDatabase): OpenTabDao = db.openTabDao()
     @Provides fun providePdfDocumentDao(db: ArchNoteDatabase): PdfDocumentDao = db.pdfDocumentDao()
     @Provides fun provideOutlineDao(db: ArchNoteDatabase): OutlineDao = db.outlineDao()
+    @Provides fun provideSearchDao(db: ArchNoteDatabase): SearchDao = db.searchDao()
 }

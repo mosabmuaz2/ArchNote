@@ -38,7 +38,9 @@ import com.archnote.core.domain.StickyNoteElement
 import com.archnote.core.domain.TextBox
 import com.archnote.core.domain.VectorShape
 import com.archnote.core.domain.PenSlotRepository
+import com.archnote.core.domain.SearchRepository
 import com.archnote.core.domain.SettingsRepository
+import com.archnote.core.model.InDocumentSearchHit
 import com.archnote.core.ink.AppTextureBitmapStore
 import com.archnote.core.ink.BrushRegistry
 import com.archnote.core.ink.CameraState
@@ -364,6 +366,10 @@ data class EditorChromeUiState(
     val outlineEntries: ImmutableList<OutlineEntryUiInfo> = persistentListOf(),
     val editingStickyNote: StickyNoteElement? = null,
     val selectiveClearCounts: Map<ClearableLayerCategory, Int> = emptyMap(),
+    val isDocumentSearchVisible: Boolean = false,
+    val documentSearchQuery: String = "",
+    val documentSearchHits: ImmutableList<InDocumentSearchHit> = persistentListOf(),
+    val documentSearchCurrentIndex: Int = 0,
 ) {
     val activePenSlot: PenSlot?
         get() = when (activeTool) {
@@ -395,6 +401,7 @@ class EditorViewModel @Inject constructor(
     private val openTabRepository: OpenTabRepository,
     private val pageRepository: PageRepository,
     private val pdfRepository: PdfRepository,
+    private val searchRepository: SearchRepository,
     private val penSlotRepository: PenSlotRepository,
     private val settingsRepository: SettingsRepository,
     private val mediaRepository: MediaRepository,
@@ -412,6 +419,9 @@ class EditorViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val notebookIdArg: String = savedStateHandle["notebookId"] ?: ""
+    private var pendingInitialPageIndex: Int = savedStateHandle["initialPageIndex"] ?: -1
+    private var documentSearchJob: Job? = null
+    private var handwritingIndexJob: Job? = null
 
     private val _pageRenderState = MutableStateFlow(PageRenderState())
     val pageRenderState: StateFlow<PageRenderState> = _pageRenderState.asStateFlow()
@@ -699,11 +709,38 @@ class EditorViewModel @Inject constructor(
         observeOutlineForNotebook(nb.id)
 
         rebuildVerticalStackLayout(nb.scrollingDirection)
-        val targetPageIndex = existingTab?.let { tab ->
+        val requestedInitial = if (targetId == notebookIdArg && pendingInitialPageIndex >= 0) {
+            val idx = pendingInitialPageIndex.coerceIn(0, pages.lastIndex)
+            pendingInitialPageIndex = -1
+            idx
+        } else {
+            null
+        }
+        val targetPageIndex = requestedInitial ?: existingTab?.let { tab ->
             tab.activePageId?.let { pid -> pages.indexOfFirst { it.id == pid }.takeIf { it >= 0 } }
                 ?: tab.activePageIndex.coerceIn(0, pages.lastIndex)
         } ?: 0
         openPageAt(targetPageIndex)
+        if (requestedInitial != null && nb.scrollingDirection == ScrollingDirection.VERTICAL) {
+            val vLayout = _pageRenderState.value.verticalStackLayout
+            val cam = persistentCameraState
+            if (vLayout != null && cam != null) {
+                val targetY = vLayout.computeScrollPanYForPage(targetPageIndex, cam.worldToScreenScale)
+                cam.setPanForAnimation(cam.panX, targetY)
+                cam.markSettled()
+            }
+        }
+
+        // Lazy offline PDF text indexing on first open for already-imported PDFs (zero main-thread impact)
+        if (isPdfNb) {
+            val pdfPagesSnapshot = pages.filter { it.isPdfBacked }
+            val firstPdfPath = pdfPagesSnapshot.firstOrNull()?.let { pdfRepository.resolvePdfAbsolutePath(it.pdfAssetPath) }
+            if (!firstPdfPath.isNullOrBlank() && pdfPagesSnapshot.isNotEmpty()) {
+                viewModelScope.launch {
+                    searchRepository.indexPdfPages(firstPdfPath, pdfPagesSnapshot)
+                }
+            }
+        }
 
         // Restore saved camera pose for this tab if available
         val openedPage = activePage
@@ -5419,6 +5456,136 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch {
             publishRenderState(after)
         }
+        scheduleOfflineSearchIndexing(pageId, after)
+    }
+
+    private fun scheduleOfflineSearchIndexing(pageId: String, content: PageContent) {
+        val textContents = content.textBoxes.map { it.text }.filter { it.isNotBlank() }
+        val stickyContents = content.stickyNotes.map { it.text }.filter { it.isNotBlank() }
+        val outlineTitles = _chromeState.value.outlineEntries
+            .filter { it.pageId == pageId }
+            .map { it.title }
+        val version = nextZIndex
+        viewModelScope.launch {
+            runCatching {
+                searchRepository.indexPageTextSources(
+                    pageId = pageId,
+                    textBoxContents = textContents,
+                    stickyNoteContents = stickyContents,
+                    outlineTitles = outlineTitles,
+                    contentVersion = version,
+                )
+            }
+        }
+        val inkStrokes = content.strokes.filter { it.layer == InkLayer.INK }
+        handwritingIndexJob?.cancel()
+        if (inkStrokes.isEmpty()) {
+            viewModelScope.launch {
+                runCatching {
+                    searchRepository.indexPageHandwriting(pageId, emptyList(), null, version)
+                }
+            }
+            return
+        }
+        handwritingIndexJob = viewModelScope.launch {
+            delay(1800L)
+            val timedStrokes = withContext(defaultDispatcher) {
+                inkStrokes.mapNotNull { strokeItem ->
+                    val pts = GeometryStrokeFactory.strokeTimedPoints(strokeItem.stroke)
+                    if (pts.isEmpty()) {
+                        null
+                    } else {
+                        TimedInkStroke(
+                            pts.map { p ->
+                                TimedInkPoint(
+                                    x = p.x,
+                                    y = p.y,
+                                    timestampMs = strokeItem.createdAt + p.elapsedTimeMs,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+            if (timedStrokes.isEmpty()) return@launch
+            val recognized = offlineMathEngine.recognizeHandwritingForSearch(timedStrokes)
+            if (recognized.isNotEmpty()) {
+                runCatching {
+                    searchRepository.indexPageHandwriting(
+                        pageId = pageId,
+                        recognizedLines = recognized,
+                        languageTag = "en-US",
+                        contentVersion = version,
+                    )
+                }
+            }
+        }
+    }
+
+    // --- In-Document Search (Phase 6A) ---
+
+    fun toggleDocumentSearch() {
+        val next = !_chromeState.value.isDocumentSearchVisible
+        if (!next) {
+            closeDocumentSearch()
+        } else {
+            _chromeState.update { it.copy(isDocumentSearchVisible = true) }
+        }
+    }
+
+    fun closeDocumentSearch() {
+        documentSearchJob?.cancel()
+        _chromeState.update {
+            it.copy(
+                isDocumentSearchVisible = false,
+                documentSearchQuery = "",
+                documentSearchHits = persistentListOf(),
+                documentSearchCurrentIndex = 0,
+            )
+        }
+    }
+
+    fun updateDocumentSearchQuery(query: String) {
+        _chromeState.update { it.copy(documentSearchQuery = query) }
+        documentSearchJob?.cancel()
+        val nbId = activeNotebook?.id
+        if (query.isBlank() || nbId.isNullOrBlank()) {
+            _chromeState.update {
+                it.copy(documentSearchHits = persistentListOf(), documentSearchCurrentIndex = 0)
+            }
+            return
+        }
+        documentSearchJob = viewModelScope.launch {
+            delay(120L)
+            val hits = searchRepository.searchInNotebook(nbId, query)
+            _chromeState.update {
+                it.copy(
+                    documentSearchHits = hits.toImmutableList(),
+                    documentSearchCurrentIndex = 0,
+                )
+            }
+            if (hits.isNotEmpty()) {
+                goToPage(hits.first().pageIndex)
+            }
+        }
+    }
+
+    fun nextDocumentSearchHit() {
+        val state = _chromeState.value
+        val hits = state.documentSearchHits
+        if (hits.isEmpty()) return
+        val nextIdx = (state.documentSearchCurrentIndex + 1) % hits.size
+        _chromeState.update { it.copy(documentSearchCurrentIndex = nextIdx) }
+        goToPage(hits[nextIdx].pageIndex)
+    }
+
+    fun previousDocumentSearchHit() {
+        val state = _chromeState.value
+        val hits = state.documentSearchHits
+        if (hits.isEmpty()) return
+        val prevIdx = (state.documentSearchCurrentIndex - 1 + hits.size) % hits.size
+        _chromeState.update { it.copy(documentSearchCurrentIndex = prevIdx) }
+        goToPage(hits[prevIdx].pageIndex)
     }
 
     // --- Offline Handwritten Math Solver (Phase 4A: Auto '=' + Lasso Calculate) ---

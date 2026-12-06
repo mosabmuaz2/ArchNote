@@ -157,6 +157,34 @@ class OfflineMathEngine @Inject constructor(
         }
     }
 
+    /**
+     * Lightweight, 100% offline handwriting recognition for background search indexing.
+     * Never triggers network downloads — only runs when the on-device ML Kit Digital Ink model
+     * is already downloaded, returning top text candidates off the main thread.
+     */
+    suspend fun recognizeHandwritingForSearch(strokes: List<TimedInkStroke>): List<String> {
+        if (strokes.isEmpty()) return emptyList()
+        return try {
+            if (_modelStatus.value != MathModelStatus.Ready) {
+                refreshModelStatus()
+                if (_modelStatus.value != MathModelStatus.Ready) {
+                    return emptyList()
+                }
+            }
+            withContext(ioDispatcher) {
+                recognizeClusterWithMlKit(strokes)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .take(3)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     suspend fun recognizeAndEvaluate(
         strokes: List<TimedInkStroke>,
         angleMode: MathAngleMode,

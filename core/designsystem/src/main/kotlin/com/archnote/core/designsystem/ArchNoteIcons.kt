@@ -988,4 +988,82 @@ object ArchNoteIcons {
             }
         }
     }
+
+    val Search: ImageVector by lazy {
+        icon("Search") {
+            strokePath {
+                moveTo(11f, 4f)
+                arcTo(7f, 7f, 0f, isMoreThanHalf = true, isPositiveArc = true, 10.99f, 4f)
+                moveTo(16.2f, 16.2f)
+                lineTo(20.5f, 20.5f)
+            }
+        }
+    }
+
+    val StarOutline: ImageVector by lazy {
+        icon("StarOutline") {
+            strokePath {
+                moveTo(12f, 3.2f)
+                lineTo(14.7f, 8.7f)
+                lineTo(20.8f, 9.6f)
+                lineTo(16.4f, 13.9f)
+                lineTo(17.4f, 20f)
+                lineTo(12f, 17.1f)
+                lineTo(6.6f, 20f)
+                lineTo(7.6f, 13.9f)
+                lineTo(3.2f, 9.6f)
+                lineTo(9.3f, 8.7f)
+                close()
+            }
+        }
+    }
+
+    val StarFilled: ImageVector by lazy {
+        icon("StarFilled") {
+            path(fill = strokeBrush, stroke = strokeBrush, strokeLineWidth = 1.2f, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(12f, 3.2f)
+                lineTo(14.7f, 8.7f)
+                lineTo(20.8f, 9.6f)
+                lineTo(16.4f, 13.9f)
+                lineTo(17.4f, 20f)
+                lineTo(12f, 17.1f)
+                lineTo(6.6f, 20f)
+                lineTo(7.6f, 13.9f)
+                lineTo(3.2f, 9.6f)
+                lineTo(9.3f, 8.7f)
+                close()
+            }
+        }
+    }
+
+    val Folder: ImageVector by lazy {
+        icon("Folder") {
+            strokePath {
+                moveTo(3f, 7f)
+                verticalLineTo(18f)
+                quadTo(3f, 19.5f, 4.5f, 19.5f)
+                horizontalLineTo(19.5f)
+                quadTo(21f, 19.5f, 21f, 18f)
+                verticalLineTo(9.5f)
+                quadTo(21f, 8f, 19.5f, 8f)
+                horizontalLineTo(12f)
+                lineTo(10f, 5.5f)
+                horizontalLineTo(4.5f)
+                quadTo(3f, 5.5f, 3f, 7f)
+                close()
+            }
+        }
+    }
+
+    val Restore: ImageVector by lazy {
+        icon("Restore") {
+            strokePath {
+                moveTo(4f, 12f)
+                arcTo(8f, 8f, 0f, isMoreThanHalf = true, isPositiveArc = true, 6.4f, 17.7f)
+                moveTo(4f, 7f)
+                verticalLineTo(12f)
+                horizontalLineTo(9f)
+            }
+        }
+    }
 }

@@ -329,6 +329,7 @@ data class Subject(
     val defaultTemplate: TemplateType,
     val isInbox: Boolean,
     val sortOrder: Int,
+    val parentId: String? = null,
 )
 
 data class Notebook(
@@ -343,6 +344,8 @@ data class Notebook(
     val sourcePdfId: String? = null,
     val isQuickNote: Boolean,
     val isArchived: Boolean,
+    val isFavorite: Boolean = false,
+    val deletedAt: Long? = null,
     val createdAt: Long,
     val updatedAt: Long,
     val lastOpenedAt: Long,

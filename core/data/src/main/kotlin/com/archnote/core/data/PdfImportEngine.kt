@@ -51,6 +51,7 @@ class PdfImportEngine @Inject constructor(
     private val notebookDao: NotebookDao,
     private val pageDao: PageDao,
     private val subjectDao: SubjectDao,
+    private val searchIndexEngine: SearchIndexEngine,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val clock: Clock,
 ) {
@@ -217,6 +218,30 @@ class PdfImportEngine @Inject constructor(
             }
             pageEntities.chunked(200).forEach { chunk ->
                 pageDao.upsertAll(chunk)
+            }
+
+            onProgress("Indexing PDF text for offline search…")
+            runCatching {
+                val domainPages = pageEntities.map { e ->
+                    com.archnote.core.model.Page(
+                        id = e.id,
+                        notebookId = e.notebookId,
+                        position = e.position,
+                        template = marginTemplate,
+                        paperOverride = null,
+                        widthUnits = e.widthUnits,
+                        heightUnits = e.heightUnits,
+                        pdfId = e.pdfId,
+                        pdfAssetPath = e.pdfAssetPath,
+                        pdfPageIndex = e.pdfPageIndex,
+                        marginRightUnits = e.marginRightUnits,
+                        marginBottomUnits = e.marginBottomUnits,
+                        contentVersion = e.contentVersion,
+                        createdAt = e.createdAt,
+                        updatedAt = e.updatedAt,
+                    )
+                }
+                searchIndexEngine.indexPdfPages(targetFile.absolutePath, domainPages)
             }
 
             PdfImportResult(

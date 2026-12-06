@@ -3,7 +3,9 @@ package com.archnote.core.domain
 import com.archnote.core.model.AppSettings
 import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.EraserSize
+import com.archnote.core.model.GlobalSearchResults
 import com.archnote.core.model.Handedness
+import com.archnote.core.model.InDocumentSearchHit
 import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.MathModelStatus
@@ -32,10 +34,14 @@ import kotlinx.coroutines.flow.StateFlow
 interface NotebookRepository {
     fun observeSubjects(): Flow<List<Subject>>
     fun observeNotebooks(subjectId: String?): Flow<List<Notebook>>
+    fun observeTrashedNotebooks(): Flow<List<Notebook>>
     fun observeNotebook(notebookId: String): Flow<Notebook?>
     fun observePages(notebookId: String): Flow<List<Page>>
     suspend fun getNotebook(notebookId: String): Notebook?
     suspend fun getPages(notebookId: String): List<Page>
+    suspend fun createSubject(name: String, colorArgb: Int, parentId: String? = null): Subject
+    suspend fun renameSubject(subjectId: String, newName: String, colorArgb: Int? = null)
+    suspend fun deleteSubject(subjectId: String)
     suspend fun createNotebook(
         subjectId: String,
         title: String,
@@ -45,6 +51,12 @@ interface NotebookRepository {
         isQuickNote: Boolean = false,
     ): Notebook
     suspend fun renameNotebook(notebookId: String, newTitle: String)
+    suspend fun moveNotebookToSubject(notebookId: String, subjectId: String)
+    suspend fun toggleNotebookFavorite(notebookId: String, isFavorite: Boolean)
+    suspend fun moveNotebookToTrash(notebookId: String)
+    suspend fun restoreNotebookFromTrash(notebookId: String)
+    suspend fun permanentlyDeleteNotebook(notebookId: String)
+    suspend fun emptyTrash()
     suspend fun deleteNotebook(notebookId: String)
     suspend fun updateNotebookPaper(notebookId: String, paperType: PaperType)
     suspend fun updateNotebookMode(notebookId: String, mode: WorkspaceMode)
@@ -76,6 +88,31 @@ interface NotebookRepository {
     suspend fun addOutlineEntry(notebookId: String, pageId: String, title: String): OutlineEntry
     suspend fun deleteOutlineEntry(entryId: String)
     suspend fun ensureSeeded(): String
+}
+
+interface SearchRepository {
+    suspend fun indexPageTextSources(
+        pageId: String,
+        textBoxContents: List<String>,
+        stickyNoteContents: List<String>,
+        outlineTitles: List<String>,
+        contentVersion: Long,
+    )
+
+    suspend fun indexPageHandwriting(
+        pageId: String,
+        recognizedLines: List<String>,
+        languageTag: String?,
+        contentVersion: Long,
+    )
+
+    suspend fun indexPdfPages(
+        pdfAbsolutePath: String,
+        pages: List<Page>,
+    )
+
+    suspend fun searchGlobal(query: String): GlobalSearchResults
+    suspend fun searchInNotebook(notebookId: String, query: String): List<InDocumentSearchHit>
 }
 
 interface PageRepository {

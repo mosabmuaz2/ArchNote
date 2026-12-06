@@ -1294,6 +1294,11 @@ private fun EditorChromeOverlay(
                 onOpenBookmarksOutline = {
                     chromeHolder.toggleSurface(TransientSurface.BookmarksOutline)
                 },
+                onToggleDocumentSearch = {
+                    chromeHolder.onChromeInteraction()
+                    chromeHolder.dismissSurface()
+                    viewModel.toggleDocumentSearch()
+                },
                 onToggleWritingLock = {
                     chromeHolder.onChromeInteraction()
                     chromeHolder.dismissSurface()
@@ -1315,6 +1320,124 @@ private fun EditorChromeOverlay(
         val dockClearance = ArchNoteSpacing.dockThickness + ArchNoteSpacing.space6 + ArchNoteSpacing.popoverGap
         val topBarClearance = combinedTopChromeHeight + ArchNoteSpacing.space2 + ArchNoteSpacing.popoverGap
         val edgeMargin = ArchNoteSpacing.space4
+
+        // Floating In-Document Search Bar (Phase 6A — zero-overlap below top bar, stylus + finger friendly)
+        if (state.isDocumentSearchVisible && !state.isWritingLockActive) {
+            val colors = LocalArchNoteColors.current
+            val hits = state.documentSearchHits
+            val curHit = hits.getOrNull(state.documentSearchCurrentIndex)
+            ArchNoteGlassSurface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = topBarClearance, start = 16.dp, end = 16.dp)
+                    .widthIn(max = 540.dp)
+                    .registerChromeBounds(chromeBoundsRegistry, "doc_search_bar"),
+                shape = RoundedCornerShape(ArchNoteRadius.radiusMd),
+                surfaceColor = colors.surfacePopover,
+                elevation = 10.dp,
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = ArchNoteIcons.Search,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        androidx.compose.material3.OutlinedTextField(
+                            value = state.documentSearchQuery,
+                            onValueChange = viewModel::updateDocumentSearchQuery,
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            placeholder = {
+                                Text(
+                                    "Search in this notebook…",
+                                    style = ArchNoteTypography.bodyMedium,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            },
+                        )
+                        val countLabel = if (state.documentSearchQuery.isBlank()) {
+                            ""
+                        } else if (hits.isEmpty()) {
+                            "0 / 0"
+                        } else {
+                            "${state.documentSearchCurrentIndex + 1} / ${hits.size}"
+                        }
+                        if (countLabel.isNotEmpty()) {
+                            Text(
+                                text = countLabel,
+                                style = ArchNoteTypography.labelMedium,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                        androidx.compose.material3.IconButton(
+                            onClick = viewModel::previousDocumentSearchHit,
+                            enabled = hits.isNotEmpty(),
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = ArchNoteIcons.ArrowUp,
+                                contentDescription = "Previous match",
+                                tint = if (hits.isNotEmpty()) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.4f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        androidx.compose.material3.IconButton(
+                            onClick = viewModel::nextDocumentSearchHit,
+                            enabled = hits.isNotEmpty(),
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = ArchNoteIcons.ArrowDown,
+                                contentDescription = "Next match",
+                                tint = if (hits.isNotEmpty()) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.4f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        androidx.compose.material3.IconButton(
+                            onClick = viewModel::closeDocumentSearch,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = ArchNoteIcons.Close,
+                                contentDescription = "Close search",
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    if (curHit != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Page ${curHit.pageIndex + 1} · ${curHit.source.badgeLabel}",
+                                style = ArchNoteTypography.labelSmall,
+                                color = colors.primary,
+                            )
+                            Text(
+                                text = curHit.snippet,
+                                style = ArchNoteTypography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         val safeLeft = if (effectiveAnchor == DockAnchor.LEFT) dockClearance else edgeMargin
         val safeRight = if (effectiveAnchor == DockAnchor.RIGHT) dockClearance else edgeMargin

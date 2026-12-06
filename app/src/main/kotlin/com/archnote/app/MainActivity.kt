@@ -25,7 +25,7 @@ class ArchNoteApplication : Application()
 data object LibraryRoute
 
 @Serializable
-data class EditorRoute(val notebookId: String)
+data class EditorRoute(val notebookId: String, val initialPageIndex: Int = -1)
 
 @Serializable
 data object SettingsRoute
@@ -71,6 +71,9 @@ private fun ArchNoteNavRoot() {
             LibraryScreen(
                 onOpenNotebook = { notebookId ->
                     navController.navigate(EditorRoute(notebookId))
+                },
+                onOpenNotebookAtPage = { notebookId, pageIndex ->
+                    navController.navigate(EditorRoute(notebookId, pageIndex))
                 },
                 onOpenSettings = {
                     navController.navigate(SettingsRoute)

@@ -15,6 +15,7 @@ import com.archnote.core.domain.PageClipboardStore
 import com.archnote.core.domain.PageRepository
 import com.archnote.core.domain.PdfRepository
 import com.archnote.core.domain.PenSlotRepository
+import com.archnote.core.domain.SearchRepository
 import com.archnote.core.domain.SettingsRepository
 import com.archnote.core.ink.AppTextureBitmapStore
 import com.archnote.core.ink.BrushRegistry
@@ -73,6 +74,10 @@ abstract class DataBindingsModule {
     @Binds
     @Singleton
     abstract fun bindPdfRepository(impl: PdfRepositoryImpl): PdfRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindSearchRepository(impl: SearchIndexEngine): SearchRepository
 }
 
 @Module

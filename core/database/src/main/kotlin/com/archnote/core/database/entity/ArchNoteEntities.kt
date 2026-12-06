@@ -20,6 +20,7 @@ data class SubjectEntity(
     @ColumnInfo(name = "language_hints") val languageHints: String,
     @ColumnInfo(name = "is_inbox") val isInbox: Boolean,
     @ColumnInfo(name = "sort_order") val sortOrder: Int,
+    @ColumnInfo(name = "parent_id", defaultValue = "NULL") val parentId: String? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
 )
@@ -41,6 +42,8 @@ data class NotebookEntity(
     @ColumnInfo(name = "source_pdf_id") val sourcePdfId: String?,
     @ColumnInfo(name = "is_quick_note") val isQuickNote: Boolean,
     @ColumnInfo(name = "is_archived") val isArchived: Boolean,
+    @ColumnInfo(name = "is_favorite", defaultValue = "0") val isFavorite: Boolean = false,
+    @ColumnInfo(name = "deleted_at", defaultValue = "NULL") val deletedAt: Long? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
     @ColumnInfo(name = "last_opened_at") val lastOpenedAt: Long,
