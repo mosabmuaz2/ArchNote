@@ -1,5 +1,6 @@
 # Gradle & build outputs
 .gradle/
+.kotlin/
 build/
 **/build/
 
@@ -16,6 +17,7 @@ local.properties
 .cxx/
 .externalNativeBuild/
 captures/
+*.hprof
 
 # Android packaging & signing artifacts
 *.apk
@@ -26,6 +28,10 @@ captures/
 *.jks
 signing/
 keystore.properties
+
+# Personal backups & private PDF lecture files
+*.archnote.zip
+*.pdf
 
 # OS-generated files
 .DS_Store
