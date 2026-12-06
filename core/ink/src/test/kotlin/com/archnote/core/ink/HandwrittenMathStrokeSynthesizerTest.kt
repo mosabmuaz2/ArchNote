@@ -168,4 +168,42 @@ class HandwrittenMathStrokeSynthesizerTest {
         assertThat(directHits).isNotEmpty()
         assertThat(directHits.size).isAtLeast(3)
     }
+
+    @Test
+    fun symbolicCalculusOutputsGenerateValidErasableStrokesWithElevatedSuperscripts() {
+        val style = HandwritingLineStyle(
+            startX = 620f,
+            baselineY = 400f,
+            capHeightUnits = 80f,
+            slantDeg = 4f,
+            placementSeed = 99L,
+        )
+
+        // 1. Symbolic derivative "3x^2 + 4x"
+        val derivBatches = HandwrittenMathStrokeSynthesizer.synthesizePointBatches("3x^2 + 4x", style)
+        assertThat(derivBatches).isNotEmpty()
+        // Literal '^' must NOT be emitted
+        assertThat(derivBatches.none { it.character == '^' }).isTrue()
+        val digit3 = derivBatches.first { it.character == '3' }
+        val sup2 = derivBatches.first { it.character == '2' }
+        // Superscript '2' must be visually elevated and smaller than baseline '3'
+        assertThat(sup2.bounds.centerY).isLessThan(digit3.bounds.centerY - style.capHeightUnits * 0.25f)
+        assertThat(sup2.bounds.height).isLessThan(digit3.bounds.height * 0.75f)
+
+        // 2. Indefinite integral "x^3 + C"
+        val intBatches = HandwrittenMathStrokeSynthesizer.synthesizePointBatches("x^3 + C", style)
+        assertThat(intBatches).isNotEmpty()
+        assertThat(intBatches.none { it.character == '^' }).isTrue()
+        assertThat(intBatches.any { it.character == 'C' }).isTrue()
+        val xBatch = intBatches.first { it.character == 'x' }
+        val sup3 = intBatches.first { it.character == '3' }
+        assertThat(sup3.bounds.bottom).isLessThan(xBatch.bounds.bottom - style.capHeightUnits * 0.30f)
+
+        // 3. All required symbolic letters & parens render cleanly
+        val trigBatches = HandwrittenMathStrokeSynthesizer.synthesizePointBatches("sin(x) + cos(t) + ln(a) + d", style)
+        val renderedChars = trigBatches.map { it.character }.toSet()
+        for (expected in listOf('s', 'i', 'n', '(', 'x', ')', 'c', 'o', 't', 'l', 'a', 'd')) {
+            assertThat(renderedChars).contains(expected)
+        }
+    }
 }

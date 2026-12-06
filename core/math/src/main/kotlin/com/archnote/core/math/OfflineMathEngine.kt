@@ -173,12 +173,25 @@ class OfflineMathEngine @Inject constructor(
             }
 
             withContext(ioDispatcher) {
-                val inkAndContext = buildInkAndContext(strokes)
-                    ?: return@withContext MathRecognitionOutcome.NoValidExpression
-                val (ink, recognitionContext) = inkAndContext
+                val has2D = Math2DLayoutParser.has2DStructure(strokes)
+                if (has2D) {
+                    val spatialCandidates = Math2DLayoutParser.parseToExpressionCandidates(strokes) { cluster ->
+                        recognizeClusterWithMlKit(cluster)
+                    }
+                    if (spatialCandidates.isNotEmpty()) {
+                        val spatialOutcome = evaluateRecognizedCandidates(
+                            candidates = spatialCandidates,
+                            angleMode = angleMode,
+                            requireOperator = requireOperator,
+                        )
+                        if (spatialOutcome is MathRecognitionOutcome.Success) {
+                            return@withContext spatialOutcome
+                        }
+                    }
+                }
 
-                val recognitionResult = recognizer.recognize(ink, recognitionContext).awaitTask()
-                val candidates = recognitionResult.candidates.map { it.text }
+                val candidates = recognizeClusterWithMlKit(strokes)
+                if (candidates.isEmpty()) return@withContext MathRecognitionOutcome.NoValidExpression
                 evaluateRecognizedCandidates(
                     candidates = candidates,
                     angleMode = angleMode,
@@ -237,12 +250,26 @@ class OfflineMathEngine @Inject constructor(
                     }
                 }
 
-                val inkAndContext = buildInkAndContext(strokes)
-                    ?: return@withContext MathRecognitionOutcome.NoValidExpression
-                val (ink, recognitionContext) = inkAndContext
+                val has2D = Math2DLayoutParser.has2DStructure(strokes)
+                if (has2D) {
+                    val spatialCandidates = Math2DLayoutParser.parseToExpressionCandidates(strokes) { cluster ->
+                        recognizeClusterWithMlKit(cluster)
+                    }
+                    if (spatialCandidates.isNotEmpty()) {
+                        val spatialOutcome = evaluateRecognizedCandidatesForPage(
+                            pageId = pageId,
+                            candidates = spatialCandidates,
+                            angleMode = angleMode,
+                            requireOperator = requireOperator,
+                        )
+                        if (spatialOutcome is MathRecognitionOutcome.Success) {
+                            return@withContext spatialOutcome
+                        }
+                    }
+                }
 
-                val recognitionResult = recognizer.recognize(ink, recognitionContext).awaitTask()
-                val candidates = recognitionResult.candidates.map { it.text }
+                val candidates = recognizeClusterWithMlKit(strokes)
+                if (candidates.isEmpty()) return@withContext MathRecognitionOutcome.NoValidExpression
                 evaluateRecognizedCandidatesForPage(
                     pageId = pageId,
                     candidates = candidates,
@@ -300,6 +327,13 @@ class OfflineMathEngine @Inject constructor(
     } catch (t: Throwable) {
         safeLogError("evaluateRecognizedCandidatesForPage failed", t)
         MathRecognitionOutcome.Error("Evaluation failed")
+    }
+
+    private suspend fun recognizeClusterWithMlKit(cluster: List<TimedInkStroke>): List<String> {
+        val inkAndContext = buildInkAndContext(cluster) ?: return emptyList()
+        val (ink, recognitionContext) = inkAndContext
+        val recognitionResult = recognizer.recognize(ink, recognitionContext).awaitTask()
+        return recognitionResult.candidates.map { it.text }
     }
 
     internal fun buildInkAndContext(strokes: List<TimedInkStroke>): Pair<Ink, RecognitionContext>? {

@@ -16,6 +16,7 @@ data class MathEvalResult(
     val angleMode: MathAngleMode,
     val boundVariable: VariableBinding? = null,
     val usedVariables: List<VariableBinding> = emptyList(),
+    val isSymbolic: Boolean = false,
 )
 
 /**
@@ -37,6 +38,18 @@ class OfflineMathEvaluator @Inject constructor() {
         requireOperator: Boolean = false,
     ): MathEvalResult? {
         return try {
+            SymbolicCalculusEngine.trySolve(rawExpression)?.let { sym ->
+                return MathEvalResult(
+                    rawExpression = rawExpression,
+                    sanitizedExpression = rawExpression.trim(),
+                    displayPreview = sym.displayPreview,
+                    value = sym.numericValue ?: Double.NaN,
+                    formattedResult = sym.formattedResult,
+                    angleMode = angleMode,
+                    isSymbolic = sym.numericValue == null,
+                )
+            }
+
             val sanitized = MathExpressionSanitizer.sanitize(rawExpression)
             if (sanitized.isBlank()) return null
             if (requireOperator && !MathExpressionSanitizer.isNonTrivialMathExpression(sanitized)) {
@@ -89,6 +102,18 @@ class OfflineMathEvaluator @Inject constructor() {
         autoRegisterAssignment: Boolean = true,
     ): MathEvalResult? {
         return try {
+            SymbolicCalculusEngine.trySolve(rawExpression)?.let { sym ->
+                return MathEvalResult(
+                    rawExpression = rawExpression,
+                    sanitizedExpression = rawExpression.trim(),
+                    displayPreview = sym.displayPreview,
+                    value = sym.numericValue ?: Double.NaN,
+                    formattedResult = sym.formattedResult,
+                    angleMode = angleMode,
+                    isSymbolic = sym.numericValue == null,
+                )
+            }
+
             val assignment = registry.parseAssignment(rawExpression)
             if (assignment != null) {
                 val rhsSanitized = MathExpressionSanitizer.sanitize(assignment.rhsExpression)

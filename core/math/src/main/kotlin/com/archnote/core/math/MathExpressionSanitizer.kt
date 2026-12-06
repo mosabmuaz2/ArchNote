@@ -54,7 +54,13 @@ object MathExpressionSanitizer {
     private val INVERSE_SIN_REGEX = Regex("arcsin|sin\\s*\\^\\s*\\(?-1\\)?", RegexOption.IGNORE_CASE)
     private val INVERSE_COS_REGEX = Regex("arccos|cos\\s*\\^\\s*\\(?-1\\)?", RegexOption.IGNORE_CASE)
     private val INVERSE_TAN_REGEX = Regex("arctan|tan\\s*\\^\\s*\\(?-1\\)?", RegexOption.IGNORE_CASE)
-    private val FUNCTION_OR_CONST_REGEX = Regex("\\b(?:asin|acos|atan|sin|cos|tan|sqrt|log10|ln|abs|pi)\\b")
+    private val FUNCTION_OR_CONST_REGEX = Regex("\\b(?:asin|acos|atan|sin|cos|tan|sqrt|log10|ln|abs|pi|int|der)\\b")
+    private val DEFINITE_INTEGRAL_REGEX = Regex(
+        "^∫_\\s*(?:\\{([^}]+)\\}|\\(([^)]+)\\)|([^\\s^]+))\\s*\\^\\s*(?:\\{([^}]+)\\}|\\(([^)]+)\\)|([^\\s]+))\\s+(.+)$",
+    )
+    private val INT_CALL_REGEX = Regex("^int\\s*\\((.+)\\)$", RegexOption.IGNORE_CASE)
+    private val DER_CALL_REGEX = Regex("^der\\s*\\((.+)\\)$", RegexOption.IGNORE_CASE)
+    private val ABS_BAR_REGEX = Regex("\\|([^|]+)\\|")
 
     fun sanitize(raw: String): String {
         var s = raw.trim()
@@ -74,6 +80,58 @@ object MathExpressionSanitizer {
         s = s.trimEnd('=', '≈', '→', ' ')
         if (s.endsWith("->")) s = s.dropLast(2).trim()
         if (s.isEmpty()) return ""
+
+        // Definite integral shorthand: ∫_a^b f(x) dx -> int(f(x), x, a, b)
+        DEFINITE_INTEGRAL_REGEX.matchEntire(s)?.let { m ->
+            val lowerRaw = m.groupValues[1].ifEmpty { m.groupValues[2].ifEmpty { m.groupValues[3] } }
+            val upperRaw = m.groupValues[4].ifEmpty { m.groupValues[5].ifEmpty { m.groupValues[6] } }
+            val bodyRaw = m.groupValues[7]
+            val (integrandRaw, diffVar) = Math2DLayoutParser.splitDifferential(bodyRaw)
+            if (integrandRaw.isNotBlank()) {
+                val sanIntegrand = sanitizeWithBoundVariable(integrandRaw, diffVar)
+                val sanLower = sanitize(lowerRaw)
+                val sanUpper = sanitize(upperRaw)
+                if (sanIntegrand.isNotBlank() && sanLower.isNotBlank() && sanUpper.isNotBlank()) {
+                    return "int($sanIntegrand,$diffVar,$sanLower,$sanUpper)"
+                }
+            }
+        }
+
+        // Preserve top-level argument commas in mXparser calculus calls: int(f, x, a, b) & der(f, x, x0)
+        INT_CALL_REGEX.matchEntire(s)?.let { m ->
+            val args = SymbolicCalculusEngine.splitTopLevelArgs(m.groupValues[1])
+            if (args.size == 4) {
+                val v = args[1].trim()
+                if (v.length == 1 && v[0].isLetter()) {
+                    val sanBody = sanitizeWithBoundVariable(args[0], v)
+                    val sanA = sanitize(args[2])
+                    val sanB = sanitize(args[3])
+                    if (sanBody.isNotBlank() && sanA.isNotBlank() && sanB.isNotBlank()) {
+                        return "int($sanBody,$v,$sanA,$sanB)"
+                    }
+                }
+            }
+        }
+        DER_CALL_REGEX.matchEntire(s)?.let { m ->
+            val args = SymbolicCalculusEngine.splitTopLevelArgs(m.groupValues[1])
+            if (args.size == 3) {
+                val v = args[1].trim()
+                if (v.length == 1 && v[0].isLetter()) {
+                    val sanBody = sanitizeWithBoundVariable(args[0], v)
+                    val sanX0 = sanitize(args[2])
+                    if (sanBody.isNotBlank() && sanX0.isNotBlank()) {
+                        return "der($sanBody,$v,$sanX0)"
+                    }
+                }
+            }
+        }
+
+        // Convert absolute value bars |expr| -> abs(expr)
+        var absPrev: String
+        do {
+            absPrev = s
+            s = ABS_BAR_REGEX.replace(s, "abs($1)")
+        } while (s != absPrev)
 
         // Strip degree markers before normalizing functions
         s = s.replace("°", "")
@@ -160,6 +218,37 @@ object MathExpressionSanitizer {
         }
 
         return s
+    }
+
+    private fun sanitizeWithBoundVariable(expr: String, variable: String): String {
+        val base = sanitize(expr)
+        if (base.isEmpty() || variable.length != 1) return base
+        val v = variable[0]
+        val out = StringBuilder(base.length + 4)
+        for (i in base.indices) {
+            val ch = base[i]
+            val isStandaloneVar = ch == v &&
+                (i == 0 || !base[i - 1].isLetter()) &&
+                (i == base.lastIndex || !base[i + 1].isLetter())
+            if (isStandaloneVar) {
+                if (out.isNotEmpty()) {
+                    val prev = out[out.length - 1]
+                    if (prev.isDigit() || prev == ')') {
+                        out.append('*')
+                    }
+                }
+                out.append(ch)
+                if (i + 1 < base.length) {
+                    val next = base[i + 1]
+                    if (next.isDigit() || next == '(') {
+                        out.append('*')
+                    }
+                }
+            } else {
+                out.append(ch)
+            }
+        }
+        return out.toString()
     }
 
     /**

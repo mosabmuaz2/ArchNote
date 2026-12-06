@@ -71,6 +71,21 @@ object HandwrittenMathStrokeSynthesizer {
         val strokes: List<List<NormPt>>,
     )
 
+    private data class RenderToken(
+        val ch: Char,
+        val originalIndex: Int,
+        val isSuperscript: Boolean,
+    )
+
+    private const val SUPERSCRIPT_SCALE = 0.58f
+    private const val SUPERSCRIPT_BASELINE_LIFT = 0.48f
+
+    private val UNICODE_SUPERSCRIPT_MAP = mapOf(
+        '⁰' to '0', '¹' to '1', '²' to '2', '³' to '3', '⁴' to '4',
+        '⁵' to '5', '⁶' to '6', '⁷' to '7', '⁸' to '8', '⁹' to '9',
+        '⁻' to '-', '⁺' to '+',
+    )
+
     /**
      * Analyzes the user's `androidx.ink` equation strokes to extract cap height, baseline Y,
      * average slant angle, and inline answer start X directly to the right of [equalsBounds].
@@ -179,8 +194,11 @@ object HandwrittenMathStrokeSynthesizer {
         val capH = style.capHeightUnits.coerceIn(MIN_CAP_HEIGHT_UNITS, MAX_CAP_HEIGHT_UNITS)
         val baseSlantDeg = style.slantDeg.coerceIn(MIN_SLANT_DEG, MAX_SLANT_DEG)
 
+        val tokens = parseRenderTokens(cleaned)
+        if (tokens.isEmpty()) return emptyList()
+
         // Measure total width so we can wrap cleanly below '=' only if truly out of horizontal space
-        val estimatedTotalWidth = measureTextWidth(cleaned, capH)
+        val estimatedTotalWidth = measureTokensWidth(tokens, capH)
         val fitsOnSameLine = (style.startX + estimatedTotalWidth) <= (pageWidthUnits - 20f)
         var cursorX = if (fitsOnSameLine) {
             style.startX
@@ -193,16 +211,26 @@ object HandwrittenMathStrokeSynthesizer {
             (style.baselineY + capH * 1.35f).coerceAtMost((pageHeightUnits - 24f).coerceAtLeast(capH + 20f))
         }
 
-        val result = ArrayList<SynthesizedStrokeBatch>(cleaned.length * 2)
-        val letterSpacing = capH * 0.11f
+        val result = ArrayList<SynthesizedStrokeBatch>(tokens.size * 2)
+        val baseLetterSpacing = capH * 0.11f
 
-        for (charIndex in cleaned.indices) {
-            val ch = cleaned[charIndex]
+        for (token in tokens) {
+            val ch = token.ch
+            val charIndex = token.originalIndex
             if (ch == ' ') {
-                cursorX += capH * 0.34f
+                cursorX += if (token.isSuperscript) capH * 0.18f else capH * 0.34f
                 continue
             }
             val glyph = glyphFor(ch) ?: continue
+
+            val scale = if (token.isSuperscript) SUPERSCRIPT_SCALE else 1f
+            val tokenCapH = capH * scale
+            val tokenBaselineY = if (token.isSuperscript) {
+                lineBaselineY - capH * SUPERSCRIPT_BASELINE_LIFT
+            } else {
+                lineBaselineY
+            }
+            val letterSpacing = if (token.isSuperscript) tokenCapH * 0.08f else baseLetterSpacing
 
             // Deterministic per-character organic micro-variation so repeated digits ("11", "22") look hand-drawn
             val rng = DeterministicRng(
@@ -212,13 +240,13 @@ object HandwrittenMathStrokeSynthesizer {
             )
             val heightScale = 1f + rng.signedFloat() * 0.036f           // ±3.6% height jitter
             val widthScale = 1f + rng.signedFloat() * 0.030f            // ±3.0% width jitter
-            val baselineJitter = rng.signedFloat() * capH * 0.024f      // ±2.4% baseline jitter
+            val baselineJitter = rng.signedFloat() * tokenCapH * 0.024f // ±2.4% baseline jitter
             val slantJitterDeg = rng.signedFloat() * 1.8f               // ±1.8° slant jitter
-            val kerningJitter = rng.signedFloat() * capH * 0.025f       // ±2.5% kerning jitter
+            val kerningJitter = rng.signedFloat() * tokenCapH * 0.025f  // ±2.5% kerning jitter
 
-            val charCapH = capH * heightScale
-            val charW = capH * widthScale
-            val charBaselineY = lineBaselineY + baselineJitter
+            val charCapH = tokenCapH * heightScale
+            val charW = tokenCapH * widthScale
+            val charBaselineY = tokenBaselineY + baselineJitter
             val charTopY = charBaselineY - charCapH
             val slantTan = tan(Math.toRadians((baseSlantDeg + slantJitterDeg).toDouble())).toFloat()
 
@@ -227,8 +255,8 @@ object HandwrittenMathStrokeSynthesizer {
                 // Transform control points into world space with slant around baseline + tiny organic wobble
                 val worldCtrl = ArrayList<Point2D>(rawNormPts.size)
                 for ((ptIdx, np) in rawNormPts.withIndex()) {
-                    val wobbleX = rng.signedFloat() * capH * 0.014f
-                    val wobbleY = rng.signedFloat() * capH * 0.014f
+                    val wobbleX = rng.signedFloat() * tokenCapH * 0.014f
+                    val wobbleY = rng.signedFloat() * tokenCapH * 0.014f
                     val rawY = charTopY + np.y * charCapH + wobbleY
                     val rawX = cursorX + np.x * charW + wobbleX
                     // Forward italic slant: points above baseline lean right for positive slantDeg
@@ -238,7 +266,7 @@ object HandwrittenMathStrokeSynthesizer {
                     if (ptIdx == strokeIdx) rng.nextFloat()
                 }
 
-                val smoothPts = interpolateCatmullRom(worldCtrl, stepWorldUnits = (capH * 0.065f).coerceIn(2.5f, 5.5f))
+                val smoothPts = interpolateCatmullRom(worldCtrl, stepWorldUnits = (tokenCapH * 0.065f).coerceIn(2.0f, 5.5f))
                 if (smoothPts.size < 2) continue
 
                 val timedPts = applyOrganicPressureAndTiming(smoothPts, rng)
@@ -304,15 +332,72 @@ object HandwrittenMathStrokeSynthesizer {
     fun unionBounds(batches: List<SynthesizedStrokeBatch>): Rect2D? =
         Rect2D.unionOf(batches.map { it.bounds })
 
-    private fun measureTextWidth(text: String, capH: Float): Float {
-        var total = 0f
-        val spacing = capH * 0.11f
-        for (ch in text) {
-            if (ch == ' ') {
-                total += capH * 0.34f
+    private fun parseRenderTokens(text: String): List<RenderToken> {
+        val tokens = ArrayList<RenderToken>(text.length)
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == '^' && i + 1 < text.length) {
+                var j = i + 1
+                if (text[j] == '(') {
+                    var depth = 1
+                    var k = j + 1
+                    while (k < text.length && depth > 0) {
+                        if (text[k] == '(') depth++
+                        else if (text[k] == ')') depth--
+                        k++
+                    }
+                    if (depth == 0) {
+                        for (idx in (j + 1) until (k - 1)) {
+                            tokens.add(RenderToken(text[idx], idx, isSuperscript = true))
+                        }
+                        i = k
+                        continue
+                    }
+                }
+                if (text[j] == '-' || text[j] == '+') {
+                    tokens.add(RenderToken(text[j], j, isSuperscript = true))
+                    j++
+                }
+                if (j < text.length && text[j].isDigit()) {
+                    while (j < text.length && (text[j].isDigit() || text[j] == '.')) {
+                        tokens.add(RenderToken(text[j], j, isSuperscript = true))
+                        j++
+                    }
+                    i = j
+                    continue
+                }
+                if (j < text.length && text[j].isLetter()) {
+                    tokens.add(RenderToken(text[j], j, isSuperscript = true))
+                    i = j + 1
+                    continue
+                }
+                // Fallthrough: bare trailing '^' skipped
+                i++
+                continue
+            }
+            val mappedSup = UNICODE_SUPERSCRIPT_MAP[ch]
+            if (mappedSup != null) {
+                tokens.add(RenderToken(mappedSup, i, isSuperscript = true))
             } else {
-                val g = glyphFor(ch) ?: continue
-                total += g.advance * capH + spacing
+                tokens.add(RenderToken(ch, i, isSuperscript = false))
+            }
+            i++
+        }
+        return tokens
+    }
+
+    private fun measureTokensWidth(tokens: List<RenderToken>, capH: Float): Float {
+        var total = 0f
+        for (token in tokens) {
+            if (token.ch == ' ') {
+                total += if (token.isSuperscript) capH * 0.18f else capH * 0.34f
+            } else {
+                val g = glyphFor(token.ch) ?: continue
+                val scale = if (token.isSuperscript) SUPERSCRIPT_SCALE else 1f
+                val tCapH = capH * scale
+                val spacing = if (token.isSuperscript) tCapH * 0.08f else capH * 0.11f
+                total += g.advance * tCapH + spacing
             }
         }
         return total.coerceAtLeast(capH * 0.5f)
@@ -792,6 +877,134 @@ object HandwrittenMathStrokeSynthesizer {
             strokes = listOf(
                 listOf(p(0.15f, 0.40f), p(0.15f, 0.70f), p(0.15f, 0.99f)),
                 listOf(p(0.13f, 0.16f), p(0.18f, 0.17f), p(0.16f, 0.22f), p(0.12f, 0.20f)),
+            ),
+        ),
+        'x' to GlyphSpec(
+            advance = 0.58f,
+            strokes = listOf(
+                listOf(p(0.08f, 0.40f), p(0.28f, 0.68f), p(0.50f, 0.98f)),
+                listOf(p(0.49f, 0.40f), p(0.29f, 0.68f), p(0.08f, 0.98f)),
+            ),
+        ),
+        't' to GlyphSpec(
+            advance = 0.46f,
+            strokes = listOf(
+                listOf(p(0.24f, 0.12f), p(0.23f, 0.54f), p(0.24f, 0.90f), p(0.32f, 0.98f), p(0.42f, 0.94f)),
+                listOf(p(0.08f, 0.38f), p(0.24f, 0.37f), p(0.40f, 0.36f)),
+            ),
+        ),
+        'C' to GlyphSpec(
+            advance = 0.68f,
+            strokes = listOf(
+                listOf(
+                    p(0.58f, 0.18f), p(0.42f, 0.05f), p(0.20f, 0.14f), p(0.09f, 0.44f),
+                    p(0.11f, 0.78f), p(0.26f, 0.98f), p(0.46f, 0.96f), p(0.60f, 0.84f),
+                ),
+            ),
+        ),
+        's' to GlyphSpec(
+            advance = 0.54f,
+            strokes = listOf(
+                listOf(
+                    p(0.46f, 0.46f), p(0.32f, 0.38f), p(0.14f, 0.44f), p(0.13f, 0.58f),
+                    p(0.30f, 0.67f), p(0.47f, 0.76f), p(0.45f, 0.92f), p(0.28f, 0.99f),
+                    p(0.10f, 0.92f),
+                ),
+            ),
+        ),
+        'n' to GlyphSpec(
+            advance = 0.60f,
+            strokes = listOf(
+                listOf(
+                    p(0.12f, 0.40f), p(0.11f, 0.70f), p(0.11f, 0.98f),
+                    p(0.15f, 0.58f), p(0.30f, 0.40f), p(0.47f, 0.48f), p(0.50f, 0.74f), p(0.50f, 0.98f),
+                ),
+            ),
+        ),
+        'c' to GlyphSpec(
+            advance = 0.54f,
+            strokes = listOf(
+                listOf(
+                    p(0.48f, 0.48f), p(0.34f, 0.38f), p(0.16f, 0.46f), p(0.10f, 0.68f),
+                    p(0.16f, 0.92f), p(0.34f, 0.98f), p(0.49f, 0.90f),
+                ),
+            ),
+        ),
+        'o' to GlyphSpec(
+            advance = 0.58f,
+            strokes = listOf(
+                listOf(
+                    p(0.32f, 0.38f), p(0.14f, 0.48f), p(0.09f, 0.70f), p(0.16f, 0.92f),
+                    p(0.33f, 0.98f), p(0.48f, 0.88f), p(0.51f, 0.64f), p(0.44f, 0.44f),
+                    p(0.30f, 0.39f),
+                ),
+            ),
+        ),
+        'a' to GlyphSpec(
+            advance = 0.60f,
+            strokes = listOf(
+                listOf(
+                    p(0.46f, 0.48f), p(0.30f, 0.38f), p(0.13f, 0.48f), p(0.10f, 0.74f),
+                    p(0.18f, 0.95f), p(0.36f, 0.96f), p(0.48f, 0.76f), p(0.49f, 0.44f),
+                    p(0.49f, 0.74f), p(0.52f, 0.98f),
+                ),
+            ),
+        ),
+        'l' to GlyphSpec(
+            advance = 0.32f,
+            strokes = listOf(
+                listOf(p(0.16f, 0.05f), p(0.15f, 0.52f), p(0.16f, 0.92f), p(0.24f, 0.98f)),
+            ),
+        ),
+        'd' to GlyphSpec(
+            advance = 0.62f,
+            strokes = listOf(
+                listOf(
+                    p(0.48f, 0.50f), p(0.32f, 0.39f), p(0.14f, 0.49f), p(0.10f, 0.74f),
+                    p(0.18f, 0.95f), p(0.36f, 0.96f), p(0.48f, 0.76f),
+                    p(0.50f, 0.06f), p(0.49f, 0.52f), p(0.50f, 0.98f),
+                ),
+            ),
+        ),
+        'u' to GlyphSpec(
+            advance = 0.60f,
+            strokes = listOf(
+                listOf(
+                    p(0.12f, 0.40f), p(0.12f, 0.76f), p(0.20f, 0.96f), p(0.38f, 0.95f),
+                    p(0.48f, 0.76f), p(0.49f, 0.40f), p(0.49f, 0.74f), p(0.51f, 0.98f),
+                ),
+            ),
+        ),
+        'y' to GlyphSpec(
+            advance = 0.58f,
+            strokes = listOf(
+                listOf(p(0.10f, 0.40f), p(0.22f, 0.70f), p(0.32f, 0.92f)),
+                listOf(p(0.50f, 0.40f), p(0.36f, 0.76f), p(0.22f, 1.08f), p(0.12f, 1.20f)),
+            ),
+        ),
+        'q' to GlyphSpec(
+            advance = 0.60f,
+            strokes = listOf(
+                listOf(
+                    p(0.48f, 0.48f), p(0.32f, 0.38f), p(0.14f, 0.48f), p(0.11f, 0.74f),
+                    p(0.20f, 0.94f), p(0.38f, 0.94f), p(0.48f, 0.74f), p(0.49f, 0.42f),
+                    p(0.49f, 0.84f), p(0.49f, 1.22f),
+                ),
+            ),
+        ),
+        'r' to GlyphSpec(
+            advance = 0.46f,
+            strokes = listOf(
+                listOf(
+                    p(0.14f, 0.40f), p(0.14f, 0.70f), p(0.14f, 0.98f),
+                    p(0.16f, 0.60f), p(0.28f, 0.42f), p(0.42f, 0.42f),
+                ),
+            ),
+        ),
+        '|' to GlyphSpec(
+            advance = 0.28f,
+            strokes = listOf(
+                listOf(p(0.14f, 0.04f), p(0.14f, 0.52f), p(0.14f, 1.02f)),
             ),
         ),
     )
