@@ -1,10 +1,13 @@
 package com.archnote.core.ink
 
 import androidx.compose.ui.geometry.Offset
+import com.archnote.core.model.StampKind
+import com.archnote.core.model.StampParams
 import com.archnote.core.model.WorldUnits
 import com.archnote.core.sketch.Point2D
 import com.archnote.core.sketch.Rect2D
 import com.archnote.core.sketch.SketchGeometry
+import com.archnote.core.sketch.StampLibrary
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 
@@ -366,5 +369,128 @@ class PageViewportTransformTest {
             pageHeightUnits = WorldUnits.A4_HEIGHT_UNITS,
         )
         assertThat(camera.zoom).isWithin(0.0001f).of(lockedZoom)
+    }
+
+    @Test
+    fun textBoxScreenProjectionMatchesDryInkWorldToScreenWithinHalfPixelAcrossPanAndZoom() {
+        val densitiesXdpi = listOf(220f, 264f, 290f, 320f)
+        val zoomLevels = listOf(0.55f, 0.83f, 1.15f, 2.10f, 4.0f)
+        val panOffsets = listOf(
+            Offset(0f, 0f),
+            Offset(640f, 420f),
+            Offset(-1200f, -1850f),
+            Offset(-3200f, -4500f),
+        )
+        val wx = 420f
+        val wy = 680f
+        val boxW = 760f
+        val boxH = 140f
+
+        for (xdpi in densitiesXdpi) {
+            val pxPerUnit = xdpi / 254f
+            for (zoom in zoomLevels) {
+                for (pan in panOffsets) {
+                    val transform = PageViewportTransform(
+                        pageLeftPx = pan.x,
+                        pageTopPx = pan.y,
+                        pxPerUnit = pxPerUnit,
+                        zoom = zoom,
+                    )
+                    val camera = CameraState(
+                        pxPerUnit = pxPerUnit,
+                        initialZoom = zoom,
+                        initialPanX = pan.x,
+                        initialPanY = pan.y,
+                    )
+
+                    val projected = transform.projectTextBoxScreenRect(wx, wy, boxW, boxH)
+                    val expectedTl = transform.worldToScreen(wx, wy)
+                    val expectedBr = transform.worldToScreen(wx + boxW, wy + boxH)
+                    val camTl = camera.worldToScreen(wx, wy)
+
+                    assertThat(projected.left).isWithin(0.5f).of(expectedTl.x)
+                    assertThat(projected.top).isWithin(0.5f).of(expectedTl.y)
+                    assertThat(projected.right).isWithin(0.5f).of(expectedBr.x)
+                    assertThat(projected.bottom).isWithin(0.5f).of(expectedBr.y)
+                    assertThat(projected.left).isWithin(0.5f).of(camTl.x)
+                    assertThat(projected.top).isWithin(0.5f).of(camTl.y)
+                    assertThat(projected.width).isWithin(0.5f).of(boxW * transform.scale)
+                    assertThat(projected.height).isWithin(0.5f).of(boxH * transform.scale)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun axesAndMasslinieLabelsStayLockedToArrowTipsAcrossPanAndZoom() {
+        val anchor = Point2D(850f, 1320f)
+        val xLen = 320f
+        val yLen = 260f
+        val axesLabels = StampLibrary.worldLabels(
+            kind = StampKind.AXES,
+            anchor = anchor,
+            rotationDeg = 0f,
+            scale = 1f,
+            mirrored = false,
+            params = StampParams(xLengthUnits = xLen, yLengthUnits = yLen, showTicks = true),
+        )
+        val xLabel = axesLabels.first { it.text == "x" }
+        val yLabel = axesLabels.first { it.text == "y" }
+
+        // World offsets directly adjacent to X and Y arrowheads
+        assertThat(xLabel.position.x).isWithin(0.01f).of(anchor.x + xLen + 20f)
+        assertThat(xLabel.position.y).isWithin(0.01f).of(anchor.y + 24f)
+        assertThat(yLabel.position.x).isWithin(0.01f).of(anchor.x - 24f)
+        assertThat(yLabel.position.y).isWithin(0.01f).of(anchor.y - yLen - 14f)
+
+        val xTipWorld = Point2D(anchor.x + xLen, anchor.y)
+        val yTipWorld = Point2D(anchor.x, anchor.y - yLen)
+
+        val massLabels = StampLibrary.worldLabels(
+            kind = StampKind.MASSLINIE,
+            anchor = anchor,
+            rotationDeg = 0f,
+            scale = 1f,
+            mirrored = false,
+            params = StampParams(spanUnits = 500f),
+        )
+        assertThat(massLabels).hasSize(1)
+
+        val zoomLevels = listOf(0.55f, 0.83f, 1.15f, 2.10f, 4.0f)
+        val panOffsets = listOf(
+            Offset(0f, 0f),
+            Offset(640f, 420f),
+            Offset(-1200f, -1850f),
+            Offset(-3200f, -4500f),
+        )
+        val pxPerUnit = 290f / 254f
+
+        for (zoom in zoomLevels) {
+            for (pan in panOffsets) {
+                val transform = PageViewportTransform(
+                    pageLeftPx = pan.x,
+                    pageTopPx = pan.y,
+                    pxPerUnit = pxPerUnit,
+                    zoom = zoom,
+                )
+
+                for (lbl in axesLabels + massLabels) {
+                    val scr = transform.projectStampLabelScreen(lbl.position.x, lbl.position.y)
+                    val expected = transform.worldToScreen(lbl.position.x, lbl.position.y)
+                    assertThat(scr.x).isWithin(0.5f).of(expected.x)
+                    assertThat(scr.y).isWithin(0.5f).of(expected.y)
+                }
+
+                val xLabelScr = transform.projectStampLabelScreen(xLabel.position.x, xLabel.position.y)
+                val xTipScr = transform.worldToScreen(xTipWorld.x, xTipWorld.y)
+                assertThat(xLabelScr.x - xTipScr.x).isWithin(0.5f).of(20f * transform.scale)
+                assertThat(xLabelScr.y - xTipScr.y).isWithin(0.5f).of(24f * transform.scale)
+
+                val yLabelScr = transform.projectStampLabelScreen(yLabel.position.x, yLabel.position.y)
+                val yTipScr = transform.worldToScreen(yTipWorld.x, yTipWorld.y)
+                assertThat(yLabelScr.x - yTipScr.x).isWithin(0.5f).of(-24f * transform.scale)
+                assertThat(yLabelScr.y - yTipScr.y).isWithin(0.5f).of(-14f * transform.scale)
+            }
+        }
     }
 }

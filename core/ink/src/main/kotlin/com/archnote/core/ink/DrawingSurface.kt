@@ -303,6 +303,12 @@ fun DrawingSurface(
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
     }
+    val stampLabelBgPaint = remember {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            style = AndroidPaint.Style.FILL
+        }
+    }
+    val stampLabelBgRect = remember { AndroidRectF() }
 
     // High-frequency eraser cursor state read ONLY in draw scope (never triggers recomposition)
     val eraserCursorScreen = remember { mutableStateOf<Offset?>(null) }
@@ -582,55 +588,57 @@ fun DrawingSurface(
                     }
 
                     if (!hasDragOffset && fgImages.isEmpty()) {
-                        concat(worldToScreenMatrix)
-                        strokes.fastForEach { item ->
-                            if (item.layer == InkLayer.INK &&
-                                item.maxX >= cullMinX && item.minX <= cullMaxX &&
-                                item.maxY >= cullMinY && item.minY <= cullMaxY
-                            ) {
-                                if ((item.lineStyle == LineStyle.DASHED || item.lineStyle == LineStyle.DASH_DOT) &&
-                                    item.dashPolyline != null && item.dashPolyline.size >= 2
+                        withSave {
+                            concat(worldToScreenMatrix)
+                            strokes.fastForEach { item ->
+                                if (item.layer == InkLayer.INK &&
+                                    item.maxX >= cullMinX && item.minX <= cullMaxX &&
+                                    item.maxY >= cullMinY && item.minY <= cullMaxY
                                 ) {
-                                    drawDashedPolylineNative(
-                                        nativeCanvas = this,
-                                        pts = item.dashPolyline,
-                                        lineStyle = item.lineStyle,
-                                        strokeWidthUnits = item.strokeWidthUnits,
-                                        colorArgb = item.displayColorArgb,
-                                        dashPath = dashPath,
-                                        dashPaint = dashPaint,
-                                        cache = dashEffectCache,
-                                    )
-                                } else {
-                                    renderer.draw(
-                                        canvas = this,
-                                        stroke = item.displayStroke,
-                                        strokeToScreenTransform = worldToScreenMatrix,
-                                    )
+                                    if ((item.lineStyle == LineStyle.DASHED || item.lineStyle == LineStyle.DASH_DOT) &&
+                                        item.dashPolyline != null && item.dashPolyline.size >= 2
+                                    ) {
+                                        drawDashedPolylineNative(
+                                            nativeCanvas = this,
+                                            pts = item.dashPolyline,
+                                            lineStyle = item.lineStyle,
+                                            strokeWidthUnits = item.strokeWidthUnits,
+                                            colorArgb = item.displayColorArgb,
+                                            dashPath = dashPath,
+                                            dashPaint = dashPaint,
+                                            cache = dashEffectCache,
+                                        )
+                                    } else {
+                                        renderer.draw(
+                                            canvas = this,
+                                            stroke = item.displayStroke,
+                                            strokeToScreenTransform = worldToScreenMatrix,
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        pendingStrokes.fastForEach { pending ->
-                            if (pending.layer == InkLayer.INK) {
-                                if ((pending.lineStyle == LineStyle.DASHED || pending.lineStyle == LineStyle.DASH_DOT) &&
-                                    pending.dashPolyline != null && pending.dashPolyline.size >= 2
-                                ) {
-                                    drawDashedPolylineNative(
-                                        nativeCanvas = this,
-                                        pts = pending.dashPolyline,
-                                        lineStyle = pending.lineStyle,
-                                        strokeWidthUnits = pending.strokeWidthUnits,
-                                        colorArgb = pending.displayColorArgb,
-                                        dashPath = dashPath,
-                                        dashPaint = dashPaint,
-                                        cache = dashEffectCache,
-                                    )
-                                } else {
-                                    renderer.draw(
-                                        canvas = this,
-                                        stroke = pending.stroke,
-                                        strokeToScreenTransform = worldToScreenMatrix,
-                                    )
+                            pendingStrokes.fastForEach { pending ->
+                                if (pending.layer == InkLayer.INK) {
+                                    if ((pending.lineStyle == LineStyle.DASHED || pending.lineStyle == LineStyle.DASH_DOT) &&
+                                        pending.dashPolyline != null && pending.dashPolyline.size >= 2
+                                    ) {
+                                        drawDashedPolylineNative(
+                                            nativeCanvas = this,
+                                            pts = pending.dashPolyline,
+                                            lineStyle = pending.lineStyle,
+                                            strokeWidthUnits = pending.strokeWidthUnits,
+                                            colorArgb = pending.displayColorArgb,
+                                            dashPath = dashPath,
+                                            dashPaint = dashPaint,
+                                            cache = dashEffectCache,
+                                        )
+                                    } else {
+                                        renderer.draw(
+                                            canvas = this,
+                                            stroke = pending.stroke,
+                                            strokeToScreenTransform = worldToScreenMatrix,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -701,29 +709,41 @@ fun DrawingSurface(
                     }
 
                     // Layer 4b: Engineering stamp parametric labels (Maßlinie measurement, X-Y axis labels/ticks)
+                    // Drawn on untransformed screen-space nativeCanvas using single-projection worldToScreen!
                     if (stampLabels.isNotEmpty()) {
+                        val viewportTransform = cameraState.currentTransform(pageWidthUnits, pageHeightUnits)
+                        stampLabelBgPaint.color = archColors.primaryContainer.copy(alpha = 0.85f).toArgb()
                         stampLabels.fastForEach { label ->
                             val isSelectedStamp = label.stampId in selectedStrokeIds
-                            val lx = label.worldX + if (isSelectedStamp) lassoDragOffsetWorld.x else 0f
-                            val ly = label.worldY + if (isSelectedStamp) lassoDragOffsetWorld.y else 0f
+                            val dragX = if (isSelectedStamp) lassoDragOffsetWorld.x else 0f
+                            val dragY = if (isSelectedStamp) lassoDragOffsetWorld.y else 0f
+                            val lx = label.worldX + dragX
+                            val ly = label.worldY + dragY
                             if (lx in cullMinX..cullMaxX && ly in cullMinY..cullMaxY) {
-                                val scr = cameraState.worldToScreen(lx, ly)
-                                val textPx = (label.fontSizeUnits * scale).coerceIn(10f * density.density, 32f * density.density)
+                                val scr = viewportTransform.projectStampLabelScreen(
+                                    worldX = label.worldX,
+                                    worldY = label.worldY,
+                                    dragOffsetWorldX = dragX,
+                                    dragOffsetWorldY = dragY,
+                                )
+                                val textPx = (label.fontSizeUnits * scale).coerceIn(8f * density.density, 96f * density.density)
                                 stampLabelPaint.textSize = textPx
                                 stampLabelPaint.color = label.colorArgb
-                                nativeCanvas.withSave {
+                                withSave {
                                     translate(scr.x, scr.y)
                                     if (label.rotationDeg != 0f) rotate(label.rotationDeg)
                                     if (isSelectedStamp && label.isInteractiveLabel) {
                                         val tw = stampLabelPaint.measureText(label.text)
                                         val padH = 6f * density.density
                                         val padV = 3f * density.density
-                                        drawRoundRect(
-                                            color = archColors.primaryContainer.copy(alpha = 0.85f),
-                                            topLeft = Offset(-tw * 0.5f - padH, -textPx * 0.85f - padV),
-                                            size = Size(tw + 2f * padH, textPx * 1.15f + 2f * padV),
-                                            cornerRadius = CornerRadius(6f * density.density),
+                                        val radius = 6f * density.density
+                                        stampLabelBgRect.set(
+                                            -tw * 0.5f - padH,
+                                            -textPx * 0.85f - padV,
+                                            tw * 0.5f + padH,
+                                            textPx * 0.30f + padV,
                                         )
+                                        drawRoundRect(stampLabelBgRect, radius, radius, stampLabelBgPaint)
                                     }
                                     drawText(label.text, 0f, textPx * 0.15f, stampLabelPaint)
                                 }

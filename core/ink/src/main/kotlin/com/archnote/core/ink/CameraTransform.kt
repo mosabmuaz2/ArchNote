@@ -74,6 +74,32 @@ data class PageViewportTransform(
     }
 
     /**
+     * Projects a world-space text box origin and dimensions ONCE into exact screen pixels —
+     * single source of truth matching dry ink with zero density or double-pan parallax.
+     */
+    fun projectTextBoxScreenRect(
+        worldX: Float,
+        worldY: Float,
+        widthUnits: Float,
+        heightUnits: Float,
+    ): com.archnote.core.sketch.Rect2D {
+        val tl = worldToScreen(worldX, worldY)
+        val br = worldToScreen(worldX + widthUnits, worldY + heightUnits)
+        return com.archnote.core.sketch.Rect2D(tl.x, tl.y, br.x, br.y)
+    }
+
+    /**
+     * Projects a world-space engineering stamp label anchor (with optional live lasso drag offset)
+     * ONCE into exact screen pixels for drawing on an untransformed screen-space canvas.
+     */
+    fun projectStampLabelScreen(
+        worldX: Float,
+        worldY: Float,
+        dragOffsetWorldX: Float = 0f,
+        dragOffsetWorldY: Float = 0f,
+    ): Point2D = worldToScreen(worldX + dragOffsetWorldX, worldY + dragOffsetWorldY)
+
+    /**
      * Populates [out] with the affine transform mapping page world coordinates -> screen pixels:
      * `sx = wx * scale + pageLeftPx`, `sy = wy * scale + pageTopPx`.
      */
