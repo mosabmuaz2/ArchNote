@@ -34,6 +34,7 @@ dependencies {
     implementation(project(":core:designsystem"))
 
     api(libs.bundles.ink.runtime)
+    implementation(libs.androidx.core.ktx)
     api(platform(libs.androidx.compose.bom))
     api(libs.androidx.compose.ui)
     api(libs.androidx.compose.foundation)

@@ -1,5 +1,6 @@
 package com.archnote.core.designsystem
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -465,10 +466,14 @@ fun openExportedPdf(context: Context, uriString: String) {
     val uri = Uri.parse(uriString)
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, "application/pdf")
+        clipData = ClipData.newRawUri(null, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    runCatching { context.startActivity(Intent.createChooser(intent, "Open PDF")) }
+    val chooser = Intent.createChooser(intent, "Open PDF").apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching { context.startActivity(chooser) }
 }
 
 fun shareExportedPdf(context: Context, uriString: String) {
@@ -476,7 +481,11 @@ fun shareExportedPdf(context: Context, uriString: String) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "application/pdf"
         putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri(null, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    runCatching { context.startActivity(Intent.createChooser(intent, "Share PDF")) }
+    val chooser = Intent.createChooser(intent, "Share PDF").apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching { context.startActivity(chooser) }
 }

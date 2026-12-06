@@ -1,5 +1,6 @@
 package com.archnote.core.ink
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
@@ -33,6 +34,24 @@ class ImageBitmapCache {
         if (cache.get(sha256) == null) {
             cache.put(sha256, bitmap)
             _generation.value += 1
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun trimMemory(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
+                cache.evictAll()
+                _generation.value += 1
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                cache.trimToSize(MAX_CACHE_BYTES / 4)
+                _generation.value += 1
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                cache.trimToSize(MAX_CACHE_BYTES / 2)
+                _generation.value += 1
+            }
         }
     }
 

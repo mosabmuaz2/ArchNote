@@ -1,5 +1,6 @@
 package com.archnote.core.ink
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
@@ -109,6 +110,56 @@ class SerializedPdfRenderQueue<T : Any>(
     }
 
     private fun key(pdfPath: String, pageIndex: Int): String = "$pdfPath#$pageIndex"
+}
+
+/**
+ * Pure JVM-testable trim decision for [PdfPageRenderer.trimMemory] under Android 17's stricter
+ * runtime memory limits.
+ */
+internal data class PdfMemoryTrimAction(
+    val targetCacheBytes: Int,
+    val evictAll: Boolean,
+    val dropHighDpiTile: Boolean,
+    val closeOpenDocuments: Boolean,
+)
+
+internal object PdfMemoryTrimPolicy {
+    @Suppress("DEPRECATION")
+    fun resolve(level: Int, maxCacheBytes: Int): PdfMemoryTrimAction {
+        val safeMax = maxCacheBytes.coerceAtLeast(1)
+        return when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> PdfMemoryTrimAction(
+                targetCacheBytes = 0,
+                evictAll = true,
+                dropHighDpiTile = true,
+                closeOpenDocuments = true,
+            )
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> PdfMemoryTrimAction(
+                targetCacheBytes = (safeMax / 4).coerceAtLeast(1),
+                evictAll = false,
+                dropHighDpiTile = true,
+                closeOpenDocuments = false,
+            )
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> PdfMemoryTrimAction(
+                targetCacheBytes = (safeMax / 2).coerceAtLeast(1),
+                evictAll = false,
+                dropHighDpiTile = true,
+                closeOpenDocuments = false,
+            )
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> PdfMemoryTrimAction(
+                targetCacheBytes = ((safeMax * 3) / 4).coerceAtLeast(1),
+                evictAll = false,
+                dropHighDpiTile = false,
+                closeOpenDocuments = false,
+            )
+            else -> PdfMemoryTrimAction(
+                targetCacheBytes = safeMax,
+                evictAll = false,
+                dropHighDpiTile = false,
+                closeOpenDocuments = false,
+            )
+        }
+    }
 }
 
 /**
@@ -354,7 +405,38 @@ class PdfPageRenderer {
         }
     }
 
+    /**
+     * Gracefully trims the PDF base-page LRU cache, active high-DPI tile, and open document handles
+     * in response to [ComponentCallbacks2.onTrimMemory] (Android 17 stricter memory limits).
+     */
+    fun trimMemory(level: Int) {
+        val action = PdfMemoryTrimPolicy.resolve(level, maxCacheBytes)
+        if (action.dropHighDpiTile) {
+            activeTileJob?.cancel()
+            activeTileJob = null
+            _latestTileState.value = null
+        }
+        if (action.evictAll) {
+            baseBitmapCache.evictAll()
+        } else if (action.targetCacheBytes < maxCacheBytes) {
+            baseBitmapCache.trimToSize(action.targetCacheBytes)
+        }
+        if (action.closeOpenDocuments) {
+            scope.launch {
+                renderMutex.withLock {
+                    openDocuments.values.forEach { it.closeQuietly() }
+                    openDocuments.clear()
+                }
+            }
+        }
+        if (action.dropHighDpiTile || action.evictAll || action.targetCacheBytes < maxCacheBytes) {
+            bumpRevision()
+        }
+    }
+
     fun clear() {
+        activeTileJob?.cancel()
+        activeTileJob = null
         baseBitmapCache.evictAll()
         _latestTileState.value = null
         scope.launch {

@@ -3,6 +3,7 @@ package com.archnote.feature.canvas
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -222,7 +223,7 @@ fun EditorScreen(
     }
 
     val cameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicture(),
+        contract = remember { ExplicitGrantTakePictureContract() },
     ) { success ->
         val target = pendingCameraTarget
         pendingCameraTarget = null
@@ -2962,4 +2963,17 @@ private fun WritingLockUnlockPill(
             modifier = Modifier.size(18.dp),
         )
     }
+}
+
+/**
+ * [ActivityResultContracts.TakePicture] subclass that explicitly sets `ClipData` and both
+ * `FLAG_GRANT_READ_URI_PERMISSION` and `FLAG_GRANT_WRITE_URI_PERMISSION` on the camera capture
+ * intent, complying with Android 17's restriction on implicit `EXTRA_OUTPUT` URI grants.
+ */
+internal class ExplicitGrantTakePictureContract : ActivityResultContracts.TakePicture() {
+    override fun createIntent(context: Context, input: Uri): Intent =
+        super.createIntent(context, input).apply {
+            clipData = ClipData.newRawUri(null, input)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
 }

@@ -1,25 +1,57 @@
 package com.archnote.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.archnote.core.designsystem.ArchNoteTheme
+import com.archnote.core.ink.ImageBitmapCache
+import com.archnote.core.ink.PdfPageRenderer
 import com.archnote.feature.canvas.EditorScreen
 import com.archnote.feature.library.LibraryScreen
 import com.archnote.feature.settings.SettingsScreen
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.serialization.Serializable
+import javax.inject.Inject
 
 @HiltAndroidApp
-class ArchNoteApplication : Application()
+class ArchNoteApplication : Application() {
+    @Inject
+    lateinit var pdfPageRenderer: PdfPageRenderer
+
+    @Inject
+    lateinit var imageBitmapCache: ImageBitmapCache
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::pdfPageRenderer.isInitialized) {
+            pdfPageRenderer.trimMemory(level)
+        }
+        if (::imageBitmapCache.isInitialized) {
+            imageBitmapCache.trimMemory(level)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (::pdfPageRenderer.isInitialized) {
+            pdfPageRenderer.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        }
+        if (::imageBitmapCache.isInitialized) {
+            imageBitmapCache.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        }
+    }
+}
 
 @Serializable
 data object LibraryRoute
@@ -33,6 +65,7 @@ data object SettingsRoute
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         preferHighestDisplayRefreshRate()

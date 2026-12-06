@@ -9,7 +9,9 @@
         android:name=".ArchNoteApplication"
         android:allowBackup="false"
         android:hardwareAccelerated="true"
-        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:label="ArchNote"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.ArchNote">
 
@@ -17,6 +19,7 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden"
             android:exported="true"
+            android:theme="@style/Theme.ArchNote.Starting"
             android:windowSoftInputMode="adjustNothing">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
