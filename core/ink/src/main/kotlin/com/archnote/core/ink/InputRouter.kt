@@ -5,6 +5,7 @@ import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
@@ -53,7 +54,12 @@ class InputRouterState(
     private val stylusGraceWindowMs: Long = ArchNoteMotion.STYLUS_GRACE_WINDOW_MS,
     holdRadiusPx: Float = 18f,
     holdMs: Long = HOLD_TO_SNAP_MS,
+    density: Float = xdpi / 160f,
 ) {
+    val multiFingerFilter: MultiFingerTapPalmFilter = MultiFingerTapPalmFilter(
+        density = density,
+        stylusCooldownMs = stylusGraceWindowMs,
+    )
     // Hold-to-snap (PROJECT_SPEC Phase 2): never consumes events; observes the pen path while ink falls through.
     private val holdTracker = HoldDwellTracker(holdRadiusPx, holdMs)
     private val shapeRecognizer = ShapeRecognizer()
@@ -290,6 +296,7 @@ class InputRouterState(
         val onDoubleFingerTap: () -> Unit,
         val onTwoFingerTapUndo: () -> Unit,
         val onThreeFingerTapRedo: () -> Unit,
+        val isMultiFingerTapUndoRedoEnabled: () -> Boolean = { true },
         val isHoldToSnapEnabled: () -> Boolean = { true },
         val onSnapPreview: (SnapPreview?) -> Unit = {},
         val onSnapHaptic: () -> Unit = {},
@@ -318,6 +325,28 @@ class InputRouterState(
         callbacks: Callbacks,
     ) {
         val motionEvent = event.motionEvent
+
+        // Layer 1 Palm Rejection: track stylus hover enter/move/exit so multi-finger Undo/Redo
+        // is strictly locked out while the stylus hovers above the screen.
+        val hoverAction = motionEvent?.actionMasked
+        val hasStylusHoverChange = event.changes.any {
+            !it.pressed && !it.previousPressed && (it.type == PointerType.Stylus || it.type == PointerType.Eraser)
+        }
+        when {
+            hoverAction == MotionEvent.ACTION_HOVER_ENTER ||
+                (event.type == PointerEventType.Enter && hasStylusHoverChange) -> {
+                multiFingerFilter.onStylusHoverEnter(nowMs)
+            }
+            hoverAction == MotionEvent.ACTION_HOVER_MOVE ||
+                (event.type == PointerEventType.Move && hasStylusHoverChange) -> {
+                multiFingerFilter.onStylusHoverMove(nowMs)
+            }
+            hoverAction == MotionEvent.ACTION_HOVER_EXIT ||
+                (event.type == PointerEventType.Exit && hasStylusHoverChange) -> {
+                multiFingerFilter.onStylusHoverExit(nowMs)
+            }
+        }
+
         val prevNavCount = activeNavTouchPositions.size
         val prevNavCentroid = computeCentroid(activeNavTouchPositions.values)
         val prevNavSpread = computeSpread(activeNavTouchPositions.values, prevNavCentroid)
@@ -331,6 +360,13 @@ class InputRouterState(
         for (change in event.changes) {
             val isNewDown = !change.previousPressed && change.pressed
             val isUp = change.previousPressed && !change.pressed
+            if (!isNewDown && !isUp && !change.pressed) {
+                continue
+            }
+
+            if (isNewDown && (change.type == PointerType.Stylus || change.type == PointerType.Eraser)) {
+                multiFingerFilter.onStylusDown(change.id, nowMs)
+            }
 
             val route = if (isNewDown) {
                 var r = if (activeHandlePointerId != null) {
@@ -403,6 +439,7 @@ class InputRouterState(
                 activeNavTouchPositions.clear()
                 activeNavTouchDownPositions.clear()
                 pinchOccurredInGesture = false
+                multiFingerFilter.resetGesture()
                 callbacks.onPanZoomEnd()
             }
 
@@ -644,6 +681,9 @@ class InputRouterState(
                 PointerRoute.IGNORED_PALM_OR_GRACE -> {
                     // Consume so it NEVER leaks into InProgressStrokes!
                     change.consume()
+                    if (isNewDown) {
+                        multiFingerFilter.invalidateCurrentGesture()
+                    }
                     if (isUp) {
                         pointerRoutes.remove(change.id)
                     }
@@ -652,6 +692,8 @@ class InputRouterState(
                 PointerRoute.TOUCH_NAVIGATION -> {
                     // Always consume touch so it NEVER produces ink!
                     change.consume()
+                    val touchMajorMm = extractTouchMajorMm(motionEvent, change)
+                    val isCanceled = isMotionEventCanceled(motionEvent)
                     if (isNewDown) {
                         if (activeNavTouchPositions.isEmpty()) {
                             navGestureStartTimeMs = nowMs
@@ -662,6 +704,14 @@ class InputRouterState(
                         }
                         activeNavTouchPositions[change.id] = change.position
                         activeNavTouchDownPositions[change.id] = change.position
+                        multiFingerFilter.onPointerDown(
+                            pointerId = change.id,
+                            pointerType = change.type,
+                            position = change.position,
+                            nowMs = nowMs,
+                            touchMajorMm = touchMajorMm,
+                            isCanceled = isCanceled,
+                        )
                         if (activeNavTouchPositions.size > navMaxPointerCount) {
                             navMaxPointerCount = activeNavTouchPositions.size
                         }
@@ -670,6 +720,13 @@ class InputRouterState(
                         }
                     } else if (change.pressed) {
                         activeNavTouchPositions[change.id] = change.position
+                        multiFingerFilter.onPointerMove(
+                            pointerId = change.id,
+                            position = change.position,
+                            nowMs = nowMs,
+                            touchMajorMm = touchMajorMm,
+                            isCanceled = isCanceled,
+                        )
                         val downPos = activeNavTouchDownPositions[change.id]
                         if (downPos != null) {
                             val d = hypot(
@@ -685,6 +742,14 @@ class InputRouterState(
                         activeNavTouchPositions.remove(change.id)
                         activeNavTouchDownPositions.remove(change.id)
                         pointerRoutes.remove(change.id)
+                        val multiFingerAction = multiFingerFilter.onPointerUp(
+                            pointerId = change.id,
+                            position = upPos,
+                            nowMs = nowMs,
+                            touchMajorMm = touchMajorMm,
+                            isCanceled = isCanceled,
+                            enabled = callbacks.isMultiFingerTapUndoRedoEnabled(),
+                        )
 
                         // 120 ms pan-suppression guard when dropping from 2+ fingers to 1 finger
                         // prevents single-finger lift-off spikes / camera drift!
@@ -696,10 +761,12 @@ class InputRouterState(
                         if (activeNavTouchPositions.isEmpty()) {
                             pinchOccurredInGesture = false
                             callbacks.onPanZoomEnd()
-                            val duration = nowMs - navGestureStartTimeMs
-                            if (!navMovedBeyondSlop && duration < TAP_MAX_DURATION_MS) {
-                                when (navMaxPointerCount) {
-                                    1 -> {
+                            when (multiFingerAction) {
+                                MultiFingerTapAction.TWO_FINGER_UNDO -> callbacks.onTwoFingerTapUndo()
+                                MultiFingerTapAction.THREE_FINGER_REDO -> callbacks.onThreeFingerTapRedo()
+                                MultiFingerTapAction.NONE -> {
+                                    val duration = nowMs - navGestureStartTimeMs
+                                    if (!navMovedBeyondSlop && duration < TAP_MAX_DURATION_MS && navMaxPointerCount == 1) {
                                         val isDoubleTap =
                                             (nowMs - lastSingleTapUpTimeMs) < DOUBLE_TAP_WINDOW_MS &&
                                                 hypot(
@@ -715,13 +782,15 @@ class InputRouterState(
                                             callbacks.onSingleFingerTap(upPos)
                                         }
                                     }
-                                    2 -> callbacks.onTwoFingerTapUndo()
-                                    3 -> callbacks.onThreeFingerTapRedo()
                                 }
                             }
                         }
                     }
                 }
+            }
+
+            if (isUp && (change.type == PointerType.Stylus || change.type == PointerType.Eraser)) {
+                multiFingerFilter.onStylusUp(change.id, nowMs)
             }
         }
 
@@ -807,6 +876,26 @@ class InputRouterState(
                 callbacks.onRulerUpdate(updated)
             }
         }
+    }
+
+    private fun isMotionEventCanceled(motionEvent: MotionEvent?): Boolean {
+        if (motionEvent == null) return false
+        if (motionEvent.actionMasked == MotionEvent.ACTION_CANCEL) return true
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            (motionEvent.flags and MotionEvent.FLAG_CANCELED) != 0
+    }
+
+    private fun extractTouchMajorMm(motionEvent: MotionEvent?, change: PointerInputChange): Float {
+        if (motionEvent == null || xdpi <= 0f || motionEvent.pointerCount <= 0) return 0f
+        val idxById = motionEvent.findPointerIndex(change.id.value.toInt())
+        val idx = when {
+            idxById in 0 until motionEvent.pointerCount -> idxById
+            motionEvent.actionIndex in 0 until motionEvent.pointerCount -> motionEvent.actionIndex
+            else -> 0
+        }
+        val touchMajorPx = motionEvent.getTouchMajor(idx)
+        if (touchMajorPx <= 0f) return 0f
+        return (touchMajorPx / xdpi) * 25.4f
     }
 
     private fun computeCentroid(points: Collection<Offset>): Offset {

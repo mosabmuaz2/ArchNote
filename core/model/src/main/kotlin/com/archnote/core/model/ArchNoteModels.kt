@@ -339,6 +339,7 @@ data class AppSettings(
     val pressureSensitivity: PressureSensitivity = PressureSensitivity.NATURAL,
     val strokeStabilization: Int = 35,
     val scribbleToEraseEnabled: Boolean = true,
+    val multiFingerTapUndoRedoEnabled: Boolean = true,
     val autoMathSolverEnabled: Boolean = true,
     val mathAngleMode: MathAngleMode = MathAngleMode.DEG,
     val mathAnswerInsertMode: MathAnswerInsertMode = MathAnswerInsertMode.INSERT_AUTOMATICALLY,

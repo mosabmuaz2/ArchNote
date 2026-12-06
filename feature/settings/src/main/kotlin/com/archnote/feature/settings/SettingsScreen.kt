@@ -97,6 +97,10 @@ class SettingsViewModel @Inject constructor(
         settingsRepository.setScribbleToErase(enabled)
     }
 
+    fun setMultiFingerTapUndoRedoEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setMultiFingerTapUndoRedoEnabled(enabled)
+    }
+
     fun setPressureSensitivity(sensitivity: PressureSensitivity) = viewModelScope.launch {
         settingsRepository.setPressureSensitivity(sensitivity)
     }
@@ -238,7 +242,7 @@ fun SettingsScreen(
                 )
             }
 
-            SettingsCard(title = "Smart Ink Gestures") {
+            SettingsCard(title = "Gestures") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -260,6 +264,30 @@ fun SettingsScreen(
                     Switch(
                         checked = state.scribbleToEraseEnabled,
                         onCheckedChange = viewModel::setScribbleToErase,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Two/Three-Finger Tap Undo & Redo",
+                            style = ArchNoteTypography.bodyLarge,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = "Crisp 2-finger tap to Undo and 3-finger tap to Redo, with strict palm & stylus hover rejection.",
+                            style = ArchNoteTypography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.size(12.dp))
+                    Switch(
+                        checked = state.multiFingerTapUndoRedoEnabled,
+                        onCheckedChange = viewModel::setMultiFingerTapUndoRedoEnabled,
                     )
                 }
             }

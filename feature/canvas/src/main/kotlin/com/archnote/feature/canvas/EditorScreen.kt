@@ -762,6 +762,7 @@ private fun EditorCanvasLayer(
         },
         onTwoFingerTapUndo = viewModel::undo,
         onThreeFingerTapRedo = viewModel::redo,
+        isMultiFingerTapUndoRedoEnabled = chromeState.settings.multiFingerTapUndoRedoEnabled,
     )
 }
 
@@ -1082,6 +1083,11 @@ private fun EditorChromeOverlay(
                 DockAnchor.BOTTOM -> AbsoluteAlignment.CenterRight
                 DockAnchor.LEFT, DockAnchor.RIGHT -> Alignment.BottomCenter
             }
+            TransientSurface.ToolsHub -> when (effectiveAnchor) {
+                DockAnchor.BOTTOM -> AbsoluteAlignment.BottomRight
+                DockAnchor.LEFT -> AbsoluteAlignment.CenterLeft
+                DockAnchor.RIGHT -> AbsoluteAlignment.CenterRight
+            }
             else -> when (effectiveAnchor) {
                 DockAnchor.BOTTOM -> Alignment.BottomCenter
                 DockAnchor.LEFT -> AbsoluteAlignment.CenterLeft
@@ -1223,6 +1229,58 @@ private fun EditorChromeOverlay(
                             },
                         )
                     }
+                    TransientSurface.ToolsHub -> {
+                        val clipboard = LocalContext.current.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val hasSystemClip = runCatching {
+                            clipboard?.hasPrimaryClip() == true && (clipboard.primaryClip?.itemCount ?: 0) > 0
+                        }.getOrDefault(false)
+                        val activeSlot = state.activePenSlot
+                        val isEngineering = state.workspaceMode == WorkspaceMode.ENGINEERING
+                        ToolsHubPopover(
+                            isEngineeringMode = isEngineering,
+                            isTextToolActive = state.activeTool == ActiveTool.TEXT,
+                            isRulerVisible = state.isRulerVisible,
+                            hasClipboardContent = state.hasInternalClipboard || hasSystemClip,
+                            showLineStyle = isEngineering && activeSlot != null && activeSlot.supportsLineStyle(),
+                            activeLineStyle = activeSlot?.effectiveLineStyle() ?: com.archnote.core.model.LineStyle.SOLID,
+                            mathAngleMode = state.settings.mathAngleMode,
+                            onTextClick = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.selectTool(ActiveTool.TEXT)
+                            },
+                            onImageClick = {
+                                viewModel.commitEditingTextBox()
+                                chromeHolder.openSurface(TransientSurface.ImageInsert)
+                            },
+                            onPasteClick = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                onUniversalPaste()
+                            },
+                            onRulerClick = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                viewModel.toggleRuler(getViewportCenterWorld())
+                            },
+                            onStampsClick = {
+                                chromeHolder.openSurface(TransientSurface.StampPicker)
+                            },
+                            onTriangleHelperClick = {
+                                chromeHolder.openSurface(TransientSurface.TriangleHelper)
+                            },
+                            onMathClick = {
+                                chromeHolder.openSurface(TransientSurface.MathControls)
+                            },
+                            onLineStyleClick = {
+                                chromeHolder.openSurface(TransientSurface.LineStylePicker)
+                            },
+                            onSelectAngleMode = { mode ->
+                                chromeHolder.onChromeInteraction()
+                                viewModel.setMathAngleMode(mode)
+                            },
+                        )
+                    }
                     TransientSurface.StampPicker -> {
                         val rawColor = state.activePenSlot?.colorArgb
                             ?: state.penSlots.firstOrNull()?.colorArgb
@@ -1339,10 +1397,8 @@ private fun EditorChromeOverlay(
         FloatingPenDock(
             state = state,
             isPinned = isPinned,
-            isStampPickerOpen = surface == TransientSurface.StampPicker,
-            isMathPopoverOpen = surface == TransientSurface.MathControls,
-            isTriangleHelperOpen = surface == TransientSurface.TriangleHelper,
-            isImagePickerOpen = surface == TransientSurface.ImageInsert,
+            isToolsHubOpen = DockLayoutSpec.isToolsHubOrChildSurface(surface),
+            hasActiveToolsBadge = DockLayoutSpec.hasActivePersistentToolBadge(state),
             anchor = effectiveAnchor,
             isCompact = isCompact,
             displayInkMapper = viewModel.displayInkMapper,
@@ -1384,31 +1440,12 @@ private fun EditorChromeOverlay(
                 chromeHolder.dismissSurface()
                 viewModel.selectTool(ActiveTool.LASSO)
             },
-            onRulerClick = {
-                chromeHolder.onChromeInteraction()
-                chromeHolder.dismissSurface()
-                viewModel.toggleRuler(getViewportCenterWorld())
-            },
-            onLineStyleClick = {
-                chromeHolder.toggleSurface(TransientSurface.LineStylePicker)
-            },
-            onStampsClick = {
-                chromeHolder.toggleSurface(TransientSurface.StampPicker)
-            },
-            onMathClick = {
-                chromeHolder.toggleSurface(TransientSurface.MathControls)
-            },
-            onTriangleHelperClick = {
-                chromeHolder.toggleSurface(TransientSurface.TriangleHelper)
-            },
-            onImageClick = {
-                viewModel.commitEditingTextBox()
-                chromeHolder.toggleSurface(TransientSurface.ImageInsert)
-            },
-            onTextClick = {
-                chromeHolder.onChromeInteraction()
-                chromeHolder.dismissSurface()
-                viewModel.selectTool(ActiveTool.TEXT)
+            onToolsClick = {
+                if (DockLayoutSpec.isToolsHubOrChildSurface(surface)) {
+                    chromeHolder.dismissSurface()
+                } else {
+                    chromeHolder.openSurface(TransientSurface.ToolsHub)
+                }
             },
             onQuickColorClick = { argb ->
                 chromeHolder.onChromeInteraction()

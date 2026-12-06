@@ -46,6 +46,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
@@ -1256,5 +1257,207 @@ fun MathControlsPopover(
                 }
             }
         }
+    }
+}
+
+/**
+ * Unified `Tools` Hub Popover (Z-1 Single-Popover & Stylus-Everywhere Compliant).
+ * Groups Insert / Media tools and Engineering & Math tools in a compact 2-column glassmorphic grid
+ * so the Floating Pen Dock remains permanently slim and fixed-width.
+ */
+@Composable
+fun ToolsHubPopover(
+    isEngineeringMode: Boolean,
+    isTextToolActive: Boolean,
+    isRulerVisible: Boolean,
+    hasClipboardContent: Boolean,
+    showLineStyle: Boolean,
+    activeLineStyle: LineStyle,
+    mathAngleMode: MathAngleMode,
+    onTextClick: () -> Unit,
+    onImageClick: () -> Unit,
+    onPasteClick: () -> Unit,
+    onRulerClick: () -> Unit,
+    onStampsClick: () -> Unit,
+    onTriangleHelperClick: () -> Unit,
+    onMathClick: () -> Unit,
+    onLineStyleClick: () -> Unit,
+    onSelectAngleMode: (MathAngleMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    ArchNoteGlassSurface(
+        modifier = modifier.widthIn(min = 248.dp, max = 312.dp),
+        shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
+        surfaceColor = colors.surfacePopover,
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(ArchNoteSpacing.space4)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(ArchNoteSpacing.space3),
+        ) {
+            Text(
+                text = "Insert & Media",
+                style = ArchNoteTypography.labelMedium,
+                color = colors.onSurfaceVariant,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ToolsHubTile(
+                    icon = ArchNoteIcons.TextBox,
+                    label = "Text",
+                    selected = isTextToolActive,
+                    onClick = onTextClick,
+                    modifier = Modifier.weight(1f),
+                )
+                ToolsHubTile(
+                    icon = ArchNoteIcons.Image,
+                    label = "Image",
+                    selected = false,
+                    onClick = onImageClick,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            if (hasClipboardContent) {
+                ToolsHubTile(
+                    icon = ArchNoteIcons.Paste,
+                    label = "Paste",
+                    selected = false,
+                    onClick = onPasteClick,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (isEngineeringMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(colors.outlineHairline),
+                )
+
+                Text(
+                    text = "Engineering & Math",
+                    style = ArchNoteTypography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ToolsHubTile(
+                        icon = ArchNoteIcons.Ruler,
+                        label = "Ruler",
+                        selected = isRulerVisible,
+                        onClick = onRulerClick,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ToolsHubTile(
+                        icon = ArchNoteIcons.Stamps,
+                        label = "Stamps",
+                        selected = false,
+                        onClick = onStampsClick,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ToolsHubTile(
+                        icon = ArchNoteIcons.TriangleHelper,
+                        label = "Triangle",
+                        selected = false,
+                        onClick = onTriangleHelperClick,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ToolsHubTile(
+                        icon = ArchNoteIcons.MathEquals,
+                        label = "Math",
+                        selected = false,
+                        onClick = onMathClick,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                if (showLineStyle) {
+                    val lineIcon = when (activeLineStyle) {
+                        LineStyle.SOLID -> ArchNoteIcons.LineSolid
+                        LineStyle.DASHED -> ArchNoteIcons.LineDashed
+                        LineStyle.DOTTED -> ArchNoteIcons.LineDotted
+                        LineStyle.DASH_DOT -> ArchNoteIcons.LineDashDot
+                    }
+                    ToolsHubTile(
+                        icon = lineIcon,
+                        label = "Line Style",
+                        selected = false,
+                        onClick = onLineStyleClick,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MathAngleMode.entries.forEach { mode ->
+                        CompactChip(
+                            label = if (mode == MathAngleMode.DEG) "DEG" else "RAD",
+                            selected = mathAngleMode == mode,
+                            onClick = { onSelectAngleMode(mode) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolsHubTile(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    val shape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+    Row(
+        modifier = modifier
+            .height(48.dp)
+            .clip(shape)
+            .background(if (selected) colors.primaryContainer else colors.desk.copy(alpha = 0.55f))
+            .border(
+                width = 1.dp,
+                color = if (selected) colors.primary else colors.outlineHairline,
+                shape = shape,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) colors.onPrimaryContainer else colors.onSurface,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = label,
+            style = ArchNoteTypography.labelMedium,
+            color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+            maxLines = 1,
+        )
     }
 }

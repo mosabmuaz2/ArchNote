@@ -740,4 +740,16 @@ object ArchNoteIcons {
             }
         }
     }
+
+    val ToolsGrid: ImageVector by lazy {
+        icon("ToolsGrid") {
+            strokePath {
+                // Clean 2x2 toolbox grid
+                moveTo(4.5f, 4.5f); horizontalLineTo(10.5f); verticalLineTo(10.5f); horizontalLineTo(4.5f); close()
+                moveTo(13.5f, 4.5f); horizontalLineTo(19.5f); verticalLineTo(10.5f); horizontalLineTo(13.5f); close()
+                moveTo(4.5f, 13.5f); horizontalLineTo(10.5f); verticalLineTo(19.5f); horizontalLineTo(4.5f); close()
+                moveTo(13.5f, 13.5f); horizontalLineTo(19.5f); verticalLineTo(19.5f); horizontalLineTo(13.5f); close()
+            }
+        }
+    }
 }

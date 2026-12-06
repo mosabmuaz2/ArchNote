@@ -56,10 +56,55 @@ import com.archnote.core.model.PenSlot
 import com.archnote.core.model.WorkspaceMode
 
 /**
+ * Fixed-width core tools rendered directly on [FloatingPenDock].
+ * Secondary tools (Text, Image, Paste, Magnetic Ruler, Stamps, Triangle Helper, Math Solver, Line Style)
+ * live inside the unified [TransientSurface.ToolsHub] popover so the dock width never grows.
+ */
+enum class CoreDockTool {
+    PEN_SLOT_0,
+    PEN_SLOT_1,
+    PEN_SLOT_2,
+    HIGHLIGHTER,
+    ERASER,
+    LASSO,
+    TOOLS_HUB,
+}
+
+object DockLayoutSpec {
+    private val CORE_TOOLS: List<CoreDockTool> = listOf(
+        CoreDockTool.PEN_SLOT_0,
+        CoreDockTool.PEN_SLOT_1,
+        CoreDockTool.PEN_SLOT_2,
+        CoreDockTool.HIGHLIGHTER,
+        CoreDockTool.ERASER,
+        CoreDockTool.LASSO,
+        CoreDockTool.TOOLS_HUB,
+    )
+
+    /** Constant compact tool list across both Study and Engineering modes. */
+    fun coreToolsFor(mode: WorkspaceMode): List<CoreDockTool> = CORE_TOOLS
+
+    /** Subtle active dot badge on the Tools button when a persistent hub tool is active. */
+    fun hasActivePersistentToolBadge(state: EditorChromeUiState): Boolean =
+        state.isRulerVisible || state.activeTool == ActiveTool.TEXT
+
+    fun isToolsHubOrChildSurface(surface: TransientSurface?): Boolean = when (surface) {
+        TransientSurface.ToolsHub,
+        TransientSurface.StampPicker,
+        TransientSurface.ImageInsert,
+        TransientSurface.TriangleHelper,
+        TransientSurface.MathControls,
+        TransientSurface.LineStylePicker,
+        -> true
+        else -> false
+    }
+}
+
+/**
  * Realistic Illustrated Floating Pen Case Dock (Honor Notes style, DESIGN_SYSTEM §4.4 v1.1).
  *
- * - Realistic vertical pen illustrations (Fountain, Ballpoint, DIN Fineliner, Graphite, Highlighter,
- *   Block Eraser, Lasso) protruding cleanly from a sleek glassmorphic pill case.
+ * - Compact fixed-width "Pens-Only" dock: 3 favorite pen slots, Highlighter, Eraser, Lasso,
+ *   and ONE single `Tools` hub button so the dock width stays sleek across all workspace modes.
  * - Selected tool rises ~12 dp smoothly via `graphicsLayer` spring animation and tints its nib/accent
  *   band with the live ink color.
  * - Built-in cluster of 5 quick color swatches for instant 1-tap color switching without opening a
@@ -69,10 +114,8 @@ import com.archnote.core.model.WorkspaceMode
 fun FloatingPenDock(
     state: EditorChromeUiState,
     isPinned: Boolean,
-    isStampPickerOpen: Boolean,
-    isMathPopoverOpen: Boolean = false,
-    isTriangleHelperOpen: Boolean = false,
-    isImagePickerOpen: Boolean = false,
+    isToolsHubOpen: Boolean,
+    hasActiveToolsBadge: Boolean = DockLayoutSpec.hasActivePersistentToolBadge(state),
     anchor: DockAnchor,
     isCompact: Boolean,
     displayInkMapper: DisplayInkMapper,
@@ -81,22 +124,13 @@ fun FloatingPenDock(
     onHighlighterClick: () -> Unit,
     onEraserClick: () -> Unit,
     onLassoClick: () -> Unit,
-    onRulerClick: () -> Unit,
-    onLineStyleClick: () -> Unit,
-    onStampsClick: () -> Unit,
-    onMathClick: () -> Unit = {},
-    onTriangleHelperClick: () -> Unit = {},
-    onImageClick: () -> Unit = {},
-    onTextClick: () -> Unit = {},
+    onToolsClick: () -> Unit,
     onQuickColorClick: (Int) -> Unit,
     onTogglePin: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isVertical = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
     val colors = LocalArchNoteColors.current
-    val activeSlot = state.activePenSlot
-    val isEngineering = state.workspaceMode == WorkspaceMode.ENGINEERING
-    val showLineStyle = isEngineering && activeSlot != null && activeSlot.supportsLineStyle()
     val dockItemPad = if (isVertical) {
         Modifier.padding(
             start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
@@ -207,127 +241,76 @@ fun FloatingPenDock(
                 },
             )
 
-            // 3 Favorite Pen Slots (always 3 slots [0, 1, 2], realistic illustrated pens)
+            // Fixed-width Core Dock Tools (constant compact count in both Study & Engineering modes)
             val normalizedSlots = remember(state.workspaceMode, state.penSlots) {
                 PenSlotStateReducer.normalize(state.workspaceMode, state.penSlots)
             }
-            normalizedSlots.forEachIndexed { idx, slot ->
-                val tool = PenSlotStateReducer.activeToolForSlot(idx)
-                val selected = state.activeTool == tool
-                val displayColor = Color(
-                    displayInkMapper.mapColor(slot.colorArgb, state.effectivePaper, InkLayer.INK),
-                )
-                IllustratedPenSlotButton(
-                    slot = slot,
-                    displayColor = displayColor,
-                    selected = selected,
-                    anchor = anchor,
-                    onClick = { onPenSlotClick(idx) },
-                )
+            val coreTools = remember(state.workspaceMode) {
+                DockLayoutSpec.coreToolsFor(state.workspaceMode)
             }
-
-            // Smart Highlighter (angled chisel felt tip)
-            IllustratedHighlighterButton(
-                color = Color(state.highlighterColorArgb),
-                selected = state.activeTool == ActiveTool.HIGHLIGHTER,
-                anchor = anchor,
-                onClick = onHighlighterClick,
-            )
-
-            // Block Eraser
-            IllustratedEraserButton(
-                selected = state.activeTool == ActiveTool.ERASER,
-                eraserLabel = state.eraserSize.label,
-                anchor = anchor,
-                onClick = onEraserClick,
-            )
-
-            // Lasso Selection Tool
-            IllustratedLassoButton(
-                selected = state.activeTool == ActiveTool.LASSO,
-                anchor = anchor,
-                onClick = onLassoClick,
-            )
-
-            // Text Box & Image insertion tools (available in BOTH Study & Engineering modes per Phase 3A/3B)
-            if (!isEngineering) {
-                DockSeparator(
-                    isVertical = isVertical,
-                    modifier = dockItemPad,
-                )
-                DockIconButton(
-                    icon = ArchNoteIcons.TextBox,
-                    contentDesc = "Insert bilingual text box",
-                    selected = state.activeTool == ActiveTool.TEXT,
-                    onClick = onTextClick,
-                    modifier = dockItemPad,
-                )
-                DockIconButton(
-                    icon = ArchNoteIcons.Image,
-                    contentDesc = "Insert image",
-                    selected = isImagePickerOpen,
-                    onClick = onImageClick,
-                    modifier = dockItemPad,
-                )
-            }
-
-            // Engineering cluster: Ruler, Line Style (when supported), Stamps, Text Box & Image — Engineering Mode
-            if (isEngineering) {
-                DockSeparator(
-                    isVertical = isVertical,
-                    modifier = dockItemPad,
-                )
-                DockIconButton(
-                    icon = ArchNoteIcons.Ruler,
-                    contentDesc = if (state.isRulerVisible) "Hide drafting ruler" else "Show drafting ruler",
-                    selected = state.isRulerVisible,
-                    onClick = onRulerClick,
-                    modifier = dockItemPad,
-                )
-                if (showLineStyle) {
-                    DockIconButton(
-                        icon = lineStyleIcon(activeSlot.effectiveLineStyle()),
-                        contentDesc = "Line style ${activeSlot.effectiveLineStyle().name}",
-                        selected = false,
-                        onClick = onLineStyleClick,
-                        modifier = dockItemPad,
-                    )
+            coreTools.forEach { coreTool ->
+                when (coreTool) {
+                    CoreDockTool.PEN_SLOT_0,
+                    CoreDockTool.PEN_SLOT_1,
+                    CoreDockTool.PEN_SLOT_2,
+                    -> {
+                        val idx = when (coreTool) {
+                            CoreDockTool.PEN_SLOT_0 -> 0
+                            CoreDockTool.PEN_SLOT_1 -> 1
+                            else -> 2
+                        }
+                        val slot = normalizedSlots[idx]
+                        val tool = PenSlotStateReducer.activeToolForSlot(idx)
+                        val selected = state.activeTool == tool
+                        val displayColor = Color(
+                            displayInkMapper.mapColor(slot.colorArgb, state.effectivePaper, InkLayer.INK),
+                        )
+                        IllustratedPenSlotButton(
+                            slot = slot,
+                            displayColor = displayColor,
+                            selected = selected,
+                            anchor = anchor,
+                            onClick = { onPenSlotClick(idx) },
+                        )
+                    }
+                    CoreDockTool.HIGHLIGHTER -> {
+                        IllustratedHighlighterButton(
+                            color = Color(state.highlighterColorArgb),
+                            selected = state.activeTool == ActiveTool.HIGHLIGHTER,
+                            anchor = anchor,
+                            onClick = onHighlighterClick,
+                        )
+                    }
+                    CoreDockTool.ERASER -> {
+                        IllustratedEraserButton(
+                            selected = state.activeTool == ActiveTool.ERASER,
+                            eraserLabel = state.eraserSize.label,
+                            anchor = anchor,
+                            onClick = onEraserClick,
+                        )
+                    }
+                    CoreDockTool.LASSO -> {
+                        IllustratedLassoButton(
+                            selected = state.activeTool == ActiveTool.LASSO,
+                            anchor = anchor,
+                            onClick = onLassoClick,
+                        )
+                    }
+                    CoreDockTool.TOOLS_HUB -> {
+                        DockSeparator(
+                            isVertical = isVertical,
+                            modifier = dockItemPad,
+                        )
+                        DockIconButton(
+                            icon = ArchNoteIcons.ToolsGrid,
+                            contentDesc = "Tools hub",
+                            selected = isToolsHubOpen,
+                            showActiveBadge = hasActiveToolsBadge,
+                            onClick = onToolsClick,
+                            modifier = dockItemPad,
+                        )
+                    }
                 }
-                DockIconButton(
-                    icon = ArchNoteIcons.Stamps,
-                    contentDesc = "Engineering stamps",
-                    selected = isStampPickerOpen,
-                    onClick = onStampsClick,
-                    modifier = dockItemPad,
-                )
-                DockIconButton(
-                    icon = ArchNoteIcons.MathEquals,
-                    contentDesc = "Offline math solver",
-                    selected = isMathPopoverOpen,
-                    onClick = onMathClick,
-                    modifier = dockItemPad,
-                )
-                DockIconButton(
-                    icon = ArchNoteIcons.TriangleHelper,
-                    contentDesc = "Force and triangle helper",
-                    selected = isTriangleHelperOpen,
-                    onClick = onTriangleHelperClick,
-                    modifier = dockItemPad,
-                )
-                DockIconButton(
-                    icon = ArchNoteIcons.TextBox,
-                    contentDesc = "Insert bilingual text box",
-                    selected = state.activeTool == ActiveTool.TEXT,
-                    onClick = onTextClick,
-                    modifier = dockItemPad,
-                )
-                DockIconButton(
-                    icon = ArchNoteIcons.Image,
-                    contentDesc = "Insert image",
-                    selected = isImagePickerOpen,
-                    onClick = onImageClick,
-                    modifier = dockItemPad,
-                )
             }
 
             // Built-in Quick Color Swatch Cluster (1-tap color switch without popover)
@@ -730,6 +713,7 @@ private fun DockIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     tintOverride: Color? = null,
+    showActiveBadge: Boolean = false,
 ) {
     val colors = LocalArchNoteColors.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -758,6 +742,16 @@ private fun DockIconButton(
                 tint = tintOverride ?: if (selected) colors.onPrimaryContainer else colors.onSurface,
                 modifier = Modifier.size(21.dp),
             )
+            if (showActiveBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 5.dp, end = 5.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(colors.primary),
+                )
+            }
         }
     }
 }

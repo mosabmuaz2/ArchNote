@@ -253,6 +253,7 @@ fun DrawingSurface(
     onSingleFingerTapAt: (Point2D) -> Boolean = { false },
     onTwoFingerTapUndo: () -> Unit,
     onThreeFingerTapRedo: () -> Unit,
+    isMultiFingerTapUndoRedoEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val archColors = LocalArchNoteColors.current
@@ -349,7 +350,7 @@ fun DrawingSurface(
     val xdpi = remember(context) { context.resources.displayMetrics.xdpi.takeIf { it > 0f } ?: 264f }
     // Hold-to-snap dwell radius: 6 dp (Phase 2A)
     val routerState = remember(xdpi, density.density) {
-        InputRouterState(xdpi = xdpi, holdRadiusPx = 6f * density.density)
+        InputRouterState(xdpi = xdpi, holdRadiusPx = 6f * density.density, density = density.density)
     }
     val view = LocalView.current
 
@@ -392,6 +393,7 @@ fun DrawingSurface(
     val latestOnSingleTapAt by rememberUpdatedState(onSingleFingerTapAt)
     val latestOnUndo by rememberUpdatedState(onTwoFingerTapUndo)
     val latestOnRedo by rememberUpdatedState(onThreeFingerTapRedo)
+    val latestMultiFingerUndoRedoEnabled by rememberUpdatedState(isMultiFingerTapUndoRedoEnabled)
     val latestPageW by rememberUpdatedState(pageWidthUnits)
     val latestPageH by rememberUpdatedState(pageHeightUnits)
     val latestActiveLineStyle by rememberUpdatedState(activeLineStyle)
@@ -1479,6 +1481,7 @@ fun DrawingSurface(
                         },
                         onTwoFingerTapUndo = { latestOnUndo() },
                         onThreeFingerTapRedo = { latestOnRedo() },
+                        isMultiFingerTapUndoRedoEnabled = { latestMultiFingerUndoRedoEnabled },
                         onSnapPreview = { snapPreviewState.value = it },
                         onSnapHaptic = {
                             view.performHapticFeedback(

@@ -419,6 +419,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val HIDE_SYSTEM_BARS = booleanPreferencesKey("hide_system_bars_while_writing")
         val ERASER_SIZE = stringPreferencesKey("eraser_size")
         val SCRIBBLE_TO_ERASE = booleanPreferencesKey("scribble_to_erase")
+        val MULTI_FINGER_TAP_UNDO_REDO = booleanPreferencesKey("multi_finger_tap_undo_redo_enabled")
         val PRESSURE_SENSITIVITY = stringPreferencesKey("pressure_sensitivity")
         val STROKE_STABILIZATION = intPreferencesKey("stroke_stabilization")
         val AUTO_MATH_SOLVER_ENABLED = booleanPreferencesKey("auto_math_solver_enabled")
@@ -437,6 +438,7 @@ class SettingsRepositoryImpl @Inject constructor(
             pressureSensitivity = enumOrDefault(prefs[Keys.PRESSURE_SENSITIVITY], PressureSensitivity.NATURAL),
             strokeStabilization = (prefs[Keys.STROKE_STABILIZATION] ?: 35).coerceIn(0, 100),
             scribbleToEraseEnabled = prefs[Keys.SCRIBBLE_TO_ERASE] ?: true,
+            multiFingerTapUndoRedoEnabled = prefs[Keys.MULTI_FINGER_TAP_UNDO_REDO] ?: true,
             autoMathSolverEnabled = prefs[Keys.AUTO_MATH_SOLVER_ENABLED] ?: true,
             mathAngleMode = enumOrDefault(prefs[Keys.MATH_ANGLE_MODE], MathAngleMode.DEG),
             mathAnswerInsertMode = enumOrDefault(
@@ -480,6 +482,10 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setScribbleToErase(enabled: Boolean) {
         context.archNoteDataStore.edit { it[Keys.SCRIBBLE_TO_ERASE] = enabled }
+    }
+
+    override suspend fun setMultiFingerTapUndoRedoEnabled(enabled: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.MULTI_FINGER_TAP_UNDO_REDO] = enabled }
     }
 
     override suspend fun setAutoMathSolverEnabled(enabled: Boolean) {

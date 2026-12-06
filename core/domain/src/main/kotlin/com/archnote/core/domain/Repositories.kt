@@ -69,6 +69,7 @@ interface SettingsRepository {
     suspend fun setPressureSensitivity(sensitivity: PressureSensitivity)
     suspend fun setStrokeStabilization(percent: Int)
     suspend fun setScribbleToErase(enabled: Boolean)
+    suspend fun setMultiFingerTapUndoRedoEnabled(enabled: Boolean)
     suspend fun setAutoMathSolverEnabled(enabled: Boolean)
     suspend fun setMathAngleMode(mode: MathAngleMode)
     suspend fun setMathAnswerInsertMode(mode: MathAnswerInsertMode)

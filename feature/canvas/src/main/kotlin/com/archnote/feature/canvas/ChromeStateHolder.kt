@@ -92,6 +92,7 @@ sealed interface TransientSurface {
     data object EraserConfig : TransientSurface
     data object LineStylePicker : TransientSurface
     data object PaperAndTemplate : TransientSurface
+    data object ToolsHub : TransientSurface
     data object StampPicker : TransientSurface
     data object MathControls : TransientSurface
     data object TriangleHelper : TransientSurface
