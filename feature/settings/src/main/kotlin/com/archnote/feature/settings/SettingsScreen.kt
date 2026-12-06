@@ -851,22 +851,28 @@ private fun <T> SegmentedChoiceRow(
     onSelect: (T) -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
+    val trackShape = RoundedCornerShape(14.dp)
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(trackShape)
+            .background(colors.surfaceRecessed)
+            .border(1.dp, colors.outlineHairline, trackShape)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         options.forEach { (value, label) ->
             val isSelected = value == selected
-            val shape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+            val shape = RoundedCornerShape(10.dp)
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .height(42.dp)
                     .clip(shape)
-                    .background(if (isSelected) colors.primaryContainer else colors.desk)
+                    .background(if (isSelected) colors.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
                     .border(
-                        width = 1.dp,
-                        color = if (isSelected) colors.primary else colors.outlineHairline,
+                        width = if (isSelected) 1.dp else 0.dp,
+                        color = if (isSelected) colors.primary.copy(alpha = 0.55f) else androidx.compose.ui.graphics.Color.Transparent,
                         shape = shape,
                     )
                     .clickable { onSelect(value) },
@@ -875,7 +881,7 @@ private fun <T> SegmentedChoiceRow(
                 Text(
                     text = label,
                     style = ArchNoteTypography.labelMedium,
-                    color = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
+                    color = if (isSelected) colors.onPrimaryContainer else colors.onSurfaceVariant,
                 )
             }
         }

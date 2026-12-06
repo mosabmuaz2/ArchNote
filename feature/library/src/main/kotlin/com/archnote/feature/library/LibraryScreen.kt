@@ -3,9 +3,15 @@ package com.archnote.feature.library
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,21 +27,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -46,6 +56,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,19 +64,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -84,6 +99,7 @@ import com.archnote.core.designsystem.PdfExportCompletedDialog
 import com.archnote.core.designsystem.PdfExportProgressDialog
 import com.archnote.core.designsystem.PdfImportConfigDialog
 import com.archnote.core.domain.NotebookRepository
+import com.archnote.core.domain.OpenTabRepository
 import com.archnote.core.domain.PdfRepository
 import com.archnote.core.domain.SearchRepository
 import com.archnote.core.model.GlobalSearchResults
@@ -93,6 +109,7 @@ import com.archnote.core.model.PaperType
 import com.archnote.core.model.PdfExportProgress
 import com.archnote.core.model.PdfImportPreview
 import com.archnote.core.model.PdfImportRequest
+import com.archnote.core.model.PersistedOpenTab
 import com.archnote.core.model.SearchMatchSource
 import com.archnote.core.model.SearchNormalizer
 import com.archnote.core.model.SearchPageHit
@@ -133,12 +150,20 @@ enum class LibrarySection {
 }
 
 @Immutable
+data class LibraryTabItem(
+    val notebookId: String,
+    val title: String,
+    val subjectColorArgb: Int,
+)
+
+@Immutable
 data class LibraryUiState(
     val subjects: ImmutableList<Subject> = persistentListOf(),
     val section: LibrarySection = LibrarySection.ALL_NOTES,
     val selectedSubjectId: String? = null,
     val notebooks: ImmutableList<Notebook> = persistentListOf(),
     val trashedNotebooks: ImmutableList<Notebook> = persistentListOf(),
+    val openTabs: ImmutableList<LibraryTabItem> = persistentListOf(),
     val favoritesOnlyFilter: Boolean = false,
     val sortOrder: LibrarySortOrder = LibrarySortOrder.LAST_MODIFIED,
     val searchQuery: String = "",
@@ -156,12 +181,15 @@ data class LibraryUiState(
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val notebookRepository: NotebookRepository,
+    private val openTabRepository: OpenTabRepository,
     private val pdfRepository: PdfRepository,
     private val searchRepository: SearchRepository,
 ) : ViewModel() {
 
     private val _selectedSubjectId = MutableStateFlow<String?>(null)
     private val _rawNotebooks = MutableStateFlow<List<Notebook>>(emptyList())
+    private val _allNotebooksById = MutableStateFlow<Map<String, Notebook>>(emptyMap())
+    private val _persistedTabs = MutableStateFlow<List<PersistedOpenTab>>(emptyList())
     private val _uiState = MutableStateFlow(LibraryUiState())
     val uiState: StateFlow<LibraryUiState> = _uiState.asStateFlow()
 
@@ -170,10 +198,18 @@ class LibraryViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             notebookRepository.ensureSeeded()
+            refreshOpenTabs()
         }
         viewModelScope.launch {
             notebookRepository.observeSubjects().collectLatest { subjects ->
                 _uiState.update { it.copy(subjects = subjects.toImmutableList()) }
+                recomputeOpenTabItems()
+            }
+        }
+        viewModelScope.launch {
+            notebookRepository.observeNotebooks(null).collectLatest { allNotebooks ->
+                _allNotebooksById.value = allNotebooks.associateBy { it.id }
+                recomputeOpenTabItems()
             }
         }
         viewModelScope.launch {
@@ -190,6 +226,41 @@ class LibraryViewModel @Inject constructor(
                 _uiState.update { it.copy(trashedNotebooks = trashed.toImmutableList()) }
             }
         }
+    }
+
+    fun refreshOpenTabs() {
+        viewModelScope.launch {
+            _persistedTabs.value = openTabRepository.loadOpenTabs()
+            recomputeOpenTabItems()
+        }
+    }
+
+    fun closeOpenTab(notebookId: String) {
+        viewModelScope.launch {
+            val remaining = _persistedTabs.value.filterNot { it.notebookId == notebookId }
+            val currentActive = openTabRepository.getActiveTabNotebookId()
+            val nextActive = if (currentActive == notebookId) remaining.firstOrNull()?.notebookId else currentActive
+            openTabRepository.saveOpenTabs(
+                tabs = remaining.mapIndexed { idx, tab -> tab.copy(position = idx) },
+                activeNotebookId = nextActive,
+            )
+            _persistedTabs.value = remaining
+            recomputeOpenTabItems()
+        }
+    }
+
+    private fun recomputeOpenTabItems() {
+        val subjectsById = _uiState.value.subjects.associateBy { it.id }
+        val notebooksById = _allNotebooksById.value
+        val items = _persistedTabs.value.mapNotNull { tab ->
+            val nb = notebooksById[tab.notebookId] ?: return@mapNotNull null
+            LibraryTabItem(
+                notebookId = nb.id,
+                title = nb.title.ifBlank { "Untitled" },
+                subjectColorArgb = subjectsById[nb.subjectId]?.colorArgb ?: 0xFF3B82F6.toInt(),
+            )
+        }
+        _uiState.update { it.copy(openTabs = items.toImmutableList()) }
     }
 
     private fun recomputeVisibleNotebooks() {
@@ -328,6 +399,39 @@ class LibraryViewModel @Inject constructor(
     fun toggleFavorite(notebook: Notebook) {
         viewModelScope.launch {
             notebookRepository.toggleNotebookFavorite(notebook.id, !notebook.isFavorite)
+        }
+    }
+
+    fun moveNotebooksToFolder(notebookIds: Set<String>, targetSubjectId: String) {
+        if (notebookIds.isEmpty()) return
+        viewModelScope.launch {
+            notebookIds.forEach { id ->
+                notebookRepository.moveNotebookToSubject(id, targetSubjectId)
+            }
+            val folderName = _uiState.value.subjects.firstOrNull { it.id == targetSubjectId }?.name ?: "Folder"
+            _uiState.update { it.copy(statusMessage = "Moved ${notebookIds.size} documents to $folderName") }
+        }
+    }
+
+    fun trashNotebooks(notebookIds: Set<String>) {
+        if (notebookIds.isEmpty()) return
+        viewModelScope.launch {
+            notebookIds.forEach { id ->
+                notebookRepository.moveNotebookToTrash(id)
+            }
+            _uiState.update { it.copy(statusMessage = "Moved ${notebookIds.size} documents to Trash") }
+        }
+    }
+
+    fun favoriteNotebooks(notebookIds: Set<String>, favorite: Boolean) {
+        if (notebookIds.isEmpty()) return
+        viewModelScope.launch {
+            notebookIds.forEach { id ->
+                notebookRepository.toggleNotebookFavorite(id, favorite)
+            }
+            _uiState.update {
+                it.copy(statusMessage = if (favorite) "Added ${notebookIds.size} to Favorites" else "Removed ${notebookIds.size} from Favorites")
+            }
         }
     }
 
@@ -546,9 +650,12 @@ fun LibraryScreen(
     val context = LocalContext.current
     val widthClass = currentWindowAdaptiveInfo().windowSizeClass.windowWidthSizeClass
     val showSidePane = widthClass != WindowWidthSizeClass.COMPACT
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val coroutineScope = rememberCoroutineScope()
 
     var renamingNotebook by remember { mutableStateOf<Notebook?>(null) }
     var movingNotebook by remember { mutableStateOf<Notebook?>(null) }
+    var batchMovingIds by remember { mutableStateOf<Set<String>?>(null) }
     var changingCoverNotebook by remember { mutableStateOf<Notebook?>(null) }
     var showCreateNotebookSheet by remember { mutableStateOf(false) }
     var permanentlyDeletingNotebook by remember { mutableStateOf<Notebook?>(null) }
@@ -556,7 +663,21 @@ fun LibraryScreen(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var editingFolder by remember { mutableStateOf<Subject?>(null) }
     var pendingExportNotebookId by remember { mutableStateOf<String?>(null) }
+    var isSearchExpanded by remember { mutableStateOf(false) }
+    var isMultiSelectMode by remember { mutableStateOf(false) }
+    var selectedNotebookIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showNewDropdown by remember { mutableStateOf(false) }
+    var showSortDropdown by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshOpenTabs()
+    }
+
+    LaunchedEffect(state.section, state.selectedSubjectId) {
+        isMultiSelectMode = false
+        selectedNotebookIds = emptySet()
+    }
 
     LaunchedEffect(state.statusMessage, state.lastTrashedNotebookId) {
         val msg = state.statusMessage ?: return@LaunchedEffect
@@ -591,268 +712,548 @@ fun LibraryScreen(
     }
 
     val subjectsById = remember(state.subjects) { state.subjects.associateBy { it.id } }
+    val visibleNotebookIds = remember(state.notebooks) { state.notebooks.map { it.id }.toSet() }
+    val validSelectedIds = remember(selectedNotebookIds, visibleNotebookIds) {
+        selectedNotebookIds.filterTo(LinkedHashSet()) { it in visibleNotebookIds }
+    }
 
-    Scaffold(
-        containerColor = colors.desk,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        floatingActionButton = {
-            if (state.section != LibrarySection.TRASH) {
-                FloatingActionButton(
-                    onClick = { showCreateNotebookSheet = true },
-                    containerColor = colors.primary,
-                    contentColor = colors.onPrimary,
-                    shape = RoundedCornerShape(ArchNoteRadius.radiusMd),
-                ) {
-                    Icon(
-                        imageVector = ArchNoteIcons.Add,
-                        contentDescription = "New notebook",
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            }
-        },
-    ) { innerPadding ->
-        Row(
+    val sidebarContent: @Composable (onDismissDrawer: (() -> Unit)?) -> Unit = { dismissDrawer ->
+        SubjectsPane(
+            subjects = state.subjects,
+            section = state.section,
+            selectedSubjectId = state.selectedSubjectId,
+            trashCount = state.trashedNotebooks.size,
+            onSelectAllNotes = {
+                viewModel.selectAllNotes()
+                dismissDrawer?.invoke()
+            },
+            onSelectFavorites = {
+                viewModel.selectFavoritesSection()
+                dismissDrawer?.invoke()
+            },
+            onSelectTrash = {
+                viewModel.selectTrashSection()
+                dismissDrawer?.invoke()
+            },
+            onSelectSubject = { id ->
+                viewModel.selectSubject(id)
+                dismissDrawer?.invoke()
+            },
+            onCreateFolderClick = {
+                dismissDrawer?.invoke()
+                showCreateFolderDialog = true
+            },
+            onEditFolderClick = { folder ->
+                dismissDrawer?.invoke()
+                editingFolder = folder
+            },
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .statusBarsPadding(),
-        ) {
-            if (showSidePane) {
-                SubjectsPane(
-                    subjects = state.subjects,
-                    section = state.section,
-                    selectedSubjectId = state.selectedSubjectId,
-                    trashCount = state.trashedNotebooks.size,
-                    onSelectAllNotes = viewModel::selectAllNotes,
-                    onSelectFavorites = viewModel::selectFavoritesSection,
-                    onSelectTrash = viewModel::selectTrashSection,
-                    onSelectSubject = viewModel::selectSubject,
-                    onCreateFolderClick = { showCreateFolderDialog = true },
-                    onEditFolderClick = { editingFolder = it },
-                    onOpenSettings = onOpenSettings,
-                    modifier = Modifier
-                        .width(280.dp)
-                        .fillMaxHeight()
-                        .background(colors.surface)
-                        .border(width = 1.dp, color = colors.outlineHairline),
-                )
-            }
+                .width(220.dp)
+                .fillMaxHeight()
+                .background(colors.surface),
+        )
+    }
 
+    val mainScaffold: @Composable () -> Unit = {
+        Scaffold(
+            containerColor = colors.desk,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        ) { innerPadding ->
             Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .padding(horizontal = ArchNoteSpacing.space6, vertical = ArchNoteSpacing.space4),
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .statusBarsPadding(),
             ) {
-                // Global Offline Search Bar (stylus + finger friendly)
-                if (state.section != LibrarySection.TRASH) {
-                    OutlinedTextField(
-                        value = state.searchQuery,
-                        onValueChange = viewModel::updateSearchQuery,
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(ArchNoteRadius.radiusMd),
-                        placeholder = {
-                            Text(
-                                "Search handwriting, PDFs, notes, folders…",
-                                style = ArchNoteTypography.bodyMedium,
-                                color = colors.onSurfaceVariant,
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = ArchNoteIcons.Search,
-                                contentDescription = "Search",
-                                tint = colors.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        },
-                        trailingIcon = {
-                            if (state.searchQuery.isNotEmpty()) {
-                                IconButton(onClick = viewModel::clearSearch) {
-                                    Icon(
-                                        imageVector = ArchNoteIcons.Close,
-                                        contentDescription = "Clear search",
-                                        tint = colors.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        },
-                    )
-                    Spacer(Modifier.height(ArchNoteSpacing.space3))
-                }
+                // Seamless GoodNotes-style Top Multi-Tab Bar with crisp Home icon
+                LibraryTopTabBar(
+                    openTabs = state.openTabs,
+                    onSelectTab = onOpenNotebook,
+                    onCloseTab = viewModel::closeOpenTab,
+                    onNewNotebookClick = { showCreateNotebookSheet = true },
+                )
 
-                // If search query is active, show grouped offline search results
-                if (state.searchQuery.isNotBlank() && state.section != LibrarySection.TRASH) {
-                    GlobalSearchResultsList(
-                        results = state.searchResults,
-                        isSearching = state.isSearching,
-                        subjectsById = subjectsById,
-                        onOpenFolder = { folderId ->
-                            viewModel.clearSearch()
-                            viewModel.selectSubject(folderId)
-                        },
-                        onOpenNotebook = onOpenNotebook,
-                        onOpenPageHit = { hit ->
-                            onOpenNotebookAtPage(hit.notebookId, hit.pageIndex)
-                        },
-                    )
-                } else if (state.section == LibrarySection.TRASH) {
-                    TrashSectionContent(
-                        trashedNotebooks = state.trashedNotebooks,
-                        subjectsById = subjectsById,
-                        onRestore = { viewModel.restoreNotebookFromTrash(it.id) },
-                        onPermanentDelete = { permanentlyDeletingNotebook = it },
-                        onEmptyTrash = { confirmEmptyTrash = true },
-                    )
-                } else {
-                    // Breadcrumb + Actions Header
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        LibraryBreadcrumbHeader(
-                            section = state.section,
-                            selectedSubjectId = state.selectedSubjectId,
-                            subjectsById = subjectsById,
-                            onSelectAllNotes = viewModel::selectAllNotes,
-                            onSelectSubject = viewModel::selectSubject,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Button(
-                                onClick = { showCreateNotebookSheet = true },
-                                shape = RoundedCornerShape(ArchNoteRadius.radiusSm),
-                            ) {
-                                Icon(
-                                    imageVector = ArchNoteIcons.Add,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("New Notebook", style = ArchNoteTypography.labelMedium)
-                            }
-                            OutlinedButton(
-                                onClick = { pdfImportLauncher.launch(arrayOf("application/pdf")) },
-                                shape = RoundedCornerShape(ArchNoteRadius.radiusSm),
-                            ) {
-                                Icon(
-                                    imageVector = ArchNoteIcons.Add,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Import PDF", style = ArchNoteTypography.labelMedium)
-                            }
-                            if (!showSidePane) {
-                                IconButton(onClick = onOpenSettings) {
-                                    Icon(
-                                        imageVector = ArchNoteIcons.Settings,
-                                        contentDescription = "Settings",
-                                        tint = colors.onSurface,
-                                    )
-                                }
-                            }
-                        }
-                    }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(colors.outlineHairline),
+                )
 
-                    Spacer(Modifier.height(ArchNoteSpacing.space2))
-
-                    // Quick Filter & Sort Row (Favorites chip + Sort order pills + compact nav)
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!showSidePane) {
-                            item("compact_trash") {
-                                FilterPill(
-                                    label = "Trash (${state.trashedNotebooks.size})",
-                                    selected = false,
-                                    onClick = viewModel::selectTrashSection,
-                                )
-                            }
-                            item("compact_folder") {
-                                FilterPill(
-                                    label = "+ Folder",
-                                    selected = false,
-                                    onClick = { showCreateFolderDialog = true },
-                                )
-                            }
-                        }
-                        if (state.section != LibrarySection.FAVORITES) {
-                            item("fav_chip") {
-                                FilterPill(
-                                    label = "★ Favorites",
-                                    selected = state.favoritesOnlyFilter,
-                                    onClick = viewModel::toggleFavoritesChip,
-                                )
-                            }
-                        }
-                        items(LibrarySortOrder.entries, key = { it.name }) { order ->
-                            FilterPill(
-                                label = order.label,
-                                selected = state.sortOrder == order,
-                                onClick = { viewModel.setSortOrder(order) },
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(ArchNoteSpacing.space4))
-
-                    if (state.notebooks.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                ) {
+                    if (showSidePane) {
+                        sidebarContent(null)
                         Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = if (state.favoritesOnlyFilter || state.section == LibrarySection.FAVORITES) {
-                                    "No favorite notebooks yet. Tap ★ on any notebook to pin it here."
-                                } else {
-                                    "No notebooks in this folder yet. Tap + to create a note or import a PDF."
-                                },
-                                style = ArchNoteTypography.bodyMedium,
-                                color = colors.onSurfaceVariant,
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(colors.outlineHairline),
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .padding(horizontal = 28.dp, vertical = 20.dp),
+                    ) {
+                        if (state.section == LibrarySection.TRASH) {
+                            TrashSectionContent(
+                                trashedNotebooks = state.trashedNotebooks,
+                                subjectsById = subjectsById,
+                                showMenuButton = !showSidePane,
+                                onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
+                                onRestore = { viewModel.restoreNotebookFromTrash(it.id) },
+                                onPermanentDelete = { permanentlyDeletingNotebook = it },
+                                onEmptyTrash = { confirmEmptyTrash = true },
                             )
-                        }
-                    } else {
-                        LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = 168.dp),
-                            contentPadding = PaddingValues(bottom = 88.dp),
-                            horizontalArrangement = Arrangement.spacedBy(ArchNoteSpacing.space6),
-                            verticalArrangement = Arrangement.spacedBy(ArchNoteSpacing.space6),
-                        ) {
-                            items(state.notebooks, key = { it.id }) { nb ->
-                                val spineColor = Color(subjectsById[nb.subjectId]?.colorArgb ?: 0xFF33598C.toInt())
-                                NotebookCoverCard(
-                                    notebook = nb,
-                                    spineColor = spineColor,
-                                    onClick = { onOpenNotebook(nb.id) },
-                                    onToggleFavorite = { viewModel.toggleFavorite(nb) },
-                                    onChangeCoverClick = { changingCoverNotebook = nb },
-                                    onPrintClick = { viewModel.printNotebook(context, nb) },
-                                    onMoveClick = { movingNotebook = nb },
-                                    onExportPdfClick = {
-                                        pendingExportNotebookId = nb.id
-                                        val safeName = nb.title
-                                            .trim()
-                                            .ifBlank { "ArchNote" }
-                                            .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
-                                        pdfExportLauncher.launch("$safeName.pdf")
+                        } else {
+                            // Calm, uncluttered Content Header
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    if (!showSidePane) {
+                                        HeaderIconPill(
+                                            icon = ArchNoteIcons.Menu,
+                                            contentDescription = "Open navigation menu",
+                                            active = false,
+                                            onClick = { coroutineScope.launch { drawerState.open() } },
+                                        )
+                                    }
+                                    LibraryBreadcrumbHeader(
+                                        section = state.section,
+                                        selectedSubjectId = state.selectedSubjectId,
+                                        subjectsById = subjectsById,
+                                        onSelectAllNotes = viewModel::selectAllNotes,
+                                        onSelectSubject = viewModel::selectSubject,
+                                    )
+                                }
+
+                                // Right Action Cluster: + New pill, Sort pill, Multi-select, Search, Settings
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    // Prominent engineering-blue "+ New" pill with dropdown
+                                    Box {
+                                        Row(
+                                            modifier = Modifier
+                                                .height(38.dp)
+                                                .clip(RoundedCornerShape(19.dp))
+                                                .background(colors.primary)
+                                                .clickable { showNewDropdown = true }
+                                                .padding(horizontal = 16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = ArchNoteIcons.Add,
+                                                contentDescription = null,
+                                                tint = colors.onPrimary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = "New",
+                                                style = ArchNoteTypography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.onPrimary,
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showNewDropdown,
+                                            onDismissRequest = { showNewDropdown = false },
+                                            containerColor = colors.surfacePopover,
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("New Notebook", color = colors.onSurface) },
+                                                leadingIcon = {
+                                                    Icon(ArchNoteIcons.CoverBook, null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                                                },
+                                                onClick = {
+                                                    showNewDropdown = false
+                                                    showCreateNotebookSheet = true
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Import PDF", color = colors.onSurface) },
+                                                leadingIcon = {
+                                                    Icon(ArchNoteIcons.Documents, null, tint = colors.accentTeal, modifier = Modifier.size(18.dp))
+                                                },
+                                                onClick = {
+                                                    showNewDropdown = false
+                                                    pdfImportLauncher.launch(arrayOf("application/pdf"))
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("New Folder", color = colors.onSurface) },
+                                                leadingIcon = {
+                                                    Icon(ArchNoteIcons.Folder, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                                },
+                                                onClick = {
+                                                    showNewDropdown = false
+                                                    showCreateFolderDialog = true
+                                                },
+                                            )
+                                        }
+                                    }
+
+                                    // Subtle Sort pill (Date ⌄ / Name ⌄ / Created ⌄)
+                                    Box {
+                                        val sortShortLabel = when (state.sortOrder) {
+                                            LibrarySortOrder.LAST_MODIFIED -> "Date"
+                                            LibrarySortOrder.NAME_AZ -> "Name"
+                                            LibrarySortOrder.DATE_CREATED -> "Created"
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .height(38.dp)
+                                                .clip(RoundedCornerShape(19.dp))
+                                                .background(colors.surface)
+                                                .border(1.dp, colors.outlineHairline, RoundedCornerShape(19.dp))
+                                                .clickable { showSortDropdown = true }
+                                                .padding(horizontal = 13.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Text(
+                                                text = sortShortLabel,
+                                                style = ArchNoteTypography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = colors.onSurface,
+                                            )
+                                            Icon(
+                                                imageVector = ArchNoteIcons.ChevronDown,
+                                                contentDescription = "Sort order",
+                                                tint = colors.onSurfaceVariant,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showSortDropdown,
+                                            onDismissRequest = { showSortDropdown = false },
+                                            containerColor = colors.surfacePopover,
+                                        ) {
+                                            LibrarySortOrder.entries.forEach { order ->
+                                                val selected = state.sortOrder == order
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = order.label,
+                                                            color = if (selected) colors.primary else colors.onSurface,
+                                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                        )
+                                                    },
+                                                    trailingIcon = if (selected) {
+                                                        {
+                                                            Icon(
+                                                                imageVector = ArchNoteIcons.Check,
+                                                                contentDescription = null,
+                                                                tint = colors.primary,
+                                                                modifier = Modifier.size(16.dp),
+                                                            )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                    onClick = {
+                                                        showSortDropdown = false
+                                                        viewModel.setSortOrder(order)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Multi-select check icon
+                                    HeaderIconPill(
+                                        icon = ArchNoteIcons.CheckCircle,
+                                        contentDescription = "Select documents",
+                                        active = isMultiSelectMode,
+                                        onClick = {
+                                            isMultiSelectMode = !isMultiSelectMode
+                                            if (!isMultiSelectMode) selectedNotebookIds = emptySet()
+                                        },
+                                    )
+
+                                    // Smoothly expanding Search icon
+                                    HeaderIconPill(
+                                        icon = ArchNoteIcons.Search,
+                                        contentDescription = "Search library",
+                                        active = isSearchExpanded || state.searchQuery.isNotBlank(),
+                                        onClick = {
+                                            if (isSearchExpanded && state.searchQuery.isNotBlank()) {
+                                                viewModel.clearSearch()
+                                            }
+                                            isSearchExpanded = !isSearchExpanded
+                                        },
+                                    )
+
+                                    // Settings icon
+                                    HeaderIconPill(
+                                        icon = ArchNoteIcons.Settings,
+                                        contentDescription = "Settings",
+                                        active = false,
+                                        onClick = onOpenSettings,
+                                    )
+                                }
+                            }
+
+                            // Smoothly expandable Offline Search Bar
+                            AnimatedVisibility(
+                                visible = isSearchExpanded || state.searchQuery.isNotBlank(),
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut(),
+                            ) {
+                                Column {
+                                    Spacer(Modifier.height(14.dp))
+                                    OutlinedTextField(
+                                        value = state.searchQuery,
+                                        onValueChange = viewModel::updateSearchQuery,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        placeholder = {
+                                            Text(
+                                                "Search handwriting, PDFs, notes, folders…",
+                                                style = ArchNoteTypography.bodyMedium,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = ArchNoteIcons.Search,
+                                                contentDescription = "Search",
+                                                tint = colors.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        },
+                                        trailingIcon = {
+                                            IconButton(
+                                                onClick = {
+                                                    if (state.searchQuery.isNotEmpty()) {
+                                                        viewModel.clearSearch()
+                                                    } else {
+                                                        isSearchExpanded = false
+                                                    }
+                                                },
+                                            ) {
+                                                Icon(
+                                                    imageVector = ArchNoteIcons.Close,
+                                                    contentDescription = "Close search",
+                                                    tint = colors.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+
+                            // Contextual Multi-Select Action Bar
+                            AnimatedVisibility(
+                                visible = isMultiSelectMode && state.searchQuery.isBlank(),
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut(),
+                            ) {
+                                Column {
+                                    Spacer(Modifier.height(12.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(colors.surface)
+                                            .border(1.dp, colors.outlineHairline, RoundedCornerShape(14.dp))
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = "${validSelectedIds.size} selected",
+                                            style = ArchNoteTypography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.onSurface,
+                                        )
+                                        Spacer(Modifier.weight(1f))
+                                        FilterPill(
+                                            label = if (validSelectedIds.size == state.notebooks.size && state.notebooks.isNotEmpty()) "Clear" else "Select All",
+                                            selected = false,
+                                            onClick = {
+                                                selectedNotebookIds = if (validSelectedIds.size == state.notebooks.size) {
+                                                    emptySet()
+                                                } else {
+                                                    state.notebooks.map { it.id }.toSet()
+                                                }
+                                            },
+                                        )
+                                        if (validSelectedIds.isNotEmpty()) {
+                                            FilterPill(
+                                                label = "★ Favorite",
+                                                selected = false,
+                                                onClick = {
+                                                    viewModel.favoriteNotebooks(validSelectedIds, true)
+                                                    isMultiSelectMode = false
+                                                    selectedNotebookIds = emptySet()
+                                                },
+                                            )
+                                            FilterPill(
+                                                label = "Move",
+                                                selected = false,
+                                                onClick = { batchMovingIds = validSelectedIds },
+                                            )
+                                            FilterPill(
+                                                label = "Trash",
+                                                selected = false,
+                                                isDestructive = true,
+                                                onClick = {
+                                                    viewModel.trashNotebooks(validSelectedIds)
+                                                    isMultiSelectMode = false
+                                                    selectedNotebookIds = emptySet()
+                                                },
+                                            )
+                                        }
+                                        FilterPill(
+                                            label = "Done",
+                                            selected = true,
+                                            onClick = {
+                                                isMultiSelectMode = false
+                                                selectedNotebookIds = emptySet()
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(22.dp))
+
+                            // Active search results OR clean GoodNotes-grade Notebook Grid
+                            if (state.searchQuery.isNotBlank()) {
+                                GlobalSearchResultsList(
+                                    results = state.searchResults,
+                                    isSearching = state.isSearching,
+                                    subjectsById = subjectsById,
+                                    onOpenFolder = { folderId ->
+                                        viewModel.clearSearch()
+                                        isSearchExpanded = false
+                                        viewModel.selectSubject(folderId)
                                     },
-                                    onDeleteClick = { viewModel.moveNotebookToTrash(nb) },
-                                    onRenameClick = { renamingNotebook = nb },
+                                    onOpenNotebook = onOpenNotebook,
+                                    onOpenPageHit = { hit ->
+                                        onOpenNotebookAtPage(hit.notebookId, hit.pageIndex)
+                                    },
                                 )
+                            } else if (state.notebooks.isEmpty()) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (state.section == LibrarySection.FAVORITES) {
+                                                ArchNoteIcons.StarOutline
+                                            } else {
+                                                ArchNoteIcons.Documents
+                                            },
+                                            contentDescription = null,
+                                            tint = colors.onSurfaceVariant.copy(alpha = 0.45f),
+                                            modifier = Modifier.size(40.dp),
+                                        )
+                                        Text(
+                                            text = if (state.favoritesOnlyFilter || state.section == LibrarySection.FAVORITES) {
+                                                "No favorite documents yet"
+                                            } else {
+                                                "No documents here yet"
+                                            },
+                                            style = ArchNoteTypography.titleMedium,
+                                            color = colors.onSurface,
+                                        )
+                                        Text(
+                                            text = if (state.favoritesOnlyFilter || state.section == LibrarySection.FAVORITES) {
+                                                "Tap ☆ on any notebook corner to pin it to Favorites."
+                                            } else {
+                                                "Tap + New to create a notebook or import a PDF."
+                                            },
+                                            style = ArchNoteTypography.bodyMedium,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Adaptive(minSize = 164.dp),
+                                    contentPadding = PaddingValues(bottom = 40.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                                ) {
+                                    items(state.notebooks, key = { it.id }) { nb ->
+                                        val spineColor = Color(subjectsById[nb.subjectId]?.colorArgb ?: 0xFF3B82F6.toInt())
+                                        val isSelected = nb.id in validSelectedIds
+                                        NotebookCoverCard(
+                                            notebook = nb,
+                                            spineColor = spineColor,
+                                            isMultiSelectMode = isMultiSelectMode,
+                                            isSelected = isSelected,
+                                            onClick = {
+                                                if (isMultiSelectMode) {
+                                                    selectedNotebookIds = if (isSelected) {
+                                                        selectedNotebookIds - nb.id
+                                                    } else {
+                                                        selectedNotebookIds + nb.id
+                                                    }
+                                                } else {
+                                                    onOpenNotebook(nb.id)
+                                                }
+                                            },
+                                            onToggleFavorite = { viewModel.toggleFavorite(nb) },
+                                            onChangeCoverClick = { changingCoverNotebook = nb },
+                                            onPrintClick = { viewModel.printNotebook(context, nb) },
+                                            onMoveClick = { movingNotebook = nb },
+                                            onExportPdfClick = {
+                                                pendingExportNotebookId = nb.id
+                                                val safeName = nb.title
+                                                    .trim()
+                                                    .ifBlank { "ArchNote" }
+                                                    .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
+                                                pdfExportLauncher.launch("$safeName.pdf")
+                                            },
+                                            onDeleteClick = { viewModel.moveNotebookToTrash(nb) },
+                                            onRenameClick = { renamingNotebook = nb },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showSidePane) {
+        mainScaffold()
+    } else {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                ModalDrawerSheet(
+                    drawerContainerColor = colors.surface,
+                    modifier = Modifier.width(240.dp),
+                ) {
+                    sidebarContent { coroutineScope.launch { drawerState.close() } }
+                }
+            },
+            content = mainScaffold,
+        )
     }
 
     if (showCreateNotebookSheet) {
@@ -944,6 +1345,34 @@ fun LibraryScreen(
             },
             confirmButton = {
                 TextButton(onClick = { movingNotebook = null }) { Text("Close") }
+            },
+        )
+    }
+
+    batchMovingIds?.let { ids ->
+        AlertDialog(
+            onDismissRequest = { batchMovingIds = null },
+            title = { Text("Move ${ids.size} Documents to Folder", style = ArchNoteTypography.titleMedium) },
+            text = {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(state.subjects, key = { it.id }) { subject ->
+                        SubjectRow(
+                            name = subject.name,
+                            dotColor = Color(subject.colorArgb),
+                            selected = false,
+                            indent = subject.parentId != null,
+                            onClick = {
+                                viewModel.moveNotebooksToFolder(ids, subject.id)
+                                batchMovingIds = null
+                                isMultiSelectMode = false
+                                selectedNotebookIds = emptySet()
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { batchMovingIds = null }) { Text("Close") }
             },
         )
     }
@@ -1040,6 +1469,151 @@ fun LibraryScreen(
 }
 
 @Composable
+private fun LibraryTopTabBar(
+    openTabs: ImmutableList<LibraryTabItem>,
+    onSelectTab: (String) -> Unit,
+    onCloseTab: (String) -> Unit,
+    onNewNotebookClick: () -> Unit,
+) {
+    val colors = LocalArchNoteColors.current
+    val scrollState = rememberScrollState()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .background(colors.surface)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // Active Home (Library) pill on the left
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.primaryContainer)
+                .border(1.dp, colors.primary.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = ArchNoteIcons.Home,
+                contentDescription = "Library Home",
+                tint = colors.primary,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(18.dp)
+                .background(colors.outlineHairline),
+        )
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(scrollState),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            openTabs.forEach { tab ->
+                val tabShape = RoundedCornerShape(10.dp)
+                Row(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .widthIn(min = 96.dp, max = 188.dp)
+                        .clip(tabShape)
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.outlineHairline, tabShape)
+                        .clickable { onSelectTab(tab.notebookId) }
+                        .padding(start = 10.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(Color(tab.subjectColorArgb)),
+                    )
+                    Text(
+                        text = tab.title,
+                        style = ArchNoteTypography.labelMedium,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .clickable { onCloseTab(tab.notebookId) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "×",
+                            fontSize = 13.sp,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            // Quick `+` tab button
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.outlineHairline, RoundedCornerShape(8.dp))
+                    .clickable(onClick = onNewNotebookClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = ArchNoteIcons.Add,
+                    contentDescription = "New notebook",
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeaderIconPill(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalArchNoteColors.current
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(if (active) colors.primaryContainer else colors.surface)
+            .border(
+                width = 1.dp,
+                color = if (active) colors.primary.copy(alpha = 0.6f) else colors.outlineHairline,
+                shape = CircleShape,
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (active) colors.primary else colors.onSurface,
+            modifier = Modifier.size(19.dp),
+        )
+    }
+}
+
+@Composable
 private fun LibraryBreadcrumbHeader(
     section: LibrarySection,
     selectedSubjectId: String?,
@@ -1048,15 +1622,20 @@ private fun LibraryBreadcrumbHeader(
     onSelectSubject: (String?) -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
+    val displayTitleStyle = ArchNoteTypography.titleLarge.copy(
+        fontSize = 26.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.3).sp,
+    )
     if (section == LibrarySection.FAVORITES) {
-        Text("Favorites", style = ArchNoteTypography.titleLarge, color = colors.onSurface)
+        Text("Favorites", style = displayTitleStyle, color = colors.onSurface)
         return
     }
     if (selectedSubjectId == null) {
-        Text("All Notes", style = ArchNoteTypography.titleLarge, color = colors.onSurface)
+        Text("Documents", style = displayTitleStyle, color = colors.onSurface)
         return
     }
-    // Build ancestor chain: All Notes › Parent › Current
+    // Build ancestor chain: Documents › Parent › Current
     val chain = remember(selectedSubjectId, subjectsById) {
         val list = ArrayList<Subject>()
         var cur = subjectsById[selectedSubjectId]
@@ -1073,8 +1652,8 @@ private fun LibraryBreadcrumbHeader(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
-            text = "All Notes",
-            style = ArchNoteTypography.titleMedium,
+            text = "Documents",
+            style = ArchNoteTypography.titleMedium.copy(fontWeight = FontWeight.Medium),
             color = colors.onSurfaceVariant,
             modifier = Modifier.clickable(onClick = onSelectAllNotes),
         )
@@ -1088,7 +1667,7 @@ private fun LibraryBreadcrumbHeader(
             val isLast = idx == chain.lastIndex
             Text(
                 text = sub.name,
-                style = if (isLast) ArchNoteTypography.titleLarge else ArchNoteTypography.titleMedium,
+                style = if (isLast) displayTitleStyle else ArchNoteTypography.titleMedium,
                 color = if (isLast) colors.onSurface else colors.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1102,6 +1681,7 @@ private fun LibraryBreadcrumbHeader(
 private fun FilterPill(
     label: String,
     selected: Boolean,
+    isDestructive: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
@@ -1109,15 +1689,35 @@ private fun FilterPill(
     Box(
         modifier = Modifier
             .clip(shape)
-            .background(if (selected) colors.primaryContainer else colors.surface)
-            .border(1.dp, if (selected) colors.primary else colors.outlineHairline, shape)
+            .background(
+                when {
+                    selected -> colors.primaryContainer
+                    isDestructive -> colors.destructive.copy(alpha = 0.12f)
+                    else -> colors.surfaceElevated
+                },
+            )
+            .border(
+                width = 1.dp,
+                color = when {
+                    selected -> colors.primary
+                    isDestructive -> colors.destructive.copy(alpha = 0.45f)
+                    else -> colors.outlineHairline
+                },
+                shape = shape,
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Text(
             text = label,
-            style = ArchNoteTypography.labelMedium,
-            color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+            style = ArchNoteTypography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = when {
+                selected -> colors.onPrimaryContainer
+                isDestructive -> colors.destructive
+                else -> colors.onSurface
+            },
         )
     }
 }
@@ -1310,6 +1910,8 @@ private fun buildHighlightedSnippet(snippet: String, query: String, highlightCol
 private fun TrashSectionContent(
     trashedNotebooks: List<Notebook>,
     subjectsById: Map<String, Subject>,
+    showMenuButton: Boolean = false,
+    onOpenDrawer: () -> Unit = {},
     onRestore: (Notebook) -> Unit,
     onPermanentDelete: (Notebook) -> Unit,
     onEmptyTrash: () -> Unit,
@@ -1320,7 +1922,28 @@ private fun TrashSectionContent(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Trash", style = ArchNoteTypography.titleLarge, color = colors.onSurface)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (showMenuButton) {
+                HeaderIconPill(
+                    icon = ArchNoteIcons.Menu,
+                    contentDescription = "Open navigation menu",
+                    active = false,
+                    onClick = onOpenDrawer,
+                )
+            }
+            Text(
+                text = "Trash",
+                style = ArchNoteTypography.titleLarge.copy(
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp,
+                ),
+                color = colors.onSurface,
+            )
+        }
         if (trashedNotebooks.isNotEmpty()) {
             OutlinedButton(
                 onClick = onEmptyTrash,
@@ -1476,10 +2099,11 @@ private fun SubjectsPane(
     onSelectSubject: (String?) -> Unit,
     onCreateFolderClick: () -> Unit,
     onEditFolderClick: (Subject) -> Unit,
-    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
+    var foldersExpanded by remember { mutableStateOf(true) }
+
     // Order subjects hierarchically: top-level followed immediately by their children
     val orderedSubjects = remember(subjects) {
         val byParent = subjects.groupBy { it.parentId }
@@ -1491,7 +2115,6 @@ private fun SubjectsPane(
                 result.add(child to true)
             }
         }
-        // Include any orphans whose parent was deleted
         val addedIds = result.map { it.first.id }.toSet()
         for (s in subjects) {
             if (s.id !in addedIds) result.add(s to false)
@@ -1500,96 +2123,211 @@ private fun SubjectsPane(
     }
 
     Column(
-        modifier = modifier.padding(ArchNoteSpacing.space4),
-        verticalArrangement = Arrangement.spacedBy(ArchNoteSpacing.space1),
+        modifier = modifier.padding(horizontal = 12.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        // Crisp ArchNote Brand Wordmark
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = ArchNoteSpacing.space2),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "ArchNote",
-                style = ArchNoteTypography.titleLarge,
-                color = colors.onSurface,
-            )
-            IconButton(onClick = onOpenSettings) {
-                Icon(
-                    imageVector = ArchNoteIcons.Settings,
-                    contentDescription = "Settings",
-                    tint = colors.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "A",
+                    style = ArchNoteTypography.labelLarge.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.sp,
+                    ),
+                    color = colors.onPrimary,
                 )
             }
+            Text(
+                text = "ArchNote",
+                style = ArchNoteTypography.titleLarge.copy(
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
+                ),
+                color = colors.onSurface,
+            )
         }
 
-        SubjectRow(
-            name = "All Notes",
-            dotColor = colors.primary,
+        Spacer(Modifier.height(10.dp))
+
+        // Primary rounded-pill navigation items
+        SidebarNavPill(
+            label = "Documents",
+            icon = ArchNoteIcons.Documents,
+            iconTint = if (section == LibrarySection.ALL_NOTES) colors.primary else colors.onSurfaceVariant,
             selected = section == LibrarySection.ALL_NOTES,
             onClick = onSelectAllNotes,
         )
-        SubjectRow(
-            name = "Favorites",
-            dotColor = Color(0xFFD4A017),
+        SidebarNavPill(
+            label = "Favorites",
+            icon = if (section == LibrarySection.FAVORITES) ArchNoteIcons.StarFilled else ArchNoteIcons.StarOutline,
+            iconTint = if (section == LibrarySection.FAVORITES) Color(0xFFEAB308) else colors.onSurfaceVariant,
             selected = section == LibrarySection.FAVORITES,
             onClick = onSelectFavorites,
         )
 
-        Spacer(Modifier.height(ArchNoteSpacing.space2))
+        Spacer(Modifier.height(12.dp))
 
+        // Expandable Folders section header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp),
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { foldersExpanded = !foldersExpanded }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "FOLDERS",
-                style = ArchNoteTypography.labelSmall,
-                color = colors.onSurfaceVariant,
-            )
-            IconButton(onClick = onCreateFolderClick, modifier = Modifier.size(28.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = if (foldersExpanded) ArchNoteIcons.ChevronDown else ArchNoteIcons.ChevronRight,
+                    contentDescription = if (foldersExpanded) "Collapse folders" else "Expand folders",
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = "Folders",
+                    style = ArchNoteTypography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.2.sp,
+                    ),
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onCreateFolderClick),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(
                     imageVector = ArchNoteIcons.Add,
                     contentDescription = "New Folder",
                     tint = colors.primary,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
             }
         }
 
-        LazyColumn(
+        AnimatedVisibility(
+            visible = foldersExpanded,
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
         ) {
-            items(orderedSubjects, key = { it.first.id }) { (subject, isChild) ->
-                SubjectRow(
-                    name = subject.name,
-                    dotColor = Color(subject.colorArgb),
-                    selected = section == LibrarySection.FOLDER && selectedSubjectId == subject.id,
-                    indent = isChild,
-                    onClick = { onSelectSubject(subject.id) },
-                    onEditClick = if (!subject.isInbox) {
-                        { onEditFolderClick(subject) }
-                    } else {
-                        null
-                    },
-                )
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                items(orderedSubjects, key = { it.first.id }) { (subject, isChild) ->
+                    SubjectRow(
+                        name = subject.name,
+                        dotColor = Color(subject.colorArgb),
+                        selected = section == LibrarySection.FOLDER && selectedSubjectId == subject.id,
+                        indent = isChild,
+                        onClick = { onSelectSubject(subject.id) },
+                        onEditClick = if (!subject.isInbox) {
+                            { onEditFolderClick(subject) }
+                        } else {
+                            null
+                        },
+                    )
+                }
             }
         }
 
-        Spacer(Modifier.height(ArchNoteSpacing.space2))
+        if (!foldersExpanded) {
+            Spacer(Modifier.weight(1f))
+        }
 
-        SubjectRow(
-            name = if (trashCount > 0) "Trash ($trashCount)" else "Trash",
-            dotColor = colors.destructive,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp)
+                .height(1.dp)
+                .background(colors.outlineHairline),
+        )
+
+        SidebarNavPill(
+            label = "Trash",
+            icon = ArchNoteIcons.Delete,
+            iconTint = if (section == LibrarySection.TRASH) colors.destructive else colors.onSurfaceVariant,
             selected = section == LibrarySection.TRASH,
+            trailingBadge = if (trashCount > 0) trashCount.toString() else null,
             onClick = onSelectTrash,
         )
+    }
+}
+
+@Composable
+private fun SidebarNavPill(
+    label: String,
+    icon: ImageVector,
+    iconTint: Color,
+    selected: Boolean,
+    trailingBadge: String? = null,
+    onClick: () -> Unit,
+) {
+    val colors = LocalArchNoteColors.current
+    val pillShape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(pillShape)
+            .background(if (selected) colors.primaryContainer else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = label,
+            style = ArchNoteTypography.bodyMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (trailingBadge != null) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (selected) colors.primary.copy(alpha = 0.2f) else colors.surfaceElevated)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = trailingBadge,
+                    style = ArchNoteTypography.labelSmall,
+                    color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
@@ -1606,9 +2344,9 @@ private fun SubjectRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
-            .padding(start = if (indent) 18.dp else 0.dp)
-            .clip(RoundedCornerShape(ArchNoteRadius.radiusSm))
+            .height(38.dp)
+            .padding(start = if (indent) 16.dp else 0.dp)
+            .clip(RoundedCornerShape(11.dp))
             .background(if (selected) colors.primaryContainer else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp),
@@ -1617,13 +2355,15 @@ private fun SubjectRow(
     ) {
         Box(
             modifier = Modifier
-                .size(10.dp)
-                .clip(RoundedCornerShape(50))
+                .size(9.dp)
+                .clip(CircleShape)
                 .background(dotColor),
         )
         Text(
             text = name,
-            style = ArchNoteTypography.bodyMedium,
+            style = ArchNoteTypography.bodyMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            ),
             color = if (selected) colors.onPrimaryContainer else colors.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1632,7 +2372,8 @@ private fun SubjectRow(
         if (onEditClick != null) {
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(26.dp)
+                    .clip(CircleShape)
                     .clickable(onClick = onEditClick),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1640,7 +2381,7 @@ private fun SubjectRow(
                     imageVector = ArchNoteIcons.MoreHoriz,
                     contentDescription = "Edit folder",
                     tint = colors.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
             }
         }
@@ -1651,6 +2392,8 @@ private fun SubjectRow(
 private fun NotebookCoverCard(
     notebook: Notebook,
     spineColor: Color,
+    isMultiSelectMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onChangeCoverClick: () -> Unit,
@@ -1663,20 +2406,39 @@ private fun NotebookCoverCard(
     val colors = LocalArchNoteColors.current
     var menuExpanded by remember { mutableStateOf(false) }
     val dateStr = remember(notebook.updatedAt) {
-        SimpleDateFormat("dd MMM", Locale.ENGLISH).format(Date(notebook.updatedAt))
+        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.ENGLISH).format(Date(notebook.updatedAt))
     }
+    val coverShape = RoundedCornerShape(
+        topStart = 4.dp,
+        bottomStart = 4.dp,
+        topEnd = 12.dp,
+        bottomEnd = 12.dp,
+    )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.75f)
-                .shadow(5.dp, RoundedCornerShape(topStart = 5.dp, bottomStart = 5.dp, topEnd = 12.dp, bottomEnd = 12.dp)),
+                .shadow(
+                    elevation = if (isSelected) 10.dp else 6.dp,
+                    shape = coverShape,
+                    ambientColor = Color.Black.copy(alpha = if (colors.isDarkChrome) 0.45f else 0.14f),
+                    spotColor = Color.Black.copy(alpha = if (colors.isDarkChrome) 0.55f else 0.18f),
+                )
+                .then(
+                    if (isSelected) {
+                        Modifier.border(2.5.dp, colors.primary, coverShape)
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             NotebookCoverPreview(
                 coverStyleId = notebook.coverStyleId,
@@ -1690,124 +2452,155 @@ private fun NotebookCoverCard(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .size(10.dp)
+                    .padding(9.dp)
+                    .size(9.dp)
                     .clip(CircleShape)
                     .background(spineColor)
                     .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape),
             )
-            // Favorite star toggle at top-right
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.24f))
-                    .clickable(onClick = onToggleFavorite),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (notebook.isFavorite) ArchNoteIcons.StarFilled else ArchNoteIcons.StarOutline,
-                    contentDescription = if (notebook.isFavorite) "Remove favorite" else "Favorite",
-                    tint = if (notebook.isFavorite) Color(0xFFFFD54F) else Color.White,
-                    modifier = Modifier.size(16.dp),
-                )
+            // Top-right corner: Favorite Star (☆ / ★) or Multi-Select Checkmark
+            if (isMultiSelectMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) colors.primary else Color.Black.copy(alpha = 0.35f))
+                        .border(1.5.dp, Color.White.copy(alpha = 0.9f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = ArchNoteIcons.Check,
+                            contentDescription = "Selected",
+                            tint = colors.onPrimary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(7.dp)
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = if (notebook.isFavorite) 0.34f else 0.22f))
+                        .clickable(onClick = onToggleFavorite),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (notebook.isFavorite) ArchNoteIcons.StarFilled else ArchNoteIcons.StarOutline,
+                        contentDescription = if (notebook.isFavorite) "Remove favorite" else "Favorite",
+                        tint = if (notebook.isFavorite) Color(0xFFFACC15) else Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
 
-        // Clean metadata row below cover
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        // Centered clean GoodNotes-style metadata below cover (2-line max title + chevron ⌄ + muted timestamp)
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { menuExpanded = true }
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = notebook.title,
+                        style = ArchNoteTypography.labelLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 18.sp,
+                        ),
+                        color = colors.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Icon(
+                        imageVector = ArchNoteIcons.ChevronDown,
+                        contentDescription = "Notebook actions",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
                 Text(
-                    text = notebook.title,
-                    style = ArchNoteTypography.labelLarge,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "$dateStr · ${notebook.defaultPaperSize.shortLabel} · ${notebook.defaultTemplate.displayName}",
+                    text = dateStr,
                     style = ArchNoteTypography.labelSmall,
                     color = colors.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
                 )
             }
-            Box {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .clickable { menuExpanded = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = ArchNoteIcons.MoreHoriz,
-                        contentDescription = "Notebook actions",
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Change Cover") },
-                        leadingIcon = { Icon(ArchNoteIcons.CoverBook, null, Modifier.size(18.dp)) },
-                        onClick = {
-                            menuExpanded = false
-                            onChangeCoverClick()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Print") },
-                        leadingIcon = { Icon(ArchNoteIcons.Print, null, Modifier.size(18.dp)) },
-                        onClick = {
-                            menuExpanded = false
-                            onPrintClick()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Export PDF") },
-                        leadingIcon = { Icon(ArchNoteIcons.Download, null, Modifier.size(18.dp)) },
-                        onClick = {
-                            menuExpanded = false
-                            onExportPdfClick()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Move to Folder") },
-                        leadingIcon = { Icon(ArchNoteIcons.Folder, null, Modifier.size(18.dp)) },
-                        onClick = {
-                            menuExpanded = false
-                            onMoveClick()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Rename") },
-                        leadingIcon = { Icon(ArchNoteIcons.BallpointPen, null, Modifier.size(18.dp)) },
-                        onClick = {
-                            menuExpanded = false
-                            onRenameClick()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Move to Trash", color = colors.destructive) },
-                        leadingIcon = { Icon(ArchNoteIcons.Delete, null, tint = colors.destructive, modifier = Modifier.size(18.dp)) },
-                        onClick = {
-                            menuExpanded = false
-                            onDeleteClick()
-                        },
-                    )
-                }
+
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = colors.surfacePopover,
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Change Cover", color = colors.onSurface) },
+                    leadingIcon = { Icon(ArchNoteIcons.CoverBook, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        menuExpanded = false
+                        onChangeCoverClick()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Print", color = colors.onSurface) },
+                    leadingIcon = { Icon(ArchNoteIcons.Print, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        menuExpanded = false
+                        onPrintClick()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Export PDF", color = colors.onSurface) },
+                    leadingIcon = { Icon(ArchNoteIcons.Download, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        menuExpanded = false
+                        onExportPdfClick()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Move to Folder", color = colors.onSurface) },
+                    leadingIcon = { Icon(ArchNoteIcons.Folder, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        menuExpanded = false
+                        onMoveClick()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Rename", color = colors.onSurface) },
+                    leadingIcon = { Icon(ArchNoteIcons.BallpointPen, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        menuExpanded = false
+                        onRenameClick()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Move to Trash", color = colors.destructive) },
+                    leadingIcon = { Icon(ArchNoteIcons.Delete, null, tint = colors.destructive, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        menuExpanded = false
+                        onDeleteClick()
+                    },
+                )
             }
         }
     }

@@ -74,13 +74,15 @@ fun ArchNoteTheme(
             onPrimary = archColors.onPrimary,
             primaryContainer = archColors.primaryContainer,
             onPrimaryContainer = archColors.onPrimaryContainer,
+            secondary = archColors.accentTeal,
             background = archColors.desk,
             onBackground = archColors.onSurface,
             surface = archColors.surface,
             onSurface = archColors.onSurface,
-            surfaceVariant = archColors.surface,
+            surfaceVariant = archColors.surfaceElevated,
             onSurfaceVariant = archColors.onSurfaceVariant,
             outline = archColors.outlineHairline,
+            outlineVariant = archColors.outlineHairline,
             error = archColors.destructive,
         )
     } else {
@@ -89,13 +91,15 @@ fun ArchNoteTheme(
             onPrimary = archColors.onPrimary,
             primaryContainer = archColors.primaryContainer,
             onPrimaryContainer = archColors.onPrimaryContainer,
+            secondary = archColors.accentTeal,
             background = archColors.desk,
             onBackground = archColors.onSurface,
             surface = archColors.surface,
             onSurface = archColors.onSurface,
-            surfaceVariant = archColors.surface,
+            surfaceVariant = archColors.surfaceElevated,
             onSurfaceVariant = archColors.onSurfaceVariant,
             outline = archColors.outlineHairline,
+            outlineVariant = archColors.outlineHairline,
             error = archColors.destructive,
         )
     }

@@ -1277,6 +1277,10 @@ private fun EditorChromeOverlay(
                     onOpenTabPicker = {
                         chromeHolder.toggleSurface(TransientSurface.TabPicker)
                     },
+                    onNavigateHome = {
+                        chromeHolder.onChromeInteraction()
+                        onNavigateBack()
+                    },
                 )
             }
 

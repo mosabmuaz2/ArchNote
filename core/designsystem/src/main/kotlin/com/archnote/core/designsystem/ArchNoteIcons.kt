@@ -1109,4 +1109,64 @@ object ArchNoteIcons {
             }
         }
     }
+
+    /** Crisp GoodNotes-style Home icon for Multi-Tab Bar. */
+    val Home: ImageVector by lazy {
+        icon("Home") {
+            strokePath {
+                moveTo(3.5f, 10.5f); lineTo(12f, 3.5f); lineTo(20.5f, 10.5f)
+                moveTo(5.5f, 9f); verticalLineTo(19.5f); horizontalLineTo(18.5f); verticalLineTo(9f)
+                moveTo(9.5f, 19.5f); verticalLineTo(14f); horizontalLineTo(14.5f); verticalLineTo(19.5f)
+            }
+        }
+    }
+
+    /** Clean stacked documents icon for Library sidebar. */
+    val Documents: ImageVector by lazy {
+        icon("Documents") {
+            strokePath {
+                moveTo(6.5f, 4f); horizontalLineTo(14.5f); lineTo(18.5f, 8f)
+                verticalLineTo(20f); horizontalLineTo(6.5f); close()
+                moveTo(14.5f, 4f); verticalLineTo(8f); horizontalLineTo(18.5f)
+                moveTo(9.5f, 12f); horizontalLineTo(15.5f)
+                moveTo(9.5f, 15.5f); horizontalLineTo(14f)
+            }
+        }
+    }
+
+    /** Multi-select check-circle icon for Library header. */
+    val CheckCircle: ImageVector by lazy {
+        icon("CheckCircle") {
+            strokePath {
+                moveTo(20.5f, 12f)
+                arcTo(8.5f, 8.5f, 0f, true, true, 3.5f, 12f)
+                arcTo(8.5f, 8.5f, 0f, true, true, 20.5f, 12f)
+                moveTo(8.5f, 12.2f); lineTo(11f, 14.8f); lineTo(15.8f, 9.6f)
+            }
+        }
+    }
+
+    /** Subtle sort icon for Library header. */
+    val Sort: ImageVector by lazy {
+        icon("Sort") {
+            strokePath {
+                moveTo(4f, 7f); horizontalLineTo(16f)
+                moveTo(4f, 12f); horizontalLineTo(12f)
+                moveTo(4f, 17f); horizontalLineTo(9f)
+                moveTo(18f, 10f); verticalLineTo(18f)
+                moveTo(15.5f, 15.5f); lineTo(18f, 18f); lineTo(20.5f, 15.5f)
+            }
+        }
+    }
+
+    /** Clean menu icon for narrow-width Library navigation drawer. */
+    val Menu: ImageVector by lazy {
+        icon("Menu") {
+            strokePath {
+                moveTo(4f, 7f); horizontalLineTo(20f)
+                moveTo(4f, 12f); horizontalLineTo(20f)
+                moveTo(4f, 17f); horizontalLineTo(20f)
+            }
+        }
+    }
 }

@@ -522,8 +522,8 @@ private fun DockDragHandle(
     Box(
         modifier = modifier
             .size(
-                width = if (isVertical) 44.dp else 28.dp,
-                height = if (isVertical) 28.dp else 54.dp,
+                width = if (isVertical) 44.dp else 30.dp,
+                height = if (isVertical) 30.dp else 54.dp,
             )
             .semantics { contentDescription = "Drag to reposition dock" }
             .pointerInput(Unit) {
@@ -539,16 +539,28 @@ private fun DockDragHandle(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = ArchNoteIcons.DragGrip,
-            contentDescription = null,
-            tint = colors.onSurfaceVariant.copy(alpha = 0.72f),
+        Box(
             modifier = Modifier
-                .size(18.dp)
-                .graphicsLayer {
-                    rotationZ = if (isVertical) 90f else 0f
-                },
-        )
+                .size(
+                    width = if (isVertical) 32.dp else 22.dp,
+                    height = if (isVertical) 22.dp else 32.dp,
+                )
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.surfaceRecessed.copy(alpha = 0.72f))
+                .border(1.dp, colors.outlineHairline, RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = ArchNoteIcons.DragGrip,
+                contentDescription = null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier
+                    .size(16.dp)
+                    .graphicsLayer {
+                        rotationZ = if (isVertical) 90f else 0f
+                    },
+            )
+        }
     }
 }
 
@@ -895,7 +907,14 @@ private fun DockIconButton(
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .background(if (selected) colors.primaryContainer else Color.Transparent),
+                .background(if (selected) colors.primaryContainer else Color.Transparent)
+                .then(
+                    if (selected) {
+                        Modifier.border(1.2.dp, colors.primary.copy(alpha = 0.55f), CircleShape)
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -1058,9 +1077,11 @@ fun EditorTopBar(
     ArchNoteGlassSurface(
         modifier = modifier.height(ArchNoteSpacing.topBarHeight),
         shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+        surfaceColor = colors.surfacePopover,
+        elevation = 10.dp,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp),
+            modifier = Modifier.padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -1216,9 +1237,10 @@ private fun TopBarIconButton(
     onClick: () -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
+    val isHighlighted = tintOverride != null
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(42.dp)
             .semantics { contentDescription = contentDesc }
             .clickable(
                 enabled = enabled,
@@ -1229,12 +1251,20 @@ private fun TopBarIconButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tintOverride ?: if (enabled) colors.onSurface else colors.onSurfaceDisabled,
-            modifier = Modifier.size(20.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(if (isHighlighted) colors.primaryContainer.copy(alpha = 0.72f) else Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tintOverride ?: if (enabled) colors.onSurface else colors.onSurfaceDisabled,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 

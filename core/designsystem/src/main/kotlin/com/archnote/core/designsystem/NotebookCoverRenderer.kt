@@ -55,8 +55,8 @@ fun NotebookCoverPreview(
 ) {
     val spec = NotebookCoverCatalog.resolve(coverStyleId)
     val shape = RoundedCornerShape(
-        topStart = 5.dp,
-        bottomStart = 5.dp,
+        topStart = 4.dp,
+        bottomStart = 4.dp,
         topEnd = 12.dp,
         bottomEnd = 12.dp,
     )
@@ -64,7 +64,7 @@ fun NotebookCoverPreview(
     Box(
         modifier = modifier
             .clip(shape)
-            .border(1.dp, Color.Black.copy(alpha = 0.12f), shape),
+            .border(1.dp, Color.Black.copy(alpha = 0.10f), shape),
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             when (spec.category) {

@@ -63,7 +63,7 @@ fun NaturalMathDisplay(
     isFocused: Boolean,
     onFocusSlot: (SlotPath, Int?) -> Unit,
     modifier: Modifier = Modifier,
-    baseFontSize: TextUnit = 19.sp,
+    baseFontSize: TextUnit = 20.sp,
     placeholder: String = "0",
 ) {
     val colors = LocalArchNoteColors.current
@@ -90,7 +90,7 @@ fun NaturalMathDisplay(
                 onClick = { onFocusSlot(SlotPath.ROOT, document.root.size) },
             )
             .horizontalScroll(scrollState)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         if (document.root.isEmpty()) {

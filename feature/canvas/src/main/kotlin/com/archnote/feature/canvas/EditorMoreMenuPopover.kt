@@ -124,7 +124,7 @@ fun EditorMoreMenuPopover(
                     .clip(RoundedCornerShape(ArchNoteRadius.radiusSm))
                     .background(
                         if (isReadOnlyMode) colors.primaryContainer.copy(alpha = 0.72f)
-                        else colors.desk.copy(alpha = 0.45f),
+                        else colors.surfaceRecessed,
                     )
                     .border(
                         width = 1.dp,
@@ -307,8 +307,8 @@ fun EditorMoreMenuPopover(
                 icon = ArchNoteIcons.Delete,
                 label = "Move to Trash",
                 enabled = pageCount > 1,
-                iconTint = if (pageCount > 1) Color(0xFFD32F2F) else colors.onSurfaceDisabled,
-                labelColor = if (pageCount > 1) Color(0xFFD32F2F) else colors.onSurfaceDisabled,
+                iconTint = if (pageCount > 1) colors.destructive else colors.onSurfaceDisabled,
+                labelColor = if (pageCount > 1) colors.destructive else colors.onSurfaceDisabled,
                 trailingText = if (pageCount <= 1) "Last page" else null,
                 onClick = onMoveToTrash,
             )

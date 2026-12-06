@@ -1,5 +1,7 @@
 package com.archnote.feature.canvas
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,7 +63,7 @@ fun ClassWizKeypad(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (compactNumpadOnly) {
             // Spacious uncluttered numpad for CONV mode (0–9, ., (−), ×10ˣ, DEL, AC)
@@ -105,7 +108,7 @@ fun ClassWizKeypad(
         // Zone 1: Control Row
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             KeypadButton(
                 label = when (shiftState) {
@@ -164,7 +167,7 @@ fun ClassWizKeypad(
         // Zone 2: 2-Row Compact Scientific & 2D Template Grid (live SHIFT label swap)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             KeypadButton(
                 label = "□/□",
@@ -226,7 +229,7 @@ fun ClassWizKeypad(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             KeypadButton(
                 label = if (shifted) "sin⁻¹" else "sin",
@@ -372,18 +375,18 @@ private fun NumpadRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         keys.forEach { (label, key, role) ->
             KeypadButton(
                 label = label,
                 role = role,
-                height = 44.dp,
+                height = 46.dp,
                 fontSize = when {
                     label.length >= 4 -> 12.sp
                     label == "DEL" || label == "AC" -> 12.5.sp
-                    label == "=" -> 18.sp
-                    else -> 16.sp
+                    label == "=" -> 19.sp
+                    else -> 16.5.sp
                 },
                 onClick = { onKey(key) },
                 modifier = Modifier.weight(1f),
@@ -402,35 +405,50 @@ private fun KeypadButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
-    val shape = RoundedCornerShape(9.dp)
+    val isNumpad = role == KeyVisualRole.NUMPAD_DIGIT ||
+        role == KeyVisualRole.NUMPAD_OP ||
+        role == KeyVisualRole.DANGER_SOFT ||
+        role == KeyVisualRole.EQUALS_PRIMARY
+    val shape = RoundedCornerShape(if (isNumpad) 11.dp else 10.dp)
 
-    val bg = when (role) {
-        KeyVisualRole.CONTROL -> colors.desk.copy(alpha = 0.72f)
-        KeyVisualRole.SHIFT_ACTIVE -> Color(0xFFD97706).copy(alpha = 0.24f)
-        KeyVisualRole.SCIENTIFIC -> colors.desk.copy(alpha = 0.56f)
-        KeyVisualRole.SCIENTIFIC_SHIFTED -> Color(0xFFD97706).copy(alpha = 0.14f)
-        KeyVisualRole.NUMPAD_DIGIT -> colors.surfacePopover.copy(alpha = 0.94f)
-        KeyVisualRole.NUMPAD_OP -> colors.primaryContainer.copy(alpha = 0.42f)
-        KeyVisualRole.DANGER_SOFT -> Color(0xFFDC2626).copy(alpha = 0.16f)
+    val shiftAccent = if (colors.isDarkChrome) Color(0xFFF59E0B) else Color(0xFFD97706)
+    val shiftFg = if (colors.isDarkChrome) Color(0xFFFCD34D) else Color(0xFFB45309)
+    val dangerBg = if (colors.isDarkChrome) Color(0xFFEF4444).copy(alpha = 0.16f) else Color(0xFFDC2626).copy(alpha = 0.10f)
+    val dangerBorder = if (colors.isDarkChrome) Color(0xFFF87171).copy(alpha = 0.35f) else Color(0xFFDC2626).copy(alpha = 0.32f)
+    val dangerFg = if (colors.isDarkChrome) Color(0xFFFCA5A5) else Color(0xFFB91C1C)
+
+    val targetBg = when (role) {
+        KeyVisualRole.CONTROL -> colors.surfaceRecessed
+        KeyVisualRole.SHIFT_ACTIVE -> shiftAccent.copy(alpha = if (colors.isDarkChrome) 0.24f else 0.18f)
+        KeyVisualRole.SCIENTIFIC -> colors.surfaceRecessed.copy(alpha = 0.86f)
+        KeyVisualRole.SCIENTIFIC_SHIFTED -> shiftAccent.copy(alpha = if (colors.isDarkChrome) 0.15f else 0.12f)
+        KeyVisualRole.NUMPAD_DIGIT -> colors.surfaceElevated
+        KeyVisualRole.NUMPAD_OP -> colors.primaryContainer.copy(alpha = if (colors.isDarkChrome) 0.62f else 0.72f)
+        KeyVisualRole.DANGER_SOFT -> dangerBg
         KeyVisualRole.EQUALS_PRIMARY -> colors.primary
     }
 
-    val border = when (role) {
-        KeyVisualRole.SHIFT_ACTIVE -> Color(0xFFD97706)
-        KeyVisualRole.SCIENTIFIC_SHIFTED -> Color(0xFFD97706).copy(alpha = 0.55f)
-        KeyVisualRole.DANGER_SOFT -> Color(0xFFDC2626).copy(alpha = 0.45f)
+    val targetBorder = when (role) {
+        KeyVisualRole.SHIFT_ACTIVE -> shiftAccent.copy(alpha = 0.85f)
+        KeyVisualRole.SCIENTIFIC_SHIFTED -> shiftAccent.copy(alpha = 0.45f)
+        KeyVisualRole.DANGER_SOFT -> dangerBorder
+        KeyVisualRole.NUMPAD_OP -> colors.primary.copy(alpha = 0.25f)
         KeyVisualRole.EQUALS_PRIMARY -> colors.primary
         else -> colors.outlineHairline
     }
 
-    val fg = when (role) {
-        KeyVisualRole.SHIFT_ACTIVE -> Color(0xFFB45309)
-        KeyVisualRole.SCIENTIFIC_SHIFTED -> Color(0xFFB45309)
-        KeyVisualRole.DANGER_SOFT -> Color(0xFFB91C1C)
+    val targetFg = when (role) {
+        KeyVisualRole.SHIFT_ACTIVE -> shiftFg
+        KeyVisualRole.SCIENTIFIC_SHIFTED -> shiftFg
+        KeyVisualRole.DANGER_SOFT -> dangerFg
         KeyVisualRole.EQUALS_PRIMARY -> colors.onPrimary
         KeyVisualRole.NUMPAD_OP -> colors.onPrimaryContainer
         else -> colors.onSurface
     }
+
+    val bg by animateColorAsState(targetBg, animationSpec = tween(140), label = "keyBg")
+    val border by animateColorAsState(targetBorder, animationSpec = tween(140), label = "keyBorder")
+    val fg by animateColorAsState(targetFg, animationSpec = tween(140), label = "keyFg")
 
     Box(
         modifier = modifier
@@ -445,12 +463,14 @@ private fun KeypadButton(
             text = label,
             fontSize = fontSize,
             fontWeight = when (role) {
-                KeyVisualRole.NUMPAD_DIGIT, KeyVisualRole.EQUALS_PRIMARY, KeyVisualRole.SHIFT_ACTIVE -> FontWeight.SemiBold
+                KeyVisualRole.NUMPAD_DIGIT, KeyVisualRole.EQUALS_PRIMARY -> FontWeight.Bold
+                KeyVisualRole.SHIFT_ACTIVE, KeyVisualRole.DANGER_SOFT -> FontWeight.SemiBold
                 else -> FontWeight.Medium
             },
             color = fg,
             textAlign = TextAlign.Center,
             maxLines = 1,
+            softWrap = false,
         )
     }
 }

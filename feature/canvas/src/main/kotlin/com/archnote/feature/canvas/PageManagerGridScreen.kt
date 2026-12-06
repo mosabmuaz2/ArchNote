@@ -217,7 +217,7 @@ fun PageManagerGridScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(colors.surfacePopover)
+                        .background(colors.surfaceElevated)
                         .border(width = 1.dp, color = colors.outlineHairline)
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

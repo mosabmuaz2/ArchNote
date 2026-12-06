@@ -57,32 +57,60 @@ fun NotebookTabBar(
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onOpenTabPicker: () -> Unit,
+    onNavigateHome: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
     val scrollState = rememberScrollState()
 
     ArchNoteGlassSurface(
-        modifier = modifier.height(36.dp),
+        modifier = modifier.height(38.dp),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
-        elevation = 4.dp,
+        surfaceColor = colors.surfacePopover,
+        elevation = 6.dp,
     ) {
         Row(
             modifier = Modifier
                 .horizontalScroll(scrollState)
-                .padding(horizontal = 4.dp, vertical = 3.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            if (onNavigateHome != null) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surfaceElevated)
+                        .border(1.dp, colors.outlineHairline, RoundedCornerShape(10.dp))
+                        .semantics { contentDescription = "Return to Library" }
+                        .clickable(role = Role.Button, onClick = onNavigateHome),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = ArchNoteIcons.Home,
+                        contentDescription = null,
+                        tint = colors.onSurface,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(18.dp)
+                        .background(colors.outlineHairline),
+                )
+            }
+
             tabsState.tabs.forEach { tab ->
                 val isActive = tab.notebookId == tabsState.activeNotebookId
-                val pillShape = RoundedCornerShape(14.dp)
+                val pillShape = RoundedCornerShape(12.dp)
                 Row(
                     modifier = Modifier
                         .height(30.dp)
-                        .widthIn(min = 96.dp, max = 180.dp)
+                        .widthIn(min = 96.dp, max = 184.dp)
                         .clip(pillShape)
-                        .background(if (isActive) colors.primaryContainer else Color.Transparent)
+                        .background(if (isActive) colors.primaryContainer else colors.surfaceElevated.copy(alpha = 0.65f))
                         .border(
                             width = 1.dp,
                             color = if (isActive) colors.primary.copy(alpha = 0.55f) else colors.outlineHairline,
@@ -138,9 +166,9 @@ fun NotebookTabBar(
             Box(
                 modifier = Modifier
                     .size(30.dp)
-                    .clip(CircleShape)
-                    .background(colors.surface.copy(alpha = 0.65f))
-                    .border(1.dp, colors.outlineHairline, CircleShape)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceElevated)
+                    .border(1.dp, colors.outlineHairline, RoundedCornerShape(10.dp))
                     .semantics { contentDescription = "Open or create notebook tab" }
                     .clickable(role = Role.Button, onClick = onOpenTabPicker),
                 contentAlignment = Alignment.Center,

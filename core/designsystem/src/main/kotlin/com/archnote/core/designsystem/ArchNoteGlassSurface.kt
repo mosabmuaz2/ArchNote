@@ -33,8 +33,8 @@ fun ArchNoteGlassSurface(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
-    val ambient = Color(0x14000000) // Black @ 8%
-    val spot = Color(0x1F000000)    // Black @ 12%
+    val ambient = if (colors.isDarkChrome) Color(0x40000000) else Color(0x12000000)
+    val spot = if (colors.isDarkChrome) Color(0x52000000) else Color(0x1C000000)
 
     val pointerGuard = if (consumePointers) {
         Modifier.pointerInput(Unit) {

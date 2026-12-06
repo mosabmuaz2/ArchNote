@@ -13,6 +13,8 @@ import com.archnote.core.model.PaperType
 data class ArchNoteColors(
     val desk: Color,
     val surface: Color,
+    val surfaceElevated: Color,
+    val surfaceRecessed: Color,
     val surfaceGlass: Color,
     val surfacePopover: Color,
     val surfaceGlassEdge: Color,
@@ -24,6 +26,7 @@ data class ArchNoteColors(
     val onPrimary: Color,
     val primaryContainer: Color,
     val onPrimaryContainer: Color,
+    val accentTeal: Color,
     val selectionTint: Color,
     val selectionStroke: Color,
     val snapGuide: Color,
@@ -33,45 +36,51 @@ data class ArchNoteColors(
 )
 
 val LightArchNoteColors = ArchNoteColors(
-    desk = Color(0xFFECE9E4),
-    surface = Color(0xFFFFFFFF),
-    surfaceGlass = Color(0xD1FFFFFF),        // #FFFFFF @ 82%
-    surfacePopover = Color(0xF5FFFFFF),      // #FFFFFF @ 96% — crisp high-legibility popover
-    surfaceGlassEdge = Color(0x99FFFFFF),    // #FFFFFF @ 60%
-    outlineHairline = Color(0x14000000),     // #000000 @ 8%
-    onSurface = Color(0xFF1F1F22),
-    onSurfaceVariant = Color(0xFF5E5E66),
-    onSurfaceDisabled = Color(0x611F1F22),   // #1F1F22 @ 38%
-    primary = Color(0xFF33598C),             // Drafting Blue
+    desk = Color(0xFFF5F6F8),                // Soft architectural off-white chrome
+    surface = Color(0xFFFFFFFF),             // Crisp white floating cards
+    surfaceElevated = Color(0xFFF8F9FC),     // Subtle elevated keycap / chip fill
+    surfaceRecessed = Color(0xFFEEF1F6),     // Recessed precision display & segment track
+    surfaceGlass = Color(0xE0FFFFFF),        // #FFFFFF @ 88%
+    surfacePopover = Color(0xF7FFFFFF),      // #FFFFFF @ 97% — crisp high-legibility popover
+    surfaceGlassEdge = Color(0xB3FFFFFF),    // #FFFFFF @ 70%
+    outlineHairline = Color(0xFFE2E6ED),     // Subtle cool gray border
+    onSurface = Color(0xFF181C24),           // Deep ink-slate text
+    onSurfaceVariant = Color(0xFF5A6475),    // Muted architectural slate
+    onSurfaceDisabled = Color(0x61181C24),   // #181C24 @ 38%
+    primary = Color(0xFF2563EB),             // Refined engineering blue (WCAG AA on light)
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFDCE6F5),
-    onPrimaryContainer = Color(0xFF102A4C),
-    selectionTint = Color(0x2433598C),       // #33598C @ 14%
-    selectionStroke = Color(0xFF33598C),
+    primaryContainer = Color(0xFFE4EEFF),
+    onPrimaryContainer = Color(0xFF133370),
+    accentTeal = Color(0xFF0D9488),          // Secondary engineering teal
+    selectionTint = Color(0x222563EB),       // #2563EB @ 13%
+    selectionStroke = Color(0xFF2563EB),
     snapGuide = Color(0xD9D2601A),           // #D2601A @ 85%
-    destructive = Color(0xFFB3261E),
+    destructive = Color(0xFFC93B3B),         // Refined coral-red
     scrim = Color(0x52000000),               // #000000 @ 32%
     isDarkChrome = false,
 )
 
 val DarkArchNoteColors = ArchNoteColors(
-    desk = Color(0xFF0E0F11),
-    surface = Color(0xFF1E1F23),
-    surfaceGlass = Color(0xD626282C),        // #26282C @ 84%
-    surfacePopover = Color(0xF21E1F23),      // #1E1F23 @ 95% — consistent dark popover over canvas ink
-    surfaceGlassEdge = Color(0x0FFFFFFF),    // #FFFFFF @ 6%
-    outlineHairline = Color(0x1AFFFFFF),     // #FFFFFF @ 10%
-    onSurface = Color(0xFFE6E4E1),
-    onSurfaceVariant = Color(0xFFA3A1A8),
-    onSurfaceDisabled = Color(0x61E6E4E1),   // #E6E4E1 @ 38%
-    primary = Color(0xFFA9C2E8),
-    onPrimary = Color(0xFF10243F),
-    primaryContainer = Color(0xFF2A3E5C),
-    onPrimaryContainer = Color(0xFFDCE6F5),
-    selectionTint = Color(0x2EA9C2E8),       // #A9C2E8 @ 18%
-    selectionStroke = Color(0xFFA9C2E8),
+    desk = Color(0xFF14161B),                // Deep neutral slate-charcoal workspace
+    surface = Color(0xFF1E2128),             // Elevated chrome surfaces
+    surfaceElevated = Color(0xFF272B35),     // Tactile elevated keycaps & cards
+    surfaceRecessed = Color(0xFF16181F),     // Precision recessed display & segment track
+    surfaceGlass = Color(0xE01E2128),        // #1E2128 @ 88%
+    surfacePopover = Color(0xF51E2128),      // #1E2128 @ 96% — consistent dark popover over canvas ink
+    surfaceGlassEdge = Color(0x14FFFFFF),    // #FFFFFF @ 8%
+    outlineHairline = Color(0xFF2C313C),     // Subtle hairline dividers
+    onSurface = Color(0xFFF2F4F8),           // Crisp off-white text
+    onSurfaceVariant = Color(0xFF9AA3B2),    // Muted secondary text
+    onSurfaceDisabled = Color(0x61F2F4F8),   // #F2F4F8 @ 38%
+    primary = Color(0xFF3B82F6),             // Refined engineering blue accent
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF1E3252),
+    onPrimaryContainer = Color(0xFFDCEAFF),
+    accentTeal = Color(0xFF14B8A6),          // Secondary engineering teal accent
+    selectionTint = Color(0x2E3B82F6),       // #3B82F6 @ 18%
+    selectionStroke = Color(0xFF3B82F6),
     snapGuide = Color(0xE6FF9D5C),           // #FF9D5C @ 90%
-    destructive = Color(0xFFF2B8B5),
+    destructive = Color(0xFFF87171),         // Soft muted coral
     scrim = Color(0x7A000000),               // #000000 @ 48%
     isDarkChrome = true,
 )
