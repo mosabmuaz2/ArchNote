@@ -1,6 +1,7 @@
 package com.archnote.core.sketch
 
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -39,9 +40,54 @@ data class ImageFrame(
  * hit testing, and non-destructive Rect / Freehand crop adjustments.
  */
 object ImageGeometry {
+    const val ROTATION_SNAP_WINDOW_DEG: Float = 3.0f
+    const val ROTATION_MIN_RADIUS_UNITS: Float = 16f
 
     fun center(frame: ImageFrame): Point2D =
         Point2D(frame.x + frame.width * 0.5f, frame.y + frame.height * 0.5f)
+
+    /**
+     * Computes pointer angle in degrees around [center] in unrotated world/screen coordinates.
+     * Returns `null` inside [minRadius] so tiny cursor crossings near the pivot never cause jitter.
+     */
+    fun computePointerAngleDeg(
+        center: Point2D,
+        pointer: Point2D,
+        minRadius: Float = ROTATION_MIN_RADIUS_UNITS,
+    ): Float? {
+        val dx = (pointer.x - center.x).toDouble()
+        val dy = (pointer.y - center.y).toDouble()
+        if (hypot(dx, dy) < minRadius.toDouble()) return null
+        return Math.toDegrees(atan2(dy, dx)).toFloat()
+    }
+
+    /**
+     * Rotates [base] purely around its center without modifying `x`, `y`, `width`, or `height`,
+     * snapping to multiples of 15° within ±[snapWindowDeg].
+     */
+    fun rotateFrame(
+        base: ImageFrame,
+        startAngleDeg: Float,
+        currentAngleDeg: Float,
+        snapWindowDeg: Float = ROTATION_SNAP_WINDOW_DEG,
+    ): Pair<ImageFrame, AngleSnapResult> {
+        val delta = RulerMath.normalizeDeltaDeg(currentAngleDeg - startAngleDeg)
+        val snap = RulerMath.snapAngle(base.rotationDeg + delta, windowDeg = snapWindowDeg)
+        return base.copy(rotationDeg = snap.angleDeg) to snap
+    }
+
+    /** Returns the world position of the top-center rotation handle at [offsetUnits] above the rotated frame. */
+    fun rotationHandleWorld(frame: ImageFrame, offsetUnits: Float): Point2D {
+        val c = center(frame)
+        val dist = frame.height * 0.5f + offsetUnits
+        val rad = Math.toRadians(frame.rotationDeg.toDouble())
+        val sinA = sin(rad).toFloat()
+        val cosA = cos(rad).toFloat()
+        return Point2D(
+            x = c.x + sinA * dist,
+            y = c.y - cosA * dist,
+        )
+    }
 
     /** Returns `[TL, TR, BR, BL]` corners in world coordinates. */
     fun cornersWorld(frame: ImageFrame): List<Point2D> {
@@ -170,19 +216,44 @@ object ImageGeometry {
         SketchGeometry.boundsOf(polygon) ?: Rect2D(0f, 0f, 1f, 1f)
 
     /**
+     * Tightly trims normalized crop bounds to the freehand polygon's bounding box so zero empty
+     * transparent margins remain around a freehand cutout.
+     */
+    fun trimFreehandCrop(crop: ImageCrop): ImageCrop {
+        val poly = crop.freehandPolygon
+        if (poly == null || poly.size < 3) return crop
+        val b = polygonBounds(poly)
+        val l = b.left.coerceIn(0f, 0.96f)
+        val t = b.top.coerceIn(0f, 0.96f)
+        val r = b.right.coerceIn((l + 0.04f).coerceAtMost(1f), 1f)
+        val bot = b.bottom.coerceIn((t + 0.04f).coerceAtMost(1f), 1f)
+        return crop.copy(left = l, top = t, right = r, bottom = bot)
+    }
+
+    /**
      * Given the current displayed [frame] (showing [oldCrop]) and a [newCrop] in full-image `[0, 1]`
      * normalized coordinates, updates [ImageFrame] so uncropped pixels stay anchored at their exact
-     * world size and position. Resetting to `ImageCrop()` restores the original uncropped frame.
+     * world size and position while preserving the bitmap's natural aspect ratio.
      */
     fun applyCropAdjustingFrame(
         frame: ImageFrame,
         oldCrop: ImageCrop,
         newCrop: ImageCrop,
+        naturalBitmapWidthPx: Int? = null,
+        naturalBitmapHeightPx: Int? = null,
     ): Pair<ImageFrame, ImageCrop> {
-        val oldWFrac = (oldCrop.right - oldCrop.left).coerceIn(0.04f, 1f)
-        val oldHFrac = (oldCrop.bottom - oldCrop.top).coerceIn(0.04f, 1f)
+        val trimmedOld = trimFreehandCrop(oldCrop)
+        val trimmedNew = trimFreehandCrop(newCrop)
+        val oldWFrac = (trimmedOld.right - trimmedOld.left).coerceIn(0.04f, 1f)
+        val oldHFrac = (trimmedOld.bottom - trimmedOld.top).coerceIn(0.04f, 1f)
         val fullW = frame.width / oldWFrac
-        val fullH = frame.height / oldHFrac
+        val fullH = if (naturalBitmapWidthPx != null && naturalBitmapWidthPx > 0 &&
+            naturalBitmapHeightPx != null && naturalBitmapHeightPx > 0
+        ) {
+            fullW / (naturalBitmapWidthPx.toFloat() / naturalBitmapHeightPx.toFloat())
+        } else {
+            frame.height / oldHFrac
+        }
 
         val rad = Math.toRadians(frame.rotationDeg.toDouble())
         val ux = cos(rad).toFloat()
@@ -191,10 +262,10 @@ object ImageGeometry {
         val vy = ux
 
         val oldCenter = center(frame)
-        val oldCropCenterX = (oldCrop.left + oldCrop.right) * 0.5f
-        val oldCropCenterY = (oldCrop.top + oldCrop.bottom) * 0.5f
-        val newCropCenterX = (newCrop.left + newCrop.right) * 0.5f
-        val newCropCenterY = (newCrop.top + newCrop.bottom) * 0.5f
+        val oldCropCenterX = (trimmedOld.left + trimmedOld.right) * 0.5f
+        val oldCropCenterY = (trimmedOld.top + trimmedOld.bottom) * 0.5f
+        val newCropCenterX = (trimmedNew.left + trimmedNew.right) * 0.5f
+        val newCropCenterY = (trimmedNew.top + trimmedNew.bottom) * 0.5f
 
         val deltaLocalX = (newCropCenterX - oldCropCenterX) * fullW
         val deltaLocalY = (newCropCenterY - oldCropCenterY) * fullH
@@ -202,8 +273,8 @@ object ImageGeometry {
         val newCenterX = oldCenter.x + ux * deltaLocalX + vx * deltaLocalY
         val newCenterY = oldCenter.y + uy * deltaLocalX + vy * deltaLocalY
 
-        val newW = fullW * (newCrop.right - newCrop.left).coerceIn(0.04f, 1f)
-        val newH = fullH * (newCrop.bottom - newCrop.top).coerceIn(0.04f, 1f)
+        val newW = fullW * (trimmedNew.right - trimmedNew.left).coerceIn(0.04f, 1f)
+        val newH = fullH * (trimmedNew.bottom - trimmedNew.top).coerceIn(0.04f, 1f)
 
         return ImageFrame(
             x = newCenterX - newW * 0.5f,
@@ -211,7 +282,7 @@ object ImageGeometry {
             width = newW,
             height = newH,
             rotationDeg = frame.rotationDeg,
-        ) to newCrop
+        ) to trimmedNew
     }
 
     /**
@@ -223,14 +294,42 @@ object ImageGeometry {
         height: Float,
         crop: ImageCrop,
     ): Rect2D {
-        val wFrac = (crop.right - crop.left).coerceIn(0.04f, 1f)
-        val hFrac = (crop.bottom - crop.top).coerceIn(0.04f, 1f)
+        val trimmed = trimFreehandCrop(crop)
+        val wFrac = (trimmed.right - trimmed.left).coerceIn(0.04f, 1f)
+        val hFrac = (trimmed.bottom - trimmed.top).coerceIn(0.04f, 1f)
         val fullW = width / wFrac
         val fullH = height / hFrac
-        val cropCenterX = (crop.left + crop.right) * 0.5f
-        val cropCenterY = (crop.top + crop.bottom) * 0.5f
+        val cropCenterX = (trimmed.left + trimmed.right) * 0.5f
+        val cropCenterY = (trimmed.top + trimmed.bottom) * 0.5f
         val originX = -cropCenterX * fullW
         val originY = -cropCenterY * fullH
         return Rect2D(originX, originY, originX + fullW, originY + fullH)
+    }
+
+    /**
+     * `ContentScale.Fit` destination rectangle inside [srcRect] preserving exact bitmap aspect ratio.
+     */
+    fun fitDestRectPreservingAspect(
+        srcRect: Rect2D,
+        bitmapWidth: Int,
+        bitmapHeight: Int,
+    ): Rect2D {
+        if (bitmapWidth <= 0 || bitmapHeight <= 0 || srcRect.width <= 0f || srcRect.height <= 0f) {
+            return srcRect
+        }
+        val bmpAspect = bitmapWidth.toFloat() / bitmapHeight.toFloat()
+        val rectAspect = srcRect.width / srcRect.height
+        if (abs(bmpAspect - rectAspect) <= 1e-3f) return srcRect
+        return if (bmpAspect > rectAspect) {
+            val fitW = srcRect.width
+            val fitH = fitW / bmpAspect
+            val top = (srcRect.top + srcRect.bottom) * 0.5f - fitH * 0.5f
+            Rect2D(srcRect.left, top, srcRect.right, top + fitH)
+        } else {
+            val fitH = srcRect.height
+            val fitW = fitH * bmpAspect
+            val left = (srcRect.left + srcRect.right) * 0.5f - fitW * 0.5f
+            Rect2D(left, srcRect.top, left + fitW, srcRect.bottom)
+        }
     }
 }

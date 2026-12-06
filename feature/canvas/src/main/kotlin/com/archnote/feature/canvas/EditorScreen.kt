@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.navigationBars
@@ -34,6 +36,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -46,6 +50,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -62,6 +68,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -298,20 +307,6 @@ fun EditorScreen(
                 chromeBoundsRegistry = chromeBoundsRegistry,
             )
 
-            // Sibling 1a: Active inline bilingual RTL/LTR text editor (positioned in world space)
-            val editingBox = chromeStateForOverlay.editingTextBox
-            if (editingBox != null) {
-                ActiveTextBoxEditorOverlay(
-                    box = editingBox,
-                    paperType = chromeStateForOverlay.effectivePaper,
-                    displayInkMapper = viewModel.displayInkMapper,
-                    cameraState = cameraState,
-                    onTextChange = viewModel::updateEditingText,
-                    onMeasuredHeightUnits = viewModel::updateEditingTextHeight,
-                    modifier = Modifier.registerChromeBounds(chromeBoundsRegistry, "active_text_editor"),
-                )
-            }
-
             // Sibling 1b: Floating Action Pill anchored near a selected stamp, image, or text box
             SelectedStampActionOverlay(
                 viewModel = viewModel,
@@ -372,48 +367,150 @@ fun EditorScreen(
                 },
             )
 
-            // Sibling 2b: Text formatting bar floating cleanly above IME (no canvas resize)
-            if (editingBox != null) {
-                TextFormattingBar(
-                    box = editingBox,
+            // Sibling 2a: Top-most focusable inline bilingual RTL/LTR text editor (above canvas & dock chrome)
+            val editingBox = chromeStateForOverlay.editingTextBox
+            val editingSession = chromeStateForOverlay.editingTextSession
+            val textFocusRequester = remember(editingSession?.id) { FocusRequester() }
+            var keyboardRequestNonce by remember(editingSession?.id) { mutableIntStateOf(0) }
+            val keyboardController = LocalSoftwareKeyboardController.current
+            val localView = LocalView.current
+
+            if (editingSession != null) {
+                ActiveTextBoxEditorOverlay(
+                    session = editingSession,
                     paperType = chromeStateForOverlay.effectivePaper,
                     displayInkMapper = viewModel.displayInkMapper,
-                    onStepFontSize = { deltaPt ->
-                        val curPt = TextBoxDefaults.unitsToPt(editingBox.fontSizeUnits)
-                        viewModel.updateEditingTextStyle(
-                            fontSizeUnits = TextBoxDefaults.ptToUnits(curPt + deltaPt),
-                        )
-                    },
-                    onCycleFontPreset = {
-                        val curPt = TextBoxDefaults.unitsToPt(editingBox.fontSizeUnits)
-                        val presets = TextBoxDefaults.PRESET_PT
-                        val nextPt = presets.firstOrNull { it > curPt + 0.5f } ?: presets.first()
-                        viewModel.updateEditingTextStyle(fontSizeUnits = TextBoxDefaults.ptToUnits(nextPt))
-                    },
-                    onToggleBold = {
-                        val curStyle = TextBoxFontStyle.decode(editingBox.fontKey)
-                        viewModel.updateEditingTextStyle(bold = !curStyle.bold)
-                    },
-                    onToggleItalic = {
-                        val curStyle = TextBoxFontStyle.decode(editingBox.fontKey)
-                        viewModel.updateEditingTextStyle(italic = !curStyle.italic)
-                    },
-                    onToggleBullets = {
-                        viewModel.updateEditingTextStyle(toggleBullets = true)
-                    },
-                    onSelectAlignment = { align ->
-                        viewModel.updateEditingTextStyle(alignment = align)
-                    },
-                    onSelectColor = { argb ->
-                        viewModel.updateEditingTextStyle(colorArgb = argb)
-                    },
-                    onDone = { viewModel.commitEditingTextBox() },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .registerChromeBounds(chromeBoundsRegistry, "text_format_bar"),
+                    cameraState = cameraState,
+                    focusRequester = textFocusRequester,
+                    keyboardRequestNonce = keyboardRequestNonce,
+                    chromeBoundsRegistry = chromeBoundsRegistry,
+                    onFieldValueChange = viewModel::onEditingTextFieldValueChange,
+                    onMeasuredHeightUnits = viewModel::updateEditingTextHeight,
                 )
+            }
+
+            // Sibling 2b: Perpendicular zero-overlap Text Formatting Bar
+            if (editingBox != null && editingSession != null) {
+                val density = LocalDensity.current
+                val layoutDirection = LocalLayoutDirection.current
+                val safeDrawingInsets = WindowInsets.safeDrawing
+                val imeInsets = WindowInsets.ime
+                val navInsets = WindowInsets.navigationBars
+                val gestureInsets = WindowInsets.mandatorySystemGestures
+                val imeBottomPx = imeInsets.getBottom(density)
+                val isImeVisible = imeBottomPx > 0
+                val safeInsetsPx = SafeInsetsPx(
+                    left = safeDrawingInsets.getLeft(density, layoutDirection).toFloat(),
+                    top = safeDrawingInsets.getTop(density).toFloat(),
+                    right = safeDrawingInsets.getRight(density, layoutDirection).toFloat(),
+                    bottom = maxOf(
+                        safeDrawingInsets.getBottom(density),
+                        navInsets.getBottom(density),
+                        gestureInsets.getBottom(density),
+                    ).toFloat(),
+                    imeBottom = imeBottomPx.toFloat(),
+                )
+                val origin = chromeBoundsRegistry.canvasOriginInRoot
+                val dockRectScreen = chromeBoundsRegistry.dockRectInRoot?.let {
+                    ScreenRect(it.left - origin.x, it.top - origin.y, it.right - origin.x, it.bottom - origin.y)
+                }
+                val topBarRectScreen = chromeBoundsRegistry.topBarRectInRoot?.let {
+                    ScreenRect(it.left - origin.x, it.top - origin.y, it.right - origin.x, it.bottom - origin.y)
+                }
+                val vpSize = viewportSizeHolder.size
+                val vpW = if (vpSize.width > 0) vpSize.width.toFloat() else 1200f
+                val vpH = if (vpSize.height > 0) vpSize.height.toFloat() else 1800f
+                val placement = with(density) {
+                    ChromeLayoutPolicy.placeTextFormattingBar(
+                        dockAnchor = chromeStateForOverlay.settings.dockAnchor,
+                        dockRect = dockRectScreen,
+                        topBarRect = topBarRectScreen,
+                        viewportWidth = vpW,
+                        viewportHeight = vpH,
+                        safeInsets = safeInsetsPx,
+                        desiredHorizontalWidth = 640.dp.toPx(),
+                        desiredHorizontalHeight = 50.dp.toPx(),
+                        desiredVerticalWidth = 54.dp.toPx(),
+                        desiredVerticalHeight = 560.dp.toPx(),
+                        edgeMarginPx = 12.dp.toPx(),
+                        clearancePx = 12.dp.toPx(),
+                    )
+                }
+                val slotWidthDp = with(density) { placement.frame.width.toDp() }
+                val slotHeightDp = with(density) { placement.frame.height.toDp() }
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                placement.frame.left.roundToInt(),
+                                placement.frame.top.roundToInt(),
+                            )
+                        }
+                        .width(slotWidthDp)
+                        .height(slotHeightDp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TextFormattingBar(
+                        box = editingBox,
+                        paperType = chromeStateForOverlay.effectivePaper,
+                        displayInkMapper = viewModel.displayInkMapper,
+                        orientation = placement.orientation,
+                        isImeVisible = isImeVisible,
+                        onToggleKeyboard = {
+                            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                            if (isImeVisible) {
+                                keyboardController?.hide()
+                                imm?.hideSoftInputFromWindow(localView.windowToken, 0)
+                            } else {
+                                textFocusRequester.requestFocus()
+                                keyboardRequestNonce++
+                                keyboardController?.show()
+                                imm?.showSoftInput(localView, InputMethodManager.SHOW_IMPLICIT)
+                            }
+                        },
+                        onStepFontSize = { deltaPt ->
+                            val curPt = TextBoxDefaults.unitsToPt(editingBox.fontSizeUnits)
+                            viewModel.updateEditingTextStyle(
+                                fontSizeUnits = TextBoxDefaults.ptToUnits(curPt + deltaPt),
+                            )
+                            textFocusRequester.requestFocus()
+                        },
+                        onCycleFontPreset = {
+                            val curPt = TextBoxDefaults.unitsToPt(editingBox.fontSizeUnits)
+                            val presets = TextBoxDefaults.PRESET_PT
+                            val nextPt = presets.firstOrNull { it > curPt + 0.5f } ?: presets.first()
+                            viewModel.updateEditingTextStyle(fontSizeUnits = TextBoxDefaults.ptToUnits(nextPt))
+                            textFocusRequester.requestFocus()
+                        },
+                        onToggleBold = {
+                            val curStyle = TextBoxFontStyle.decode(editingBox.fontKey)
+                            viewModel.updateEditingTextStyle(bold = !curStyle.bold)
+                            textFocusRequester.requestFocus()
+                        },
+                        onToggleItalic = {
+                            val curStyle = TextBoxFontStyle.decode(editingBox.fontKey)
+                            viewModel.updateEditingTextStyle(italic = !curStyle.italic)
+                            textFocusRequester.requestFocus()
+                        },
+                        onToggleBullets = {
+                            viewModel.updateEditingTextStyle(toggleBullets = true)
+                            textFocusRequester.requestFocus()
+                        },
+                        onSelectAlignment = { align ->
+                            viewModel.updateEditingTextStyle(alignment = align)
+                            textFocusRequester.requestFocus()
+                        },
+                        onSelectColor = { argb ->
+                            viewModel.updateEditingTextStyle(colorArgb = argb)
+                            textFocusRequester.requestFocus()
+                        },
+                        onDone = { viewModel.commitEditingTextBox() },
+                        modifier = Modifier
+                            .widthIn(max = slotWidthDp)
+                            .heightIn(max = slotHeightDp)
+                            .registerChromeBounds(chromeBoundsRegistry, "text_format_bar"),
+                    )
+                }
             }
 
             // Sibling 3: Transient Zoom Percentage Pill (isolated via derivedStateOf, auto-fades after 1.5s)
@@ -597,17 +694,26 @@ private fun EditorCanvasLayer(
         },
         onRulerUpdate = viewModel::updateRuler,
         onRulerStrokeFinished = viewModel::onRulerStrokeFinished,
+        onInkOrEraseDown = {
+            if (viewModel.clearSelectionIfActive()) {
+                chromeHolder.syncSelectionState(hasSelection = false)
+            }
+        },
         onStylusDown = {
-            if (chromeState.editingTextBox != null && !chromeState.isTextTool) {
+            val liveChrome = viewModel.chromeState.value
+            if (liveChrome.editingTextBox != null && !liveChrome.isTextTool) {
                 viewModel.commitEditingTextBox()
             }
             chromeHolder.onStylusDownOnCanvas(
-                mode = chromeState.workspaceMode,
-                hasActiveSelection = chromeState.hasSelection,
-                isImeVisible = chromeState.editingTextBox != null,
+                mode = liveChrome.workspaceMode,
+                hasActiveSelection = liveChrome.hasSelection,
+                isImeVisible = liveChrome.editingTextBox != null,
             )
         },
         isPointInChromeOverlay = chromeBoundsRegistry::containsCanvasPoint,
+        getExclusionRectsInCanvas = {
+            chromeBoundsRegistry.exclusionRectsInCanvas(excludeKeys = setOf("active_text_editor"))
+        },
         onExternalMoveHandleDown = viewModel::onExternalMoveHandleDown,
         onExternalMoveHandleMove = viewModel::onExternalMoveHandleMove,
         onExternalMoveHandleUp = viewModel::onExternalMoveHandleUp,
@@ -644,35 +750,56 @@ private fun EditorCanvasLayer(
 
 @Composable
 private fun Modifier.anchorNearSelectionBounds(
+    pillKey: String,
     bounds: Rect2D,
     dragOffsetWorld: Point2D,
     cameraState: CameraState,
+    chromeBoundsRegistry: ChromeBoundsRegistry,
     viewportSizeHolder: ViewportSizeHolder,
     pillSize: IntSize,
 ): Modifier {
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val safeDrawingInsets = WindowInsets.safeDrawing
+    val imeInsets = WindowInsets.ime
+    val navInsets = WindowInsets.navigationBars
+    val gestureInsets = WindowInsets.mandatorySystemGestures
+    val safeInsetsPx = SafeInsetsPx(
+        left = safeDrawingInsets.getLeft(density, layoutDirection).toFloat(),
+        top = safeDrawingInsets.getTop(density).toFloat(),
+        right = safeDrawingInsets.getRight(density, layoutDirection).toFloat(),
+        bottom = maxOf(
+            safeDrawingInsets.getBottom(density),
+            navInsets.getBottom(density),
+            gestureInsets.getBottom(density),
+        ).toFloat(),
+        imeBottom = imeInsets.getBottom(density).toFloat(),
+    )
     return this.offset {
         val vp = viewportSizeHolder.size
         val moved = bounds.translated(dragOffsetWorld.x, dragOffsetWorld.y)
         val tl = cameraState.worldToScreen(moved.left, moved.top)
         val br = cameraState.worldToScreen(moved.right, moved.bottom)
-        val gapPx = with(density) { 18.dp.toPx() }
-        val marginPx = with(density) { 16.dp.toPx() }
-        val topSafePx = with(density) { (ArchNoteSpacing.topBarHeight + 24.dp).toPx() }
-        val bottomSafePx = with(density) { (ArchNoteSpacing.dockThickness + 36.dp).toPx() }
-        val pw = pillSize.width.toFloat().coerceAtLeast(1f)
-        val ph = pillSize.height.toFloat().coerceAtLeast(1f)
-        val maxX = (vp.width.toFloat() - pw - marginPx).coerceAtLeast(marginPx)
-        val maxY = (vp.height.toFloat() - ph - bottomSafePx).coerceAtLeast(topSafePx)
-        val desiredX = ((tl.x + br.x) * 0.5f - pw * 0.5f).coerceIn(marginPx, maxX)
-        val belowY = br.y + gapPx
-        val aboveY = tl.y - ph - gapPx * 3.2f
-        val desiredY = when {
-            belowY <= maxY -> belowY
-            aboveY >= topSafePx -> aboveY
-            else -> maxY
+        val exclusions = chromeBoundsRegistry.exclusionRectsInCanvas(
+            excludeKeys = setOf(pillKey, "active_text_editor"),
+        ).map { ScreenRect(it.left, it.top, it.right, it.bottom) }
+
+        val placed = with(density) {
+            ChromeLayoutPolicy.placeSelectionActionPill(
+                selectionRect = ScreenRect(tl.x, tl.y, br.x, br.y),
+                pillWidth = pillSize.width.toFloat().coerceAtLeast(1f),
+                pillHeight = pillSize.height.toFloat().coerceAtLeast(1f),
+                viewportWidth = vp.width.toFloat().coerceAtLeast(120f),
+                viewportHeight = vp.height.toFloat().coerceAtLeast(120f),
+                safeInsets = safeInsetsPx,
+                exclusionRects = exclusions,
+                gapPx = 18.dp.toPx(),
+                topHandleClearancePx = 58.dp.toPx(),
+                edgeMarginPx = 12.dp.toPx(),
+                clearancePx = 10.dp.toPx(),
+            )
         }
-        IntOffset(desiredX.roundToInt(), desiredY.roundToInt())
+        IntOffset(placed.left.roundToInt(), placed.top.roundToInt())
     }
 }
 
@@ -706,9 +833,11 @@ private fun SelectedStampActionOverlay(
                 modifier = Modifier
                     .onSizeChanged { pillSize = it }
                     .anchorNearSelectionBounds(
+                        pillKey = "stamp_action_pill",
                         bounds = bounds,
                         dragOffsetWorld = pageState.lassoDragOffsetWorld,
                         cameraState = cameraState,
+                        chromeBoundsRegistry = chromeBoundsRegistry,
                         viewportSizeHolder = viewportSizeHolder,
                         pillSize = pillSize,
                     )
@@ -760,9 +889,11 @@ private fun SelectedImageActionOverlay(
                 modifier = Modifier
                     .onSizeChanged { pillSize = it }
                     .anchorNearSelectionBounds(
+                        pillKey = "image_action_pill",
                         bounds = bounds,
                         dragOffsetWorld = pageState.lassoDragOffsetWorld,
                         cameraState = cameraState,
+                        chromeBoundsRegistry = chromeBoundsRegistry,
                         viewportSizeHolder = viewportSizeHolder,
                         pillSize = pillSize,
                     )
@@ -801,9 +932,11 @@ private fun SelectedTextBoxActionOverlay(
                 modifier = Modifier
                     .onSizeChanged { pillSize = it }
                     .anchorNearSelectionBounds(
+                        pillKey = "textbox_action_pill",
                         bounds = bounds,
                         dragOffsetWorld = pageState.lassoDragOffsetWorld,
                         cameraState = cameraState,
+                        chromeBoundsRegistry = chromeBoundsRegistry,
                         viewportSizeHolder = viewportSizeHolder,
                         pillSize = pillSize,
                     )
@@ -1114,7 +1247,11 @@ private fun EditorChromeOverlay(
         }
         val dockPaddingModifier = when (effectiveAnchor) {
             DockAnchor.BOTTOM -> Modifier
-                .windowInsetsPadding(WindowInsets.mandatorySystemGestures.only(WindowInsetsSides.Bottom))
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.mandatorySystemGestures)
+                        .only(WindowInsetsSides.Bottom),
+                )
                 .padding(bottom = ArchNoteSpacing.space4)
             DockAnchor.LEFT -> Modifier
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Left))
@@ -1247,7 +1384,7 @@ private fun EditorChromeOverlay(
 }
 
 @Composable
-private fun Modifier.registerChromeBounds(
+internal fun Modifier.registerChromeBounds(
     registry: ChromeBoundsRegistry,
     key: String,
 ): Modifier {
@@ -1260,5 +1397,5 @@ private fun Modifier.registerChromeBounds(
 }
 
 private class ViewportSizeHolder {
-    var size: IntSize = IntSize.Zero
+    var size: IntSize by mutableStateOf(IntSize.Zero)
 }

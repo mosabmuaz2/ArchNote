@@ -673,4 +673,28 @@ object ArchNoteIcons {
             }
         }
     }
+
+    val Keyboard: ImageVector by lazy {
+        icon("Keyboard") {
+            strokePath {
+                moveTo(3f, 6.5f)
+                horizontalLineTo(21f)
+                verticalLineTo(17.5f)
+                horizontalLineTo(3f)
+                close()
+                // Top key row
+                moveTo(6f, 9.5f); horizontalLineTo(7.5f)
+                moveTo(10f, 9.5f); horizontalLineTo(11.5f)
+                moveTo(14f, 9.5f); horizontalLineTo(15.5f)
+                moveTo(17.5f, 9.5f); horizontalLineTo(18.5f)
+                // Middle key row
+                moveTo(6f, 12.25f); horizontalLineTo(7.5f)
+                moveTo(10f, 12.25f); horizontalLineTo(11.5f)
+                moveTo(14f, 12.25f); horizontalLineTo(15.5f)
+                moveTo(17.5f, 12.25f); horizontalLineTo(18.5f)
+                // Spacebar
+                moveTo(7.5f, 15f); horizontalLineTo(16.5f)
+            }
+        }
+    }
 }

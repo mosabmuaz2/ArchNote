@@ -210,8 +210,10 @@ fun DrawingSurface(
     onRulerManipulateStart: () -> Unit,
     onRulerUpdate: (RulerState) -> Unit,
     onRulerStrokeFinished: (List<ProjectedStrokeSample>) -> Stroke?,
+    onInkOrEraseDown: () -> Unit = {},
     onStylusDown: () -> Unit,
     isPointInChromeOverlay: (Offset) -> Boolean = { false },
+    getExclusionRectsInCanvas: () -> List<Rect> = { emptyList() },
     onExternalMoveHandleDown: (Point2D) -> Unit = {},
     onExternalMoveHandleMove: (Point2D) -> Unit = {},
     onExternalMoveHandleUp: () -> Unit = {},
@@ -275,6 +277,7 @@ fun DrawingSurface(
     val highlightLightPaint = remember { Paint().apply { blendMode = BlendMode.Multiply } }
     val highlightDarkPaint = remember { Paint().apply { blendMode = BlendMode.Screen } }
     val lassoPath = remember { Path() }
+    val selectionQuadPath = remember { Path() }
     val lassoDashEffect = remember(density) {
         PathEffect.dashPathEffect(floatArrayOf(6f * density.density, 4f * density.density), 0f)
     }
@@ -338,6 +341,7 @@ fun DrawingSurface(
     val latestOnTextToolTap by rememberUpdatedState(onTextToolTap)
     val latestWetBrush by rememberUpdatedState(currentWetBrush)
     val latestOnFinished by rememberUpdatedState(onStrokesFinished)
+    val latestOnInkOrEraseDown by rememberUpdatedState(onInkOrEraseDown)
     val latestOnStylusDown by rememberUpdatedState(onStylusDown)
     val latestOnEraseStart by rememberUpdatedState(onEraseStart)
     val latestOnEraseMove by rememberUpdatedState(onEraseMove)
@@ -355,6 +359,7 @@ fun DrawingSurface(
     val latestActiveStrokeColor by rememberUpdatedState(activeStrokeColor)
     val latestActiveStrokeWidth by rememberUpdatedState(activeStrokeWidthUnits)
     val latestIsPointInChromeOverlay by rememberUpdatedState(isPointInChromeOverlay)
+    val latestGetExclusionRects by rememberUpdatedState(getExclusionRectsInCanvas)
     val latestSelectionBounds by rememberUpdatedState(selectionBoundsWorld)
     val latestSelectedIds by rememberUpdatedState(selectedStrokeIds)
     val latestIsSingleStampSelected by rememberUpdatedState(isSingleStampSelected)
@@ -767,13 +772,44 @@ fun DrawingSurface(
                 val tl = cameraState.worldToScreen(moved.left, moved.top)
                 val br = cameraState.worldToScreen(moved.right, moved.bottom)
                 val boxSize = Size((br.x - tl.x).coerceAtLeast(4f), (br.y - tl.y).coerceAtLeast(4f))
-                drawRect(color = archColors.selectionTint, topLeft = tl, size = boxSize)
-                drawRect(
-                    color = archColors.selectionStroke,
-                    topLeft = tl,
-                    size = boxSize,
-                    style = ComposeStrokeStyle(width = 1.5f * density.density, pathEffect = lassoDashEffect),
-                )
+                if (isSingleImageSelected && handleItemsWorld.size == 4) {
+                    val c0 = cameraState.worldToScreen(
+                        handleItemsWorld[0].positionWorld.x + lassoDragOffsetWorld.x,
+                        handleItemsWorld[0].positionWorld.y + lassoDragOffsetWorld.y,
+                    )
+                    val c1 = cameraState.worldToScreen(
+                        handleItemsWorld[1].positionWorld.x + lassoDragOffsetWorld.x,
+                        handleItemsWorld[1].positionWorld.y + lassoDragOffsetWorld.y,
+                    )
+                    val c2 = cameraState.worldToScreen(
+                        handleItemsWorld[2].positionWorld.x + lassoDragOffsetWorld.x,
+                        handleItemsWorld[2].positionWorld.y + lassoDragOffsetWorld.y,
+                    )
+                    val c3 = cameraState.worldToScreen(
+                        handleItemsWorld[3].positionWorld.x + lassoDragOffsetWorld.x,
+                        handleItemsWorld[3].positionWorld.y + lassoDragOffsetWorld.y,
+                    )
+                    selectionQuadPath.reset()
+                    selectionQuadPath.moveTo(c0.x, c0.y)
+                    selectionQuadPath.lineTo(c1.x, c1.y)
+                    selectionQuadPath.lineTo(c2.x, c2.y)
+                    selectionQuadPath.lineTo(c3.x, c3.y)
+                    selectionQuadPath.close()
+                    drawPath(path = selectionQuadPath, color = archColors.selectionTint)
+                    drawPath(
+                        path = selectionQuadPath,
+                        color = archColors.selectionStroke,
+                        style = ComposeStrokeStyle(width = 1.5f * density.density, pathEffect = lassoDashEffect),
+                    )
+                } else {
+                    drawRect(color = archColors.selectionTint, topLeft = tl, size = boxSize)
+                    drawRect(
+                        color = archColors.selectionStroke,
+                        topLeft = tl,
+                        size = boxSize,
+                        style = ComposeStrokeStyle(width = 1.5f * density.density, pathEffect = lassoDashEffect),
+                    )
+                }
                 // Corner / parametric visual handles (DESIGN_SYSTEM §9.6)
                 val handleRadius = 6f * density.density
                 if (handleItemsWorld.isNotEmpty()) {
@@ -867,18 +903,22 @@ fun DrawingSurface(
 
                 // Stamp / image / selection rotation handle (offset cleanly above top-center, DESIGN_SYSTEM §9.6)
                 if (rotationHandleWorld != null || showExternalControls) {
-                    val topCenter = Offset((tl.x + br.x) * 0.5f, tl.y)
-                    val rotScreen = if (showExternalControls) {
-                        Offset(topCenter.x, (tl.y - 38f * density.density).coerceAtLeast(24f * density.density))
-                    } else {
-                        cameraState.worldToScreen(
-                            rotationHandleWorld!!.x + lassoDragOffsetWorld.x,
-                            rotationHandleWorld.y + lassoDragOffsetWorld.y,
-                        )
-                    }
+                    val (topAnchor, rotScreen) = computeRotationHandleScreen(
+                        tl = tl,
+                        br = br,
+                        handleItemsWorld = handleItemsWorld,
+                        isSingleImageSelected = isSingleImageSelected,
+                        dragOffsetWorld = lassoDragOffsetWorld,
+                        rotationHandleWorld = rotationHandleWorld,
+                        showExternalControls = showExternalControls,
+                        cameraState = cameraState,
+                        viewportWidth = size.width,
+                        viewportHeight = size.height,
+                        densityPx = density.density,
+                    )
                     drawLine(
                         color = archColors.selectionStroke,
-                        start = topCenter,
+                        start = topAnchor,
                         end = rotScreen,
                         strokeWidth = 1.5f * density.density,
                     )
@@ -906,16 +946,26 @@ fun DrawingSurface(
                     if (badge != null) {
                         val textW = badgePaint.measureText(badge)
                         val padH = 8f * density.density
+                        val pillW = textW + 2f * padH
                         val pillH = 24f * density.density
-                        val left = (rotScreen.x - textW * 0.5f - padH).coerceIn(4f, (size.width - textW - 2 * padH - 4f).coerceAtLeast(4f))
-                        val top = (rotScreen.y - pillH - 16f * density.density).coerceAtLeast(4f)
+                        val badgePos = placeBadgeRectAvoidingExclusions(
+                            preferredLeft = rotScreen.x - pillW * 0.5f,
+                            preferredTop = rotScreen.y - pillH - 16f * density.density,
+                            badgeW = pillW,
+                            badgeH = pillH,
+                            altBelowTop = rotScreen.y + 18f * density.density,
+                            viewportW = size.width,
+                            viewportH = size.height,
+                            exclusions = latestGetExclusionRects(),
+                            marginPx = 8f * density.density,
+                        )
                         drawRoundRect(
                             color = archColors.snapGuide.copy(alpha = 0.90f),
-                            topLeft = Offset(left, top),
-                            size = Size(textW + 2 * padH, pillH),
+                            topLeft = badgePos,
+                            size = Size(pillW, pillH),
                             cornerRadius = CornerRadius(pillH * 0.5f),
                         )
-                        nativeCanvas.drawText(badge, left + padH, top + pillH * 0.5f + badgePaint.textSize * 0.35f, badgePaint)
+                        nativeCanvas.drawText(badge, badgePos.x + padH, badgePos.y + pillH * 0.5f + badgePaint.textSize * 0.35f, badgePaint)
                     }
                 }
             }
@@ -948,16 +998,27 @@ fun DrawingSurface(
                     val b = cameraState.worldToScreen(snapPreview.shape.points[1].x, snapPreview.shape.points[1].y)
                     val textW = badgePaint.measureText(badge)
                     val padH = 8f * density.density
+                    val pillW = textW + 2f * padH
                     val pillH = 24f * density.density
-                    val left = ((a.x + b.x) * 0.5f - textW * 0.5f - padH).coerceIn(4f, (size.width - textW - 2 * padH - 4f).coerceAtLeast(4f))
-                    val top = ((a.y + b.y) * 0.5f - pillH - 14f * density.density).coerceAtLeast(4f)
+                    val midY = (a.y + b.y) * 0.5f
+                    val badgePos = placeBadgeRectAvoidingExclusions(
+                        preferredLeft = (a.x + b.x) * 0.5f - pillW * 0.5f,
+                        preferredTop = midY - pillH - 14f * density.density,
+                        badgeW = pillW,
+                        badgeH = pillH,
+                        altBelowTop = midY + 14f * density.density,
+                        viewportW = size.width,
+                        viewportH = size.height,
+                        exclusions = latestGetExclusionRects(),
+                        marginPx = 8f * density.density,
+                    )
                     drawRoundRect(
                         color = archColors.snapGuide.copy(alpha = 0.9f),
-                        topLeft = Offset(left, top),
-                        size = Size(textW + 2 * padH, pillH),
+                        topLeft = badgePos,
+                        size = Size(pillW, pillH),
                         cornerRadius = CornerRadius(pillH / 2f),
                     )
-                    nativeCanvas.drawText(badge, left + padH, top + pillH / 2f + badgePaint.textSize * 0.35f, badgePaint)
+                    nativeCanvas.drawText(badge, badgePos.x + padH, badgePos.y + pillH / 2f + badgePaint.textSize * 0.35f, badgePaint)
                 }
             }
 
@@ -1087,9 +1148,18 @@ fun DrawingSurface(
                             if (kotlin.math.hypot((screenPos.x - moveScr.x).toDouble(), (screenPos.y - moveScr.y).toDouble()) <= hitPx) {
                                 return ActiveExternalHandle.MOVE
                             }
-                            val rotScr = Offset(
-                                x = (tl.x + br.x) * 0.5f,
-                                y = (tl.y - 38f * density.density).coerceAtLeast(24f * density.density),
+                            val (_, rotScr) = computeRotationHandleScreen(
+                                tl = tl,
+                                br = br,
+                                handleItemsWorld = latestHandleItems,
+                                isSingleImageSelected = latestIsSingleImageSelected,
+                                dragOffsetWorld = Point2D(0f, 0f),
+                                rotationHandleWorld = null,
+                                showExternalControls = true,
+                                cameraState = cameraState,
+                                viewportWidth = vp.width.toFloat(),
+                                viewportHeight = vp.height.toFloat(),
+                                densityPx = density.density,
                             )
                             if (kotlin.math.hypot((screenPos.x - rotScr.x).toDouble(), (screenPos.y - rotScr.y).toDouble()) <= hitPx) {
                                 return ActiveExternalHandle.ROTATE
@@ -1170,6 +1240,7 @@ fun DrawingSurface(
                             }
                             activeHandleDragMode.value = ActiveExternalHandle.NONE
                         },
+                        onInkOrEraseDown = { latestOnInkOrEraseDown() },
                         onStylusDown = { latestOnStylusDown() },
                         onTextToolTap = { pos -> latestOnTextToolTap(cameraState.screenToWorld(pos.x, pos.y)) },
                         onEraseStart = { pos ->
@@ -1398,9 +1469,112 @@ fun drawPlacedImageNative(
             clipRect(-hw, -hh, hw, hh)
         }
 
-        destRect.set(srcRect.left, srcRect.top, srcRect.right, srcRect.bottom)
+        val fitRect = ImageGeometry.fitDestRectPreservingAspect(srcRect, bitmap.width, bitmap.height)
+        destRect.set(fitRect.left, fitRect.top, fitRect.right, fitRect.bottom)
         drawBitmap(bitmap, null, destRect, paint)
     }
+}
+
+private fun computeRotationHandleScreen(
+    tl: Offset,
+    br: Offset,
+    handleItemsWorld: ImmutableList<RenderHandleItem>,
+    isSingleImageSelected: Boolean,
+    dragOffsetWorld: Point2D,
+    rotationHandleWorld: Point2D?,
+    showExternalControls: Boolean,
+    cameraState: CameraState,
+    viewportWidth: Float,
+    viewportHeight: Float,
+    densityPx: Float,
+): Pair<Offset, Offset> {
+    val marginPx = 24f * densityPx
+    val maxX = (viewportWidth - marginPx).coerceAtLeast(marginPx)
+    val maxY = (viewportHeight - marginPx).coerceAtLeast(marginPx)
+    if (isSingleImageSelected && handleItemsWorld.size == 4) {
+        val c0 = cameraState.worldToScreen(
+            handleItemsWorld[0].positionWorld.x + dragOffsetWorld.x,
+            handleItemsWorld[0].positionWorld.y + dragOffsetWorld.y,
+        )
+        val c1 = cameraState.worldToScreen(
+            handleItemsWorld[1].positionWorld.x + dragOffsetWorld.x,
+            handleItemsWorld[1].positionWorld.y + dragOffsetWorld.y,
+        )
+        val c2 = cameraState.worldToScreen(
+            handleItemsWorld[2].positionWorld.x + dragOffsetWorld.x,
+            handleItemsWorld[2].positionWorld.y + dragOffsetWorld.y,
+        )
+        val c3 = cameraState.worldToScreen(
+            handleItemsWorld[3].positionWorld.x + dragOffsetWorld.x,
+            handleItemsWorld[3].positionWorld.y + dragOffsetWorld.y,
+        )
+        val topMid = Offset((c0.x + c1.x) * 0.5f, (c0.y + c1.y) * 0.5f)
+        val botMid = Offset((c3.x + c2.x) * 0.5f, (c3.y + c2.y) * 0.5f)
+        val vx = topMid.x - botMid.x
+        val vy = topMid.y - botMid.y
+        val len = kotlin.math.hypot(vx.toDouble(), vy.toDouble()).toFloat().coerceAtLeast(1e-3f)
+        val offsetPx = 38f * densityPx
+        val rx = (topMid.x + (vx / len) * offsetPx).coerceIn(marginPx, maxX)
+        val ry = (topMid.y + (vy / len) * offsetPx).coerceIn(marginPx, maxY)
+        return topMid to Offset(rx, ry)
+    }
+    val topCenter = Offset((tl.x + br.x) * 0.5f, tl.y)
+    val rotScreen = if (showExternalControls || rotationHandleWorld == null) {
+        Offset(topCenter.x.coerceIn(marginPx, maxX), (tl.y - 38f * densityPx).coerceIn(marginPx, maxY))
+    } else {
+        cameraState.worldToScreen(
+            rotationHandleWorld.x + dragOffsetWorld.x,
+            rotationHandleWorld.y + dragOffsetWorld.y,
+        )
+    }
+    return topCenter to rotScreen
+}
+
+private fun placeBadgeRectAvoidingExclusions(
+    preferredLeft: Float,
+    preferredTop: Float,
+    badgeW: Float,
+    badgeH: Float,
+    altBelowTop: Float,
+    viewportW: Float,
+    viewportH: Float,
+    exclusions: List<Rect>,
+    marginPx: Float,
+): Offset {
+    val maxX = (viewportW - badgeW - marginPx).coerceAtLeast(marginPx)
+    val maxY = (viewportH - badgeH - marginPx).coerceAtLeast(marginPx)
+    fun overlapsAny(l: Float, t: Float): Rect? {
+        val r = l + badgeW
+        val b = t + badgeH
+        for (i in exclusions.indices) {
+            val ex = exclusions[i]
+            if (l < ex.right + marginPx && r + marginPx > ex.left && t < ex.bottom + marginPx && b + marginPx > ex.top) {
+                return ex
+            }
+        }
+        return null
+    }
+
+    val cand1X = preferredLeft.coerceIn(marginPx, maxX)
+    val cand1Y = preferredTop.coerceIn(marginPx, maxY)
+    val hit1 = overlapsAny(cand1X, cand1Y) ?: return Offset(cand1X, cand1Y)
+
+    val cand2Y = altBelowTop.coerceIn(marginPx, maxY)
+    if (overlapsAny(cand1X, cand2Y) == null) return Offset(cand1X, cand2Y)
+
+    val aboveExY = (hit1.top - badgeH - marginPx).coerceIn(marginPx, maxY)
+    if (overlapsAny(cand1X, aboveExY) == null) return Offset(cand1X, aboveExY)
+
+    val belowExY = (hit1.bottom + marginPx).coerceIn(marginPx, maxY)
+    if (overlapsAny(cand1X, belowExY) == null) return Offset(cand1X, belowExY)
+
+    val leftExX = (hit1.left - badgeW - marginPx).coerceIn(marginPx, maxX)
+    if (overlapsAny(leftExX, cand1Y) == null) return Offset(leftExX, cand1Y)
+
+    val rightExX = (hit1.right + marginPx).coerceIn(marginPx, maxX)
+    if (overlapsAny(rightExX, cand1Y) == null) return Offset(rightExX, cand1Y)
+
+    return Offset(cand1X, cand1Y)
 }
 
 fun drawDashedPolylineNative(

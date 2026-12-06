@@ -157,6 +157,7 @@ class InputRouterState(
     }
     private val pointerRoutes = HashMap<PointerId, PointerRoute>()
     private val activeStylusPointers = HashSet<PointerId>()
+    private var activeHandlePointerId: PointerId? = null
     private var lastStylusUpTimeMs: Long = Long.MIN_VALUE
     private val textTapDownPositions = HashMap<PointerId, Offset>()
 
@@ -273,6 +274,7 @@ class InputRouterState(
         val isEraserTool: () -> Boolean,
         val isTextTool: () -> Boolean = { false },
         val screenToWorld: (Offset) -> Point2D,
+        val onInkOrEraseDown: () -> Unit = {},
         val onStylusDown: () -> Unit,
         val onTextToolTap: (Offset) -> Unit = {},
         val onEraseStart: (Offset) -> Unit,
@@ -331,7 +333,10 @@ class InputRouterState(
             val isUp = change.previousPressed && !change.pressed
 
             val route = if (isNewDown) {
-                var r = if (callbacks.isPointInChromeOverlay(change.position)) {
+                var r = if (activeHandlePointerId != null) {
+                    allowNextStylusBrush = false
+                    PointerRoute.IGNORED_PALM_OR_GRACE
+                } else if (callbacks.isPointInChromeOverlay(change.position)) {
                     allowNextStylusBrush = false
                     PointerRoute.CHROME_BLOCKED
                 } else {
@@ -345,7 +350,8 @@ class InputRouterState(
                         isTextTool = callbacks.isTextTool(),
                     )
                 }
-                if (r != PointerRoute.CHROME_BLOCKED &&
+                if (activeHandlePointerId == null &&
+                    r != PointerRoute.CHROME_BLOCKED &&
                     r != PointerRoute.IGNORED_PALM_OR_GRACE &&
                     r != PointerRoute.STYLUS_ERASER &&
                     activeNavTouchPositions.isEmpty() &&
@@ -353,6 +359,7 @@ class InputRouterState(
                     callbacks.hitTestSelectionHandle(change.position)
                 ) {
                     allowNextStylusBrush = false
+                    activeHandlePointerId = change.id
                     r = PointerRoute.SELECTION_HANDLE_DRAG
                 }
                 if (r != PointerRoute.CHROME_BLOCKED &&
@@ -403,6 +410,7 @@ class InputRouterState(
                 PointerRoute.STYLUS_INK_FALLTHROUGH -> {
                     // DO NOT consume — let InProgressStrokes receive raw high-frequency stylus points!
                     if (isNewDown) {
+                        callbacks.onInkOrEraseDown()
                         callbacks.onStylusDown()
                         if (callbacks.isHighlighterTool()) {
                             val w = callbacks.screenToWorld(change.position)
@@ -456,6 +464,7 @@ class InputRouterState(
                     val ruler = activeRulerStateAtDrawStart ?: callbacks.getRulerState()
                     val edge = activeRulerEdge
                     if (isNewDown) {
+                        callbacks.onInkOrEraseDown()
                         callbacks.onStylusDown()
                         callbacks.onSnapHaptic()
                         rulerDrawSamples.clear()
@@ -552,6 +561,7 @@ class InputRouterState(
                 PointerRoute.STYLUS_ERASER -> {
                     change.consume()
                     if (isNewDown) {
+                        callbacks.onInkOrEraseDown()
                         callbacks.onStylusDown()
                         callbacks.onEraseStart(change.position)
                     } else if (change.pressed) {
@@ -619,6 +629,9 @@ class InputRouterState(
                         callbacks.onSelectionHandleMove(change.position)
                     }
                     if (isUp) {
+                        if (activeHandlePointerId == change.id) {
+                            activeHandlePointerId = null
+                        }
                         callbacks.onSelectionHandleUp()
                         if (change.type == PointerType.Stylus || change.type == PointerType.Eraser) {
                             activeStylusPointers.remove(change.id)

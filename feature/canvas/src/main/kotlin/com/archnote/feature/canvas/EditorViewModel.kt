@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.ink.brush.Brush
 import androidx.ink.brush.compose.copyWithComposeColor
 import androidx.ink.geometry.ImmutableBox
@@ -208,6 +209,7 @@ data class EditorChromeUiState(
     val selectedTextBoxInfo: SelectedTextBoxUiInfo? = null,
     val selectionSummary: SelectionSummaryUiInfo? = null,
     val editingTextBox: TextBox? = null,
+    val editingTextSession: TextBoxEditorState? = null,
     val hasInternalClipboard: Boolean = false,
     val croppingImage: PlacedImage? = null,
     val transientMessage: String? = null,
@@ -431,7 +433,7 @@ class EditorViewModel @Inject constructor(
         if (maxStrokeZ >= nextZIndex) nextZIndex = maxStrokeZ + 1L
         textEditBefore = null
         editingTextBoxIsNew = false
-        _chromeState.update { it.copy(editingTextBox = null) }
+        _chromeState.update { it.copy(editingTextBox = null, editingTextSession = null) }
         _pageRenderState.update { it.copy(editingTextBoxId = null) }
         history.seed(content)
         if (_rulerState.value.visible) {
@@ -1233,7 +1235,7 @@ class EditorViewModel @Inject constructor(
         if (hasActiveSurface) return false
         val editing = _chromeState.value.editingTextBox
         if (editing != null) {
-            if (!TextBoxGeometry.hitTestWorld(editing.toTextBoxFrame(), worldPoint, marginUnits = 16f)) {
+            if (!TextBoxGeometry.hitTestWorld(editing.toTextBoxFrame(), worldPoint, marginUnits = 28f)) {
                 commitEditingTextBox()
             }
             return true
@@ -1257,7 +1259,7 @@ class EditorViewModel @Inject constructor(
         val page = activePage ?: return
         val wasEditing = _chromeState.value.editingTextBox
         if (wasEditing != null) {
-            if (TextBoxGeometry.hitTestWorld(wasEditing.toTextBoxFrame(), worldPoint, marginUnits = 16f)) {
+            if (TextBoxGeometry.hitTestWorld(wasEditing.toTextBoxFrame(), worldPoint, marginUnits = 28f)) {
                 return
             }
             commitEditingTextBox()
@@ -1310,8 +1312,9 @@ class EditorViewModel @Inject constructor(
         )
         textEditBefore = history.current
         editingTextBoxIsNew = true
+        val newSession = TextBoxEditorReducer.fromTextBox(newBox, isNew = true)
         _pageRenderState.update { it.copy(editingTextBoxId = newBox.id) }
-        _chromeState.update { it.copy(editingTextBox = newBox) }
+        _chromeState.update { it.copy(editingTextBox = newBox, editingTextSession = newSession) }
     }
 
     fun startEditingTextBox(textBoxId: String) {
@@ -1323,30 +1326,65 @@ class EditorViewModel @Inject constructor(
         clearSelection()
         textEditBefore = history.current
         editingTextBoxIsNew = false
+        val session = TextBoxEditorReducer.fromTextBox(existing, isNew = false)
         _pageRenderState.update { it.copy(editingTextBoxId = existing.id) }
-        _chromeState.update { it.copy(editingTextBox = existing) }
+        _chromeState.update { it.copy(editingTextBox = existing, editingTextSession = session) }
+    }
+
+    fun onEditingTextFieldValueChange(nextValue: TextFieldValue) {
+        val session = _chromeState.value.editingTextSession ?: return
+        val currentBox = _chromeState.value.editingTextBox ?: return
+        val textChanged = nextValue.text != session.text
+        val now = if (textChanged) clock.nowMillis() else session.updatedAt
+        val measuredH = if (textChanged) {
+            TextBoxCanvasRenderer.measureHeightUnits(
+                text = nextValue.text,
+                boxWidthUnits = session.width,
+                fontKey = session.fontKey,
+                fontSizeUnits = session.fontSizeUnits,
+                alignment = session.alignment,
+                directionMode = session.directionMode,
+            ).coerceAtLeast(TextBoxDefaults.DEFAULT_HEIGHT_UNITS)
+        } else {
+            null
+        }
+        val nextSession = TextBoxEditorReducer.onFieldValueChange(
+            state = session,
+            nextValue = nextValue,
+            measuredHeightUnits = measuredH,
+            nowMs = now,
+        )
+        val updatedBox = if (textChanged || measuredH != null) {
+            rebuildTextBox(
+                box = currentBox.copy(text = nextSession.text),
+                frame = currentBox.toTextBoxFrame().copy(height = nextSession.height),
+                now = now,
+            )
+        } else {
+            currentBox
+        }
+        _chromeState.update {
+            it.copy(
+                editingTextBox = updatedBox,
+                editingTextSession = nextSession,
+            )
+        }
     }
 
     fun updateEditingText(newText: String) {
-        val current = _chromeState.value.editingTextBox ?: return
-        val measuredH = TextBoxCanvasRenderer.measureHeightUnits(
-            text = newText,
-            boxWidthUnits = current.width,
-            fontKey = current.fontKey,
-            fontSizeUnits = current.fontSizeUnits,
-            alignment = current.alignment,
-            directionMode = current.directionMode,
-        ).coerceAtLeast(TextBoxDefaults.DEFAULT_HEIGHT_UNITS)
-        val updated = rebuildTextBox(
-            box = current.copy(text = newText),
-            frame = current.toTextBoxFrame().copy(height = measuredH),
-            now = clock.nowMillis(),
+        val session = _chromeState.value.editingTextSession ?: return
+        val selEnd = newText.length
+        onEditingTextFieldValueChange(
+            session.fieldValue.copy(
+                text = newText,
+                selection = androidx.compose.ui.text.TextRange(selEnd),
+            ),
         )
-        _chromeState.update { it.copy(editingTextBox = updated) }
     }
 
     fun updateEditingTextHeight(heightUnits: Float) {
         val current = _chromeState.value.editingTextBox ?: return
+        val session = _chromeState.value.editingTextSession ?: return
         val clamped = heightUnits.coerceIn(TextBoxDefaults.DEFAULT_HEIGHT_UNITS, 2800f)
         if (kotlin.math.abs(clamped - current.height) < 4f) return
         val updated = rebuildTextBox(
@@ -1354,7 +1392,12 @@ class EditorViewModel @Inject constructor(
             frame = current.toTextBoxFrame().copy(height = clamped),
             now = current.updatedAt,
         )
-        _chromeState.update { it.copy(editingTextBox = updated) }
+        _chromeState.update {
+            it.copy(
+                editingTextBox = updated,
+                editingTextSession = session.copy(height = clamped),
+            )
+        }
     }
 
     fun updateEditingTextStyle(
@@ -1367,51 +1410,55 @@ class EditorViewModel @Inject constructor(
         toggleBullets: Boolean = false,
     ) {
         val current = _chromeState.value.editingTextBox ?: return
-        val parsedStyle = TextBoxFontStyle.decode(current.fontKey)
-        val nextFontKey = TextBoxFontStyle.encode(
-            family = parsedStyle.family,
-            bold = bold ?: parsedStyle.bold,
-            italic = italic ?: parsedStyle.italic,
+        val session = _chromeState.value.editingTextSession ?: TextBoxEditorReducer.fromTextBox(current, editingTextBoxIsNew)
+        val preview = TextBoxEditorReducer.updateStyle(
+            state = session,
+            fontSizeUnits = fontSizeUnits,
+            colorArgb = colorArgb,
+            bold = bold,
+            italic = italic,
+            alignment = alignment,
+            directionMode = directionMode,
+            toggleBullets = toggleBullets,
+            nowMs = clock.nowMillis(),
         )
-        val nextFontSize = fontSizeUnits?.coerceIn(
-            TextBoxDefaults.ptToUnits(TextBoxDefaults.MIN_FONT_SIZE_PT),
-            TextBoxDefaults.ptToUnits(TextBoxDefaults.MAX_FONT_SIZE_PT),
-        ) ?: current.fontSizeUnits
-        val nextColor = colorArgb ?: current.trueColorArgb
-        val nextAlign = alignment ?: current.alignment
-        val nextDir = directionMode ?: current.directionMode
-        val nextText = if (toggleBullets) BidiTextHelper.toggleBulletList(current.text) else current.text
         val nextH = TextBoxCanvasRenderer.measureHeightUnits(
-            text = nextText,
-            boxWidthUnits = current.width,
-            fontKey = nextFontKey,
-            fontSizeUnits = nextFontSize,
-            alignment = nextAlign,
-            directionMode = nextDir,
+            text = preview.text,
+            boxWidthUnits = preview.width,
+            fontKey = preview.fontKey,
+            fontSizeUnits = preview.fontSizeUnits,
+            alignment = preview.alignment,
+            directionMode = preview.directionMode,
         ).coerceAtLeast(TextBoxDefaults.DEFAULT_HEIGHT_UNITS)
-
+        val nextSession = preview.copy(height = nextH)
         val updated = rebuildTextBox(
             box = current.copy(
-                text = nextText,
-                fontKey = nextFontKey,
-                fontSizeUnits = nextFontSize,
-                trueColorArgb = nextColor,
-                alignment = nextAlign,
-                directionMode = nextDir,
+                text = nextSession.text,
+                fontKey = nextSession.fontKey,
+                fontSizeUnits = nextSession.fontSizeUnits,
+                trueColorArgb = nextSession.trueColorArgb,
+                alignment = nextSession.alignment,
+                directionMode = nextSession.directionMode,
             ),
             frame = current.toTextBoxFrame().copy(height = nextH),
-            now = clock.nowMillis(),
+            now = nextSession.updatedAt,
         )
-        _chromeState.update { it.copy(editingTextBox = updated) }
+        _chromeState.update {
+            it.copy(
+                editingTextBox = updated,
+                editingTextSession = nextSession,
+            )
+        }
     }
 
     fun commitEditingTextBox() {
         val draft = _chromeState.value.editingTextBox ?: return
+        val session = _chromeState.value.editingTextSession
         val before = textEditBefore ?: history.current
         val isNew = editingTextBoxIsNew
         textEditBefore = null
         editingTextBoxIsNew = false
-        _chromeState.update { it.copy(editingTextBox = null) }
+        _chromeState.update { it.copy(editingTextBox = null, editingTextSession = null) }
         _pageRenderState.update { it.copy(editingTextBoxId = null) }
 
         val page = activePage ?: return
@@ -1429,7 +1476,9 @@ class EditorViewModel @Inject constructor(
             now = clock.nowMillis(),
         )
 
-        if (finalized.text.isBlank()) {
+        val isBlank = session?.let { TextBoxEditorReducer.shouldDiscardBlankOnExplicitCommit(it) }
+            ?: finalized.text.isBlank()
+        if (isBlank) {
             if (isNew) {
                 return
             } else {
@@ -1603,10 +1652,13 @@ class EditorViewModel @Inject constructor(
         val cropping = _chromeState.value.croppingImage ?: return
         val before = history.current
         val current = before.images.firstOrNull { it.id == cropping.id } ?: return
+        val cachedBmp = imageBitmapCache.getCached(current.mediaSha256)
         val (newFrame, resolvedCrop) = ImageGeometry.applyCropAdjustingFrame(
             frame = current.toImageFrame(),
             oldCrop = current.crop,
             newCrop = newCrop,
+            naturalBitmapWidthPx = cachedBmp?.width,
+            naturalBitmapHeightPx = cachedBmp?.height,
         )
         val updated = rebuildImage(
             image = current,
@@ -2004,10 +2056,8 @@ class EditorViewModel @Inject constructor(
     private fun imageHandleItems(image: PlacedImage): ImmutableList<RenderHandleItem> =
         imageCornerHandles(image).map { RenderHandleItem(it, HandleVisualKind.ENDPOINT) }.toImmutableList()
 
-    private fun imageRotationHandle(image: PlacedImage): Point2D {
-        val b = ImageGeometry.worldBounds(image.toImageFrame())
-        return Point2D((b.left + b.right) * 0.5f, b.top - 80f)
-    }
+    private fun imageRotationHandle(image: PlacedImage): Point2D =
+        ImageGeometry.rotationHandleWorld(image.toImageFrame(), 80f)
 
     private fun stampUiInfo(stamp: EngineeringStamp): SelectedStampUiInfo = SelectedStampUiInfo(
         stampId = stamp.id,
@@ -2143,12 +2193,10 @@ class EditorViewModel @Inject constructor(
             stampTransformMode = StampTransformMode.ROTATE
             stampDragBase = selectedStamp
             liveStamp = selectedStamp
-            stampRotateStartAngleDeg = Math.toDegrees(
-                kotlin.math.atan2(
-                    (worldPoint.y - selectedStamp.anchor.y).toDouble(),
-                    (worldPoint.x - selectedStamp.anchor.x).toDouble(),
-                ),
-            ).toFloat()
+            stampRotateStartAngleDeg = ImageGeometry.computePointerAngleDeg(
+                center = selectedStamp.anchor,
+                pointer = worldPoint,
+            ) ?: -90f
             isDraggingSelection = false
             return
         }
@@ -2158,12 +2206,10 @@ class EditorViewModel @Inject constructor(
             imageTransformMode = ImageTransformMode.ROTATE
             imageDragBase = selectedImage
             liveImage = selectedImage
-            imageRotateStartAngleDeg = Math.toDegrees(
-                kotlin.math.atan2(
-                    (worldPoint.y - center.y).toDouble(),
-                    (worldPoint.x - center.x).toDouble(),
-                ),
-            ).toFloat()
+            imageRotateStartAngleDeg = ImageGeometry.computePointerAngleDeg(
+                center = center,
+                pointer = worldPoint,
+            ) ?: -90f
             isDraggingSelection = false
             return
         }
@@ -2172,12 +2218,10 @@ class EditorViewModel @Inject constructor(
         textBoxTransformMode = TextBoxTransformMode.ROTATE
         textBoxDragBase = selectedTb
         liveTextBox = selectedTb
-        textBoxRotateStartAngleDeg = Math.toDegrees(
-            kotlin.math.atan2(
-                (worldPoint.y - center.y).toDouble(),
-                (worldPoint.x - center.x).toDouble(),
-            ),
-        ).toFloat()
+        textBoxRotateStartAngleDeg = ImageGeometry.computePointerAngleDeg(
+            center = center,
+            pointer = worldPoint,
+        ) ?: -90f
         isDraggingSelection = false
     }
 
@@ -2579,17 +2623,18 @@ class EditorViewModel @Inject constructor(
             val now = clock.nowMillis()
             val (updated, badge) = when (imageTransformMode) {
                 ImageTransformMode.ROTATE -> {
-                    val center = ImageGeometry.center(base.toImageFrame())
-                    val curAng = Math.toDegrees(
-                        kotlin.math.atan2(
-                            (worldPoint.y - center.y).toDouble(),
-                            (worldPoint.x - center.x).toDouble(),
-                        ),
-                    ).toFloat()
-                    val delta = RulerMath.normalizeDeltaDeg(curAng - imageRotateStartAngleDeg)
-                    val snap = RulerMath.snapAngle(base.rotationDeg + delta, windowDeg = 3.5f)
-                    val rebuilt = rebuildImage(base, base.toImageFrame().copy(rotationDeg = snap.angleDeg), now = now)
-                    val displayDeg = ((-snap.angleDeg) % 360f + 360f) % 360f
+                    val baseFrame = base.toImageFrame()
+                    val center = ImageGeometry.center(baseFrame)
+                    val curAng = ImageGeometry.computePointerAngleDeg(center, worldPoint) ?: return
+                    val (rotatedFrame, snap) = ImageGeometry.rotateFrame(
+                        base = baseFrame,
+                        startAngleDeg = imageRotateStartAngleDeg,
+                        currentAngleDeg = curAng,
+                        snapWindowDeg = ImageGeometry.ROTATION_SNAP_WINDOW_DEG,
+                    )
+                    val rebuilt = rebuildImage(base, rotatedFrame, now = now)
+                    var displayDeg = ((snap.angleDeg % 360f) + 360f) % 360f
+                    if (displayDeg >= 359.5f || displayDeg < 0.5f) displayDeg = 0f
                     val label = String.format(java.util.Locale.ROOT, "%.0f°", displayDeg)
                     rebuilt to label
                 }
@@ -3246,6 +3291,13 @@ class EditorViewModel @Inject constructor(
             }.toPersistentList(),
         )
         commitMutation(page.id, before, after)
+    }
+
+    fun clearSelectionIfActive(): Boolean {
+        val hasSel = _chromeState.value.hasSelection || _pageRenderState.value.selectedStrokeIds.isNotEmpty()
+        if (!hasSel) return false
+        clearSelection()
+        return true
     }
 
     fun clearSelection() {

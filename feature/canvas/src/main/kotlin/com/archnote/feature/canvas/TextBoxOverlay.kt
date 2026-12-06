@@ -1,32 +1,38 @@
 package com.archnote.feature.canvas
 
+import android.content.Context
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,10 +43,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -49,6 +58,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.archnote.core.designsystem.ArchNoteGlassSurface
@@ -71,60 +81,65 @@ import com.archnote.core.sketch.BidiTextHelper
 import kotlin.math.roundToInt
 
 /**
- * Active bilingual RTL/LTR text box inline editor using `TextDirection.Content` so Arabic flows
- * Right-to-Left while German/English flows Left-to-Right naturally within the same box.
+ * Active bilingual RTL/LTR text box inline editor bound directly to the ViewModel's authoritative
+ * [TextBoxEditorState] so formatting never resets on focus changes, with guaranteed stylus + finger
+ * tap focus and soft keyboard summoning (including Honor MagicOS OEM IME fallback).
  */
 @Composable
 fun ActiveTextBoxEditorOverlay(
-    box: TextBox,
+    session: TextBoxEditorState,
     paperType: PaperType,
     displayInkMapper: DisplayInkMapper,
     cameraState: CameraState,
-    onTextChange: (String) -> Unit,
+    focusRequester: FocusRequester,
+    keyboardRequestNonce: Int,
+    chromeBoundsRegistry: ChromeBoundsRegistry,
+    onFieldValueChange: (TextFieldValue) -> Unit,
     onMeasuredHeightUnits: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
     val density = LocalDensity.current
+    val context = LocalContext.current
+    val view = LocalView.current
     val scale = cameraState.worldToScreenScale.coerceAtLeast(1e-4f)
     val keyboardController = LocalSoftwareKeyboardController.current
-    val focusRequester = remember(box.id) { FocusRequester() }
 
-    var fieldValue by remember(box.id) {
-        mutableStateOf(TextFieldValue(box.text, TextRange(box.text.length)))
-    }
-    LaunchedEffect(box.id, box.text) {
-        if (box.text != fieldValue.text) {
-            fieldValue = TextFieldValue(box.text, TextRange(box.text.length))
-        }
-    }
-    LaunchedEffect(box.id) {
+    fun showSoftKeyboard() {
         focusRequester.requestFocus()
         keyboardController?.show()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
     }
 
-    val widthDp = with(density) { (box.width * scale).toDp() }
-    val minHeightDp = with(density) { (box.height * scale).toDp() }
-    val innerPadPx = TextBoxCanvasRenderer.INNER_PADDING_UNITS * scale
-    val innerPadDp = with(density) { innerPadPx.toDp() }
-    val fontSizeSp = with(density) { (box.fontSizeUnits * scale).toSp() }
+    LaunchedEffect(session.id, keyboardRequestNonce) {
+        focusRequester.requestFocus()
+        withFrameNanos { }
+        showSoftKeyboard()
+    }
 
-    val parsedStyle = TextBoxFontStyle.decode(box.fontKey)
-    val displayColor = Color(displayInkMapper.mapColor(box.trueColorArgb, paperType, InkLayer.INK))
+    val widthDp = with(density) { (session.width * scale).toDp() }
+    val minHeightDp = with(density) { (session.height * scale).toDp() }
+    val innerPadDp = maxOf(10.dp, with(density) { (TextBoxCanvasRenderer.INNER_PADDING_UNITS * scale).toDp() })
+    val innerPadPx = with(density) { innerPadDp.toPx() }
+    val fontSizeSp = with(density) { (session.fontSizeUnits * scale).toSp() }
 
-    val composeDir = when (box.directionMode) {
+    val parsedStyle = session.parsedStyle
+    val displayColor = Color(displayInkMapper.mapColor(session.trueColorArgb, paperType, InkLayer.INK))
+
+    val composeDir = when (session.directionMode) {
         TextBoxDirectionMode.AUTO -> TextDirection.Content
         TextBoxDirectionMode.RTL -> TextDirection.Rtl
         TextBoxDirectionMode.LTR -> TextDirection.Ltr
     }
-    val composeAlign = when (box.alignment) {
+    val composeAlign = when (session.alignment) {
         TextBoxAlignment.AUTO -> TextAlign.Start
         TextBoxAlignment.LEFT -> TextAlign.Left
         TextBoxAlignment.CENTER -> TextAlign.Center
         TextBoxAlignment.RIGHT -> TextAlign.Right
     }
 
-    val tlPx = cameraState.worldToScreen(box.x, box.y)
+    val tlPx = cameraState.worldToScreen(session.x, session.y)
 
     Box(
         modifier = modifier
@@ -132,23 +147,23 @@ fun ActiveTextBoxEditorOverlay(
             .width(widthDp)
             .defaultMinSize(minHeight = minHeightDp)
             .graphicsLayer {
-                rotationZ = box.rotationDeg
+                rotationZ = session.rotationDeg
                 transformOrigin = TransformOrigin.Center
             }
+            .registerChromeBounds(chromeBoundsRegistry, "active_text_editor")
             .clip(RoundedCornerShape(ArchNoteRadius.radiusSm))
             .background(colors.primaryContainer.copy(alpha = 0.08f))
             .border(1.5.dp, colors.primary, RoundedCornerShape(ArchNoteRadius.radiusSm))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { showSoftKeyboard() },
+            )
             .padding(innerPadDp),
     ) {
         BasicTextField(
-            value = fieldValue,
-            onValueChange = { next ->
-                val textChanged = next.text != fieldValue.text
-                fieldValue = next
-                if (textChanged) {
-                    onTextChange(next.text)
-                }
-            },
+            value = session.fieldValue,
+            onValueChange = onFieldValueChange,
             textStyle = TextStyle(
                 color = displayColor,
                 fontSize = fontSizeSp,
@@ -166,35 +181,70 @@ fun ActiveTextBoxEditorOverlay(
                 onMeasuredHeightUnits(measuredWorld)
             },
             modifier = Modifier
-                .width(widthDp - innerPadDp * 2f)
-                .focusRequester(focusRequester),
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = (minHeightDp - innerPadDp * 2f).coerceAtLeast(36.dp))
+                .focusRequester(focusRequester)
+                .pointerInput(session.id) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Final)
+                            if (ev.changes.all { !it.pressed }) {
+                                showSoftKeyboard()
+                                break
+                            }
+                        }
+                    }
+                },
             decorationBox = { innerTextField ->
-                if (fieldValue.text.isEmpty()) {
-                    Text(
-                        text = "Type… اكتب هنا",
-                        style = TextStyle(
-                            color = colors.onSurfaceVariant.copy(alpha = 0.55f),
-                            fontSize = fontSizeSp,
-                            fontFamily = FontFamily.SansSerif,
-                            textDirection = composeDir,
-                            textAlign = composeAlign,
-                        ),
-                    )
+                val placeholderAlign = when (session.alignment) {
+                    TextBoxAlignment.AUTO -> if (session.directionMode == TextBoxDirectionMode.RTL) Alignment.TopEnd else Alignment.TopStart
+                    TextBoxAlignment.LEFT -> Alignment.TopStart
+                    TextBoxAlignment.CENTER -> Alignment.TopCenter
+                    TextBoxAlignment.RIGHT -> Alignment.TopEnd
                 }
-                innerTextField()
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = placeholderAlign,
+                ) {
+                    if (session.text.isEmpty()) {
+                        Text(
+                            text = "Type here…",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(
+                                color = colors.onSurfaceVariant.copy(alpha = 0.55f),
+                                fontSize = fontSizeSp,
+                                fontFamily = FontFamily.SansSerif,
+                                fontWeight = if (parsedStyle.bold) FontWeight.Bold else FontWeight.Normal,
+                                fontStyle = if (parsedStyle.italic) FontStyle.Italic else FontStyle.Normal,
+                                textDirection = composeDir,
+                                textAlign = composeAlign,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    innerTextField()
+                }
             },
         )
     }
 }
 
 /**
- * Compact Stylus & Finger-responsive floating formatting bar positioned cleanly above `WindowInsets.ime`.
+ * Adaptive Stylus & Finger-responsive floating formatting bar positioned perpendicular to the
+ * Floating Pen Dock (Vertical on Right Edge when Dock = Bottom; Horizontal on Bottom Edge when
+ * Dock = Left or Right), with a dedicated Keyboard button for Honor MagicOS soft keyboard toggle.
  */
 @Composable
 fun TextFormattingBar(
     box: TextBox,
     paperType: PaperType,
     displayInkMapper: DisplayInkMapper,
+    orientation: BarOrientation = BarOrientation.HORIZONTAL,
+    isImeVisible: Boolean = false,
+    onToggleKeyboard: () -> Unit = {},
     onStepFontSize: (Int) -> Unit,
     onCycleFontPreset: () -> Unit,
     onToggleBold: () -> Unit,
@@ -204,6 +254,86 @@ fun TextFormattingBar(
     onSelectColor: (Int) -> Unit,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    val isVertical = orientation == BarOrientation.VERTICAL
+
+    ArchNoteGlassSurface(
+        modifier = if (isVertical) modifier.width(54.dp) else modifier.height(50.dp),
+        shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+        surfaceColor = colors.surfacePopover,
+        elevation = 12.dp,
+    ) {
+        if (isVertical) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 10.dp, horizontal = 7.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TextFormattingControls(
+                    box = box,
+                    paperType = paperType,
+                    displayInkMapper = displayInkMapper,
+                    isVertical = true,
+                    isImeVisible = isImeVisible,
+                    onToggleKeyboard = onToggleKeyboard,
+                    onStepFontSize = onStepFontSize,
+                    onCycleFontPreset = onCycleFontPreset,
+                    onToggleBold = onToggleBold,
+                    onToggleItalic = onToggleItalic,
+                    onToggleBullets = onToggleBullets,
+                    onSelectAlignment = onSelectAlignment,
+                    onSelectColor = onSelectColor,
+                    onDone = onDone,
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TextFormattingControls(
+                    box = box,
+                    paperType = paperType,
+                    displayInkMapper = displayInkMapper,
+                    isVertical = false,
+                    isImeVisible = isImeVisible,
+                    onToggleKeyboard = onToggleKeyboard,
+                    onStepFontSize = onStepFontSize,
+                    onCycleFontPreset = onCycleFontPreset,
+                    onToggleBold = onToggleBold,
+                    onToggleItalic = onToggleItalic,
+                    onToggleBullets = onToggleBullets,
+                    onSelectAlignment = onSelectAlignment,
+                    onSelectColor = onSelectColor,
+                    onDone = onDone,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TextFormattingControls(
+    box: TextBox,
+    paperType: PaperType,
+    displayInkMapper: DisplayInkMapper,
+    isVertical: Boolean,
+    isImeVisible: Boolean,
+    onToggleKeyboard: () -> Unit,
+    onStepFontSize: (Int) -> Unit,
+    onCycleFontPreset: () -> Unit,
+    onToggleBold: () -> Unit,
+    onToggleItalic: () -> Unit,
+    onToggleBullets: () -> Unit,
+    onSelectAlignment: (TextBoxAlignment) -> Unit,
+    onSelectColor: (Int) -> Unit,
+    onDone: () -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
     val parsedStyle = TextBoxFontStyle.decode(box.fontKey)
@@ -219,131 +349,131 @@ fun TextFormattingBar(
         ArchNoteInkPalette.GRAPHITE_GRAY,
     )
 
-    ArchNoteGlassSurface(
-        modifier = modifier.height(50.dp),
-        shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
-        surfaceColor = colors.surfacePopover,
-        elevation = 12.dp,
-    ) {
-        Row(
+    FormatIconButton(
+        icon = ArchNoteIcons.Keyboard,
+        contentDesc = "Toggle keyboard",
+        selected = isImeVisible,
+        onClick = onToggleKeyboard,
+    )
+
+    BarDivider(vertical = !isVertical)
+
+    FormatChip(
+        label = "A−",
+        selected = false,
+        compact = isVertical,
+        onClick = { onStepFontSize(-2) },
+    )
+    FormatChip(
+        label = "${currentPt}pt",
+        selected = true,
+        compact = isVertical,
+        onClick = onCycleFontPreset,
+    )
+    FormatChip(
+        label = "A+",
+        selected = false,
+        compact = isVertical,
+        onClick = { onStepFontSize(+2) },
+    )
+
+    BarDivider(vertical = !isVertical)
+
+    FormatChip(
+        label = "B",
+        selected = parsedStyle.bold,
+        compact = isVertical,
+        onClick = onToggleBold,
+    )
+    FormatChip(
+        label = "I",
+        selected = parsedStyle.italic,
+        compact = isVertical,
+        onClick = onToggleItalic,
+    )
+    FormatIconButton(
+        icon = ArchNoteIcons.BulletList,
+        contentDesc = "Toggle bullet list",
+        selected = isBulleted,
+        onClick = onToggleBullets,
+    )
+
+    BarDivider(vertical = !isVertical)
+
+    FormatChip(
+        label = "Auto",
+        selected = box.alignment == TextBoxAlignment.AUTO,
+        compact = isVertical,
+        onClick = { onSelectAlignment(TextBoxAlignment.AUTO) },
+    )
+    FormatIconButton(
+        icon = ArchNoteIcons.AlignLeft,
+        contentDesc = "Align left",
+        selected = box.alignment == TextBoxAlignment.LEFT,
+        onClick = { onSelectAlignment(TextBoxAlignment.LEFT) },
+    )
+    FormatIconButton(
+        icon = ArchNoteIcons.AlignCenter,
+        contentDesc = "Align center",
+        selected = box.alignment == TextBoxAlignment.CENTER,
+        onClick = { onSelectAlignment(TextBoxAlignment.CENTER) },
+    )
+    FormatIconButton(
+        icon = ArchNoteIcons.AlignRight,
+        contentDesc = "Align right",
+        selected = box.alignment == TextBoxAlignment.RIGHT,
+        onClick = { onSelectAlignment(TextBoxAlignment.RIGHT) },
+    )
+
+    BarDivider(vertical = !isVertical)
+
+    quickColors.forEach { trueArgb ->
+        val dispColor = Color(displayInkMapper.mapColor(trueArgb, paperType, InkLayer.INK))
+        val isSelected = box.trueColorArgb == trueArgb
+        Box(
             modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            FormatChip(
-                label = "A−",
-                selected = false,
-                onClick = { onStepFontSize(-2) },
-            )
-            FormatChip(
-                label = "${currentPt}pt",
-                selected = true,
-                onClick = onCycleFontPreset,
-            )
-            FormatChip(
-                label = "A+",
-                selected = false,
-                onClick = { onStepFontSize(+2) },
-            )
-
-            BarDivider()
-
-            FormatChip(
-                label = "B",
-                selected = parsedStyle.bold,
-                onClick = onToggleBold,
-            )
-            FormatChip(
-                label = "I",
-                selected = parsedStyle.italic,
-                onClick = onToggleItalic,
-            )
-            FormatIconButton(
-                icon = ArchNoteIcons.BulletList,
-                contentDesc = "Toggle bullet list",
-                selected = isBulleted,
-                onClick = onToggleBullets,
-            )
-
-            BarDivider()
-
-            FormatChip(
-                label = "Auto",
-                selected = box.alignment == TextBoxAlignment.AUTO,
-                onClick = { onSelectAlignment(TextBoxAlignment.AUTO) },
-            )
-            FormatIconButton(
-                icon = ArchNoteIcons.AlignLeft,
-                contentDesc = "Align left",
-                selected = box.alignment == TextBoxAlignment.LEFT,
-                onClick = { onSelectAlignment(TextBoxAlignment.LEFT) },
-            )
-            FormatIconButton(
-                icon = ArchNoteIcons.AlignCenter,
-                contentDesc = "Align center",
-                selected = box.alignment == TextBoxAlignment.CENTER,
-                onClick = { onSelectAlignment(TextBoxAlignment.CENTER) },
-            )
-            FormatIconButton(
-                icon = ArchNoteIcons.AlignRight,
-                contentDesc = "Align right",
-                selected = box.alignment == TextBoxAlignment.RIGHT,
-                onClick = { onSelectAlignment(TextBoxAlignment.RIGHT) },
-            )
-
-            BarDivider()
-
-            quickColors.forEach { trueArgb ->
-                val dispColor = Color(displayInkMapper.mapColor(trueArgb, paperType, InkLayer.INK))
-                val isSelected = box.trueColorArgb == trueArgb
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .then(
-                            if (isSelected) {
-                                Modifier
-                                    .border(2.dp, colors.primary, CircleShape)
-                                    .padding(3.dp)
-                            } else {
-                                Modifier.padding(2.dp)
-                            },
-                        )
-                        .clip(CircleShape)
-                        .background(dispColor)
-                        .border(1.dp, colors.outlineHairline, CircleShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = { onSelectColor(trueArgb) },
-                        ),
+                .size(28.dp)
+                .clip(CircleShape)
+                .then(
+                    if (isSelected) {
+                        Modifier
+                            .border(2.dp, colors.primary, CircleShape)
+                            .padding(3.dp)
+                    } else {
+                        Modifier.padding(2.dp)
+                    },
                 )
-            }
+                .clip(CircleShape)
+                .background(dispColor)
+                .border(1.dp, colors.outlineHairline, CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { onSelectColor(trueArgb) },
+                ),
+        )
+    }
 
-            BarDivider()
+    BarDivider(vertical = !isVertical)
 
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(colors.primaryContainer)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDone,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = ArchNoteIcons.Check,
-                    contentDescription = "Finish typing",
-                    tint = colors.onPrimaryContainer,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(colors.primaryContainer)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDone,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = ArchNoteIcons.Check,
+            contentDescription = "Finish typing",
+            tint = colors.onPrimaryContainer,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -423,12 +553,14 @@ fun TextBoxFloatingActionPill(
 }
 
 @Composable
-private fun BarDivider() {
+private fun BarDivider(vertical: Boolean) {
     val colors = LocalArchNoteColors.current
     Box(
-        modifier = Modifier
-            .size(width = 1.dp, height = 22.dp)
-            .background(colors.outlineHairline),
+        modifier = if (vertical) {
+            Modifier.size(width = 1.dp, height = 22.dp)
+        } else {
+            Modifier.size(width = 24.dp, height = 1.dp)
+        }.background(colors.outlineHairline),
     )
 }
 
@@ -436,12 +568,14 @@ private fun BarDivider() {
 private fun FormatChip(
     label: String,
     selected: Boolean,
+    compact: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
     Box(
         modifier = Modifier
             .height(34.dp)
+            .then(if (compact) Modifier.widthIn(min = 38.dp) else Modifier)
             .clip(RoundedCornerShape(ArchNoteRadius.radiusSm))
             .background(if (selected) colors.primaryContainer else colors.surface.copy(alpha = 0.6f))
             .border(
@@ -454,7 +588,7 @@ private fun FormatChip(
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = if (compact) 4.dp else 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(

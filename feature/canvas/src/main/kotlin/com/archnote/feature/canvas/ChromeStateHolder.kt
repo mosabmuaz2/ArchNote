@@ -23,17 +23,45 @@ import kotlinx.coroutines.launch
 class ChromeBoundsRegistry {
     private val boundsByKey = HashMap<String, Rect>()
     var canvasOriginInRoot: Offset = Offset.Zero
+    var dockRectInRoot by mutableStateOf<Rect?>(null)
+        private set
+    var topBarRectInRoot by mutableStateOf<Rect?>(null)
+        private set
 
     fun update(key: String, rectInRoot: Rect) {
         if (rectInRoot.width > 0f && rectInRoot.height > 0f) {
             boundsByKey[key] = rectInRoot
+            if (key == "pen_dock") {
+                if (!rectAlmostEqual(dockRectInRoot, rectInRoot)) dockRectInRoot = rectInRoot
+            } else if (key == "top_bar") {
+                if (!rectAlmostEqual(topBarRectInRoot, rectInRoot)) topBarRectInRoot = rectInRoot
+            }
         } else {
-            boundsByKey.remove(key)
+            remove(key)
         }
     }
 
     fun remove(key: String) {
         boundsByKey.remove(key)
+        if (key == "pen_dock") {
+            dockRectInRoot = null
+        } else if (key == "top_bar") {
+            topBarRectInRoot = null
+        }
+    }
+
+    fun rectInCanvas(key: String): Rect? =
+        boundsByKey[key]?.translate(-canvasOriginInRoot)
+
+    fun exclusionRectsInCanvas(excludeKeys: Set<String> = emptySet()): List<Rect> {
+        if (boundsByKey.isEmpty()) return emptyList()
+        val list = ArrayList<Rect>(boundsByKey.size)
+        for ((k, r) in boundsByKey) {
+            if (k !in excludeKeys && r.width > 0f && r.height > 0f) {
+                list.add(r.translate(-canvasOriginInRoot))
+            }
+        }
+        return list
     }
 
     fun containsCanvasPoint(canvasPos: Offset): Boolean {
@@ -42,6 +70,14 @@ class ChromeBoundsRegistry {
             if (rect.contains(rootPos)) return true
         }
         return false
+    }
+
+    private fun rectAlmostEqual(a: Rect?, b: Rect): Boolean {
+        if (a == null) return false
+        return kotlin.math.abs(a.left - b.left) <= 1f &&
+            kotlin.math.abs(a.top - b.top) <= 1f &&
+            kotlin.math.abs(a.right - b.right) <= 1f &&
+            kotlin.math.abs(a.bottom - b.bottom) <= 1f
     }
 }
 

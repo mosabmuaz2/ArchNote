@@ -421,4 +421,89 @@ class InputRouterPalmRejectionTest {
         assertThat(handleMoves).isEqualTo(2)
         assertThat(handleUps).isEqualTo(2)
     }
+
+    @Test
+    fun inkAndEraserStylusDownOutsideHandlesImmediatelyClearsSelectionWhileHandlesAndChromeDoNot() {
+        val router = InputRouterState(xdpi = 264f)
+        var autoDeselectCalls = 0
+        var inHandleZone = false
+        var inChromeZone = false
+        var handleDownCount = 0
+
+        val callbacks = InputRouterState.Callbacks(
+            isStylusInkingTool = { true },
+            isHighlighterTool = { false },
+            isLassoTool = { false },
+            isEraserTool = { false },
+            screenToWorld = { Point2D(it.x, it.y) },
+            isPointInChromeOverlay = { inChromeZone },
+            hitTestSelectionHandle = { inHandleZone },
+            onSelectionHandleDown = { handleDownCount++ },
+            onInkOrEraseDown = { autoDeselectCalls++ },
+            onStylusDown = {},
+            onEraseStart = {},
+            onEraseMove = {},
+            onEraseEnd = {},
+            onLassoDown = {},
+            onLassoMove = {},
+            onLassoUp = {},
+            onPanZoomStart = {},
+            onPanZoom = { _, _, _ -> },
+            onPanZoomEnd = {},
+            onSingleFingerTap = {},
+            onDoubleFingerTap = {},
+            onTwoFingerTapUndo = {},
+            onThreeFingerTapRedo = {},
+        )
+
+        // 1. Tapping inside chrome pill -> does NOT trigger auto-deselect
+        inChromeZone = true
+        val chromeDown = fakeChange(30L, PointerType.Stylus, Offset(120f, 120f), pressed = true, prevPressed = false)
+        router.processInitialPass(PointerEvent(listOf(chromeDown)), nowMs = 5000L, callbacks = callbacks)
+        router.processInitialPass(
+            PointerEvent(listOf(fakeChange(30L, PointerType.Stylus, Offset(120f, 120f), pressed = false, prevPressed = true))),
+            nowMs = 5020L,
+            callbacks = callbacks,
+        )
+        assertThat(autoDeselectCalls).isEqualTo(0)
+        inChromeZone = false
+
+        // 2. Tapping a selection handle (and concurrent second pointer during handle drag) -> does NOT trigger auto-deselect
+        inHandleZone = true
+        val hDown = fakeChange(31L, PointerType.Stylus, Offset(300f, 300f), pressed = true, prevPressed = false)
+        router.processInitialPass(PointerEvent(listOf(hDown)), nowMs = 5100L, callbacks = callbacks)
+        val strayPalm = fakeChange(32L, PointerType.Touch, Offset(350f, 350f), pressed = true, prevPressed = false)
+        router.processInitialPass(PointerEvent(listOf(strayPalm)), nowMs = 5110L, callbacks = callbacks)
+        assertThat(strayPalm.isConsumed).isTrue()
+        assertThat(handleDownCount).isEqualTo(1)
+        assertThat(autoDeselectCalls).isEqualTo(0)
+        router.processInitialPass(
+            PointerEvent(
+                listOf(
+                    fakeChange(31L, PointerType.Stylus, Offset(310f, 310f), pressed = false, prevPressed = true),
+                    fakeChange(32L, PointerType.Touch, Offset(350f, 350f), pressed = false, prevPressed = true),
+                ),
+            ),
+            nowMs = 5130L,
+            callbacks = callbacks,
+        )
+        inHandleZone = false
+
+        // 3. Stylus pen down on bare paper -> fires onInkOrEraseDown synchronously on frame 0 and falls through to ink!
+        val inkDown = fakeChange(33L, PointerType.Stylus, Offset(600f, 600f), pressed = true, prevPressed = false)
+        router.processInitialPass(PointerEvent(listOf(inkDown)), nowMs = 5200L, callbacks = callbacks)
+        assertThat(autoDeselectCalls).isEqualTo(1)
+        assertThat(inkDown.isConsumed).isFalse()
+        assertThat(router.allowNextStylusBrush).isTrue()
+        router.processInitialPass(
+            PointerEvent(listOf(fakeChange(33L, PointerType.Stylus, Offset(610f, 610f), pressed = false, prevPressed = true))),
+            nowMs = 5220L,
+            callbacks = callbacks,
+        )
+
+        // 4. Stylus eraser end down on bare paper -> also fires onInkOrEraseDown synchronously
+        val eraserDown = fakeChange(34L, PointerType.Eraser, Offset(650f, 650f), pressed = true, prevPressed = false)
+        router.processInitialPass(PointerEvent(listOf(eraserDown)), nowMs = 5300L, callbacks = callbacks)
+        assertThat(autoDeselectCalls).isEqualTo(2)
+    }
 }
