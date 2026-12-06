@@ -47,11 +47,17 @@ import com.archnote.core.ink.RenderStampLabel
 import com.archnote.core.ink.RenderStrokeItem
 import com.archnote.core.ink.RenderTextBoxItem
 import com.archnote.core.ink.StrokeCodec
+import com.archnote.core.ink.HandwritingLineStyle
+import com.archnote.core.ink.HandwrittenMathStrokeSynthesizer
+import com.archnote.core.ink.RenderMathAnswerAnimation
+import com.archnote.core.ink.RenderMathAnswerPreview
 import com.archnote.core.ink.SpatialIndex
 import com.archnote.core.ink.StrokeEraserEngine
 import com.archnote.core.ink.TextBoxCanvasRenderer
 import com.archnote.core.math.EqualsSignDetector
 import com.archnote.core.math.ForceDecompositionResult
+import com.archnote.core.math.MathEquationLink
+import com.archnote.core.math.MathEquationLinkManager
 import com.archnote.core.math.MathEvalResult
 import com.archnote.core.math.MathRecognitionOutcome
 import com.archnote.core.math.MathStrokeGeometry
@@ -78,6 +84,7 @@ import com.archnote.core.model.GraphiteHardness
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.LineStyle
 import com.archnote.core.model.MathAngleMode
+import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
@@ -220,6 +227,8 @@ data class PageRenderState(
     val isSingleTextBoxSelected: Boolean = false,
     val rotationHandleWorld: Point2D? = null,
     val transformBadgeText: String? = null,
+    val mathAnswerAnimation: RenderMathAnswerAnimation? = null,
+    val mathAnswerPreview: RenderMathAnswerPreview? = null,
 )
 
 /**
@@ -340,6 +349,8 @@ class EditorViewModel @Inject constructor(
     private var penSlotsJob: Job? = null
     private var pendingPageInsertJob: Job? = null
     private var autoMathJob: Job? = null
+    private val mathEquationLinks = MathEquationLinkManager()
+    private var pendingMathPreview: PendingMathPreviewData? = null
     private val slotWriteMutex = Mutex()
     private var pendingSlotWrites: Int = 0
 
@@ -492,8 +503,9 @@ class EditorViewModel @Inject constructor(
         textEditBefore = null
         editingTextBoxIsNew = false
         autoMathJob?.cancel()
+        clearMathPreview()
         _chromeState.update { it.copy(editingTextBox = null, editingTextSession = null, mathSuggestion = null) }
-        _pageRenderState.update { it.copy(editingTextBoxId = null) }
+        _pageRenderState.update { it.copy(editingTextBoxId = null, mathAnswerAnimation = null) }
         history.seed(content)
         syncPageVariablesFromTextBoxes(page.id, content.textBoxes)
         if (_rulerState.value.visible) {
@@ -744,6 +756,7 @@ class EditorViewModel @Inject constructor(
         }
         if (nextMode == WorkspaceMode.STUDY) {
             autoMathJob?.cancel()
+            clearMathPreview()
         }
         _chromeState.update {
             it.copy(
@@ -916,6 +929,7 @@ class EditorViewModel @Inject constructor(
         lassoDragStartWorld = null
         lassoPolygonPoints.clear()
         autoMathJob?.cancel()
+        clearMathPreview()
         history.seed(PageContent())
         spatialIndex.rebuild(emptyList())
         if (_rulerState.value.visible) {
@@ -947,6 +961,8 @@ class EditorViewModel @Inject constructor(
                 isSingleTextBoxSelected = false,
                 rotationHandleWorld = null,
                 transformBadgeText = null,
+                mathAnswerAnimation = null,
+                mathAnswerPreview = null,
             )
         }
         _chromeState.update {
@@ -1106,7 +1122,18 @@ class EditorViewModel @Inject constructor(
             layer == InkLayer.INK &&
             state.mathModelStatus == MathModelStatus.Ready
         ) {
-            scheduleAutoEqualsEvaluation(page.id, nextContent.strokes)
+            val newGeoms = newInkStrokes.map { it.toMathGeometry() }
+            val allIds = nextContent.strokes.map { it.id }.toSet()
+            val editedLink = mathEquationLinks.findLinkEditedByNewStrokes(
+                pageId = page.id,
+                newStrokes = newGeoms,
+                allStrokeIds = allIds,
+            )
+            if (editedLink != null) {
+                scheduleLinkedEquationReEvaluation(page.id, editedLink)
+            } else {
+                scheduleAutoEqualsEvaluation(page.id, nextContent.strokes)
+            }
         }
         return displayStrokes
     }
@@ -1170,7 +1197,9 @@ class EditorViewModel @Inject constructor(
             stamps = base.stamps.filterNot { it.id in hits }.toPersistentList(),
         )
         clearSelection()
+        clearMathPreview()
         commitMutation(pageId, base, after)
+        handleRemovedStrokesForMathLinks(pageId, hits)
         return true
     }
 
@@ -1581,6 +1610,7 @@ class EditorViewModel @Inject constructor(
         textEditBefore = null
         editingTextBoxIsNew = false
         autoMathJob?.cancel()
+        clearMathPreview()
         _chromeState.update { it.copy(editingTextBox = null, editingTextSession = null, mathSuggestion = null) }
         _pageRenderState.update { it.copy(editingTextBoxId = null) }
 
@@ -1984,15 +2014,18 @@ class EditorViewModel @Inject constructor(
         eraseBeforeDrag = null
         val page = activePage ?: return
         if (before != null && erasedIdsInDrag.isNotEmpty()) {
+            val removedIds = erasedIdsInDrag.toSet()
             autoMathJob?.cancel()
+            clearMathPreview()
             _chromeState.update { it.copy(mathSuggestion = null) }
             val after = before.copy(
-                strokes = before.strokes.filterNot { it.id in erasedIdsInDrag }.toPersistentList(),
-                shapes = before.shapes.filterNot { it.id in erasedIdsInDrag }.toPersistentList(),
-                stamps = before.stamps.filterNot { it.id in erasedIdsInDrag }.toPersistentList(),
+                strokes = before.strokes.filterNot { it.id in removedIds }.toPersistentList(),
+                shapes = before.shapes.filterNot { it.id in removedIds }.toPersistentList(),
+                stamps = before.stamps.filterNot { it.id in removedIds }.toPersistentList(),
             )
             erasedIdsInDrag.clear()
             commitMutation(page.id, before, after)
+            handleRemovedStrokesForMathLinks(page.id, removedIds)
         } else {
             erasedIdsInDrag.clear()
         }
@@ -4147,10 +4180,12 @@ class EditorViewModel @Inject constructor(
     fun undo() {
         commitEditingTextBox()
         autoMathJob?.cancel()
+        clearMathPreview()
         _chromeState.update { it.copy(mathSuggestion = null) }
         val page = activePage ?: return
         val before = history.current
         val after = history.undo() ?: return
+        mathEquationLinks.pruneToPresentStrokes(page.id, after.strokes.map { it.id }.toSet())
         clearSelection()
         persistAndPublish(page.id, before, after)
     }
@@ -4158,10 +4193,12 @@ class EditorViewModel @Inject constructor(
     fun redo() {
         commitEditingTextBox()
         autoMathJob?.cancel()
+        clearMathPreview()
         _chromeState.update { it.copy(mathSuggestion = null) }
         val page = activePage ?: return
         val before = history.current
         val after = history.redo() ?: return
+        mathEquationLinks.pruneToPresentStrokes(page.id, after.strokes.map { it.id }.toSet())
         clearSelection()
         persistAndPublish(page.id, before, after)
     }
@@ -4194,8 +4231,53 @@ class EditorViewModel @Inject constructor(
 
     fun onCanvasStylusDown() {
         autoMathJob?.cancel()
+        clearMathPreview()
         if (_chromeState.value.mathSuggestion != null) {
             _chromeState.update { it.copy(mathSuggestion = null) }
+        }
+    }
+
+    fun setMathAnswerInsertMode(mode: MathAnswerInsertMode) {
+        viewModelScope.launch {
+            settingsRepository.setMathAnswerInsertMode(mode)
+        }
+        if (mode == MathAnswerInsertMode.INSERT_AUTOMATICALLY && pendingMathPreview != null) {
+            acceptMathPreview()
+        }
+    }
+
+    fun acceptMathPreview() {
+        val preview = pendingMathPreview ?: return
+        val page = activePage ?: return
+        if (preview.pageId != page.id) {
+            clearMathPreview()
+            return
+        }
+        clearMathPreview()
+        commitSynthesizedAnswerStrokes(
+            pageId = page.id,
+            trueStrokes = preview.trueStrokes,
+            brushKind = preview.brushKind,
+            brushFamilyId = preview.brushFamilyId,
+            trueColorArgb = preview.trueColorArgb,
+            sizeUnits = preview.sizeUnits,
+            epsilon = preview.epsilon,
+            replaceAnswerStrokeIds = preview.replaceAnswerStrokeIds,
+            equalsStrokeIds = preview.equalsStrokeIds,
+            expressionStrokeIds = preview.expressionStrokeIds,
+            equalsBounds = preview.equalsBounds,
+            expressionBounds = preview.expressionBounds,
+            existingGroupId = preview.existingGroupId,
+            rawExpression = preview.rawExpression,
+            formattedResult = preview.formattedResult,
+            animateDrawOn = false,
+        )
+    }
+
+    private fun clearMathPreview() {
+        pendingMathPreview = null
+        if (_pageRenderState.value.mathAnswerPreview != null) {
+            _pageRenderState.update { it.copy(mathAnswerPreview = null) }
         }
     }
 
@@ -4212,6 +4294,7 @@ class EditorViewModel @Inject constructor(
     fun setAutoMathSolverEnabled(enabled: Boolean) {
         if (!enabled) {
             autoMathJob?.cancel()
+            clearMathPreview()
             _chromeState.update { it.copy(mathSuggestion = null) }
         }
         viewModelScope.launch {
@@ -4238,30 +4321,70 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.setMathAngleMode(mode)
         }
-        val currentSuggestion = _chromeState.value.mathSuggestion ?: return
-        val pageId = activePage?.id ?: return
+        val preview = pendingMathPreview ?: return
+        val page = activePage ?: return
+        if (preview.pageId != page.id) return
         val reEvaluated = offlineMathEvaluator.evaluateForPage(
-            pageId = pageId,
-            rawExpression = currentSuggestion.rawExpression,
+            pageId = page.id,
+            rawExpression = preview.rawExpression,
             registry = offlineMathEngine.variableRegistry,
             angleMode = mode,
-            requireOperator = currentSuggestion.source == MathSuggestionSource.AUTO_EQUALS,
+            requireOperator = preview.source == MathSuggestionSource.AUTO_EQUALS,
             autoRegisterAssignment = false,
         ) ?: return
-        _chromeState.update {
-            it.copy(
-                mathSuggestion = currentSuggestion.copy(
-                    expressionPreview = reEvaluated.displayPreview,
-                    formattedResult = reEvaluated.formattedResult,
-                    angleMode = mode,
-                    variableChipText = formatVariableChip(reEvaluated),
-                ),
+        if (reEvaluated.formattedResult == preview.formattedResult) return
+        viewModelScope.launch {
+            val brush = brushRegistry.createBrushByPersistedColumns(
+                familyId = preview.brushFamilyId,
+                colorArgb = preview.trueColorArgb,
+                sizeUnits = preview.sizeUnits,
+                epsilon = preview.epsilon,
             )
+            val (trueStrokes, bounds) = withContext(defaultDispatcher) {
+                val batches = HandwrittenMathStrokeSynthesizer.synthesizePointBatches(
+                    text = reEvaluated.formattedResult,
+                    style = preview.style,
+                    pageWidthUnits = page.widthUnits,
+                    pageHeightUnits = page.heightUnits,
+                )
+                batches.map { HandwrittenMathStrokeSynthesizer.buildInkStroke(it, brush) } to
+                    batches.map { it.bounds }
+            }
+            val union = Rect2D.unionOf(bounds) ?: return@launch
+            val paper = _chromeState.value.effectivePaper
+            val previewId = UuidV7.next(clock.nowMillis())
+            val displayStrokes = trueStrokes.mapIndexed { idx, s ->
+                displayInkMapper.mapStroke(
+                    strokeId = "${previewId}_$idx",
+                    stroke = s,
+                    trueColorArgb = preview.trueColorArgb,
+                    paper = paper,
+                    layer = InkLayer.INK,
+                )
+            }
+            pendingMathPreview = preview.copy(
+                id = previewId,
+                formattedResult = reEvaluated.formattedResult,
+                trueStrokes = trueStrokes,
+                strokeBounds = bounds,
+                unionBoundsWorld = union,
+            )
+            _pageRenderState.update {
+                it.copy(
+                    mathAnswerPreview = RenderMathAnswerPreview(
+                        id = previewId,
+                        displayStrokes = displayStrokes.toImmutableList(),
+                        strokeBounds = bounds.toImmutableList(),
+                        unionBoundsWorld = union,
+                    ),
+                )
+            }
         }
     }
 
     fun dismissMathSuggestion() {
         autoMathJob?.cancel()
+        clearMathPreview()
         _chromeState.update { it.copy(mathSuggestion = null) }
     }
 
@@ -4335,21 +4458,25 @@ class EditorViewModel @Inject constructor(
                     is MathRecognitionOutcome.Success -> {
                         clearSelection()
                         val eval = outcome.result
-                        _chromeState.update {
-                            it.copy(
-                                mathSuggestion = MathSuggestionUiState(
-                                    id = UuidV7.next(clock.nowMillis()),
-                                    source = MathSuggestionSource.LASSO_CALC,
-                                    rawExpression = eval.rawExpression,
-                                    expressionPreview = eval.displayPreview,
-                                    formattedResult = eval.formattedResult,
-                                    angleMode = eval.angleMode,
-                                    anchorWorldRect = prep.selectionBounds,
-                                    estimatedLineHeightUnits = prep.estimatedLineHeightUnits,
-                                    variableChipText = formatVariableChip(eval),
-                                ),
-                            )
-                        }
+                        val page = activePage ?: return@launch
+                        val byId = selectedInk.associateBy { it.id }
+                        val exprInk = prep.expressionStrokeIds.mapNotNull { byId[it] }.ifEmpty { selectedInk }
+                        val eqInk = prep.trailingEqualsIds.mapNotNull { byId[it] }
+                        val anchorBounds = Rect2D.unionOf(eqInk.map { it.toMathGeometry().bounds })
+                            ?: prep.selectionBounds
+                        val exprBounds = Rect2D.unionOf(exprInk.map { it.toMathGeometry().bounds })
+                            ?: prep.selectionBounds
+                        deliverSynthesizedMathAnswer(
+                            page = page,
+                            source = MathSuggestionSource.LASSO_CALC,
+                            eval = eval,
+                            expressionStrokes = exprInk,
+                            equalsStrokeIds = prep.trailingEqualsIds,
+                            equalsBounds = anchorBounds,
+                            expressionBounds = exprBounds,
+                            replaceAnswerStrokeIds = emptySet(),
+                            existingGroupId = null,
+                        )
                     }
                     MathRecognitionOutcome.ModelNotDownloaded -> {
                         showTransientMessage("Download offline math model in Math (=) or Settings")
@@ -4367,73 +4494,103 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun stampMathSuggestion() {
-        val suggestion = _chromeState.value.mathSuggestion ?: return
-        val page = activePage ?: return
+    private fun handleRemovedStrokesForMathLinks(pageId: String, removedIds: Set<String>) {
+        val affected = mathEquationLinks.onStrokesRemoved(pageId, removedIds)
         val state = _chromeState.value
-        commitEditingTextBox()
-
-        val rawColor = state.activePenSlot?.colorArgb
-            ?: state.penSlots.firstOrNull()?.colorArgb
-            ?: ArchNoteInkPalette.INK_BLACK
-        val trueColor = if (rawColor == ArchNoteInkPalette.HIGHLIGHT_LEMON) ArchNoteInkPalette.INK_BLACK else rawColor
-
-        val fontSizeUnits = (suggestion.estimatedLineHeightUnits * 0.72f)
-            .coerceIn(TextBoxDefaults.ptToUnits(12f), TextBoxDefaults.ptToUnits(42f))
-        val text = suggestion.formattedResult
-        val estimatedWidth = (text.length.coerceAtLeast(1) * fontSizeUnits * 0.68f +
-            2f * TextBoxCanvasRenderer.INNER_PADDING_UNITS + 36f)
-            .coerceIn(110f, (page.widthUnits * 0.65f).coerceAtLeast(140f))
-        val measuredHeight = TextBoxCanvasRenderer.measureHeightUnits(
-            text = text,
-            boxWidthUnits = estimatedWidth,
-            fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
-            fontSizeUnits = fontSizeUnits,
-            alignment = TextBoxAlignment.LEFT,
-            directionMode = TextBoxDirectionMode.LTR,
-        )
-
-        val anchor = suggestion.anchorWorldRect
-        val preferRightX = anchor.right + 25f
-        val maxPageX = (page.widthUnits - estimatedWidth - 24f).coerceAtLeast(24f)
-        val maxPageY = (page.heightUnits - measuredHeight - 24f).coerceAtLeast(24f)
-        val (x, y) = if (preferRightX <= maxPageX) {
-            preferRightX to (anchor.centerY - measuredHeight * 0.5f).coerceIn(24f, maxPageY)
-        } else {
-            anchor.left.coerceIn(24f, maxPageX) to (anchor.bottom + 20f).coerceIn(24f, maxPageY)
+        if (affected.isNotEmpty() &&
+            state.workspaceMode == WorkspaceMode.ENGINEERING &&
+            state.settings.autoMathSolverEnabled &&
+            state.mathModelStatus == MathModelStatus.Ready
+        ) {
+            scheduleLinkedEquationReEvaluation(pageId, affected.first())
         }
+    }
 
-        val now = clock.nowMillis()
-        val z = nextZIndex++
-        val placed = rebuildTextBox(
-            box = TextBox(
-                id = UuidV7.next(now + z),
-                zIndex = z,
-                bounds = ImmutableBox.fromTwoPoints(
-                    ImmutableVec(x, y),
-                    ImmutableVec(x + estimatedWidth, y + measuredHeight),
-                ),
-                x = x,
-                y = y,
-                width = estimatedWidth,
-                height = measuredHeight,
-                rotationDeg = 0f,
-                text = text,
-                fontKey = TextBoxFontStyle.DEFAULT_FAMILY,
-                fontSizeUnits = fontSizeUnits,
-                trueColorArgb = trueColor,
-                alignment = TextBoxAlignment.LEFT,
-                directionMode = TextBoxDirectionMode.LTR,
-                updatedAt = now,
-            ),
-            frame = TextBoxFrame(x, y, estimatedWidth, measuredHeight, 0f),
-            now = now,
-        )
+    private fun scheduleLinkedEquationReEvaluation(
+        pageId: String,
+        link: MathEquationLink,
+    ) {
+        autoMathJob?.cancel()
+        autoMathJob = viewModelScope.launch {
+            try {
+                delay(550L)
+                val currentState = _chromeState.value
+                val page = activePage
+                if (page == null ||
+                    page.id != pageId ||
+                    currentState.workspaceMode != WorkspaceMode.ENGINEERING ||
+                    !currentState.settings.autoMathSolverEnabled
+                ) {
+                    return@launch
+                }
 
-        val before = history.current
-        val after = before.copy(textBoxes = before.textBoxes.add(placed))
-        _chromeState.update { it.copy(mathSuggestion = null) }
-        commitMutation(page.id, before, after)
+                val snapshot = history.current
+                val inkOnly = snapshot.strokes.filter { it.layer == InkLayer.INK }
+                syncPageVariablesFromTextBoxes(pageId, snapshot.textBoxes)
+
+                val gathered = withContext(defaultDispatcher) {
+                    val geometries = inkOnly.map { it.toMathGeometry() }
+                    val detected = EqualsSignDetector.gatherExpressionForEquals(
+                        strokesInOrder = geometries,
+                        equalsStrokeIds = link.equalsStrokeIds,
+                        excludeStrokeIds = link.answerStrokeIds,
+                    ) ?: return@withContext null
+                    val byId = inkOnly.associateBy { it.id }
+                    val exprStrokes = detected.expressionStrokeIds.mapNotNull { byId[it] }
+                    if (exprStrokes.isEmpty()) return@withContext null
+                    val exclude = (detected.equalsStrokeIds + detected.expressionStrokeIds + link.answerStrokeIds).toSet()
+                    val aboveAssignments = collectAssignmentLinesAbove(
+                        inkStrokes = inkOnly,
+                        aboveY = detected.equalsBounds.top,
+                        excludeIds = exclude,
+                    )
+                    Tuple4(detected, exprStrokes, buildTimedInkStrokes(exprStrokes), aboveAssignments)
+                } ?: return@launch
+
+                val (detected, exprStrokes, timedStrokes, aboveAssignments) = gathered
+                val angleMode = _chromeState.value.settings.mathAngleMode
+                val outcome = offlineMathEngine.recognizeAndEvaluateForPage(
+                    pageId = pageId,
+                    strokes = timedStrokes,
+                    angleMode = angleMode,
+                    requireOperator = true,
+                    assignmentLinesAbove = aboveAssignments,
+                )
+                if (activePage?.id != pageId || _chromeState.value.workspaceMode != WorkspaceMode.ENGINEERING) {
+                    return@launch
+                }
+                if (outcome is MathRecognitionOutcome.Success) {
+                    val eval = outcome.result
+                    if (eval.formattedResult == link.lastFormattedResult &&
+                        link.answerStrokeIds.all { ansId -> history.current.strokes.any { it.id == ansId } }
+                    ) {
+                        mathEquationLinks.registerLink(
+                            link.copy(
+                                expressionStrokeIds = detected.expressionStrokeIds.toSet(),
+                                expressionBounds = detected.expressionBounds,
+                                lastEvaluatedExpression = eval.rawExpression,
+                            ),
+                        )
+                        return@launch
+                    }
+                    deliverSynthesizedMathAnswer(
+                        page = page,
+                        source = MathSuggestionSource.AUTO_EQUALS,
+                        eval = eval,
+                        expressionStrokes = exprStrokes,
+                        equalsStrokeIds = detected.equalsStrokeIds,
+                        equalsBounds = detected.equalsBounds,
+                        expressionBounds = detected.expressionBounds,
+                        replaceAnswerStrokeIds = link.answerStrokeIds,
+                        existingGroupId = link.groupId,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e("ArchNoteMath", "Live equation update failed", t)
+            }
+        }
     }
 
     private fun scheduleAutoEqualsEvaluation(
@@ -4446,9 +4603,11 @@ class EditorViewModel @Inject constructor(
 
         autoMathJob = viewModelScope.launch {
             try {
-                delay(600L)
+                delay(550L)
                 val currentState = _chromeState.value
-                if (activePage?.id != pageId ||
+                val page = activePage
+                if (page == null ||
+                    page.id != pageId ||
                     currentState.workspaceMode != WorkspaceMode.ENGINEERING ||
                     !currentState.settings.autoMathSolverEnabled
                 ) {
@@ -4470,10 +4629,10 @@ class EditorViewModel @Inject constructor(
                         aboveY = detected.equalsBounds.top,
                         excludeIds = exclude,
                     )
-                    Triple(detected, buildTimedInkStrokes(exprStrokes), aboveAssignments)
+                    Tuple4(detected, exprStrokes, buildTimedInkStrokes(exprStrokes), aboveAssignments)
                 } ?: return@launch
 
-                val (detected, timedStrokes, aboveAssignments) = detectedAndTimed
+                val (detected, exprStrokes, timedStrokes, aboveAssignments) = detectedAndTimed
                 val angleMode = _chromeState.value.settings.mathAngleMode
                 val outcome = offlineMathEngine.recognizeAndEvaluateForPage(
                     pageId = pageId,
@@ -4486,22 +4645,17 @@ class EditorViewModel @Inject constructor(
                     return@launch
                 }
                 if (outcome is MathRecognitionOutcome.Success) {
-                    val eval = outcome.result
-                    _chromeState.update {
-                        it.copy(
-                            mathSuggestion = MathSuggestionUiState(
-                                id = UuidV7.next(clock.nowMillis()),
-                                source = MathSuggestionSource.AUTO_EQUALS,
-                                rawExpression = eval.rawExpression,
-                                expressionPreview = eval.displayPreview,
-                                formattedResult = eval.formattedResult,
-                                angleMode = eval.angleMode,
-                                anchorWorldRect = detected.equalsBounds,
-                                estimatedLineHeightUnits = detected.estimatedLineHeightUnits,
-                                variableChipText = formatVariableChip(eval),
-                            ),
-                        )
-                    }
+                    deliverSynthesizedMathAnswer(
+                        page = page,
+                        source = MathSuggestionSource.AUTO_EQUALS,
+                        eval = outcome.result,
+                        expressionStrokes = exprStrokes,
+                        equalsStrokeIds = detected.equalsStrokeIds,
+                        equalsBounds = detected.equalsBounds,
+                        expressionBounds = detected.expressionBounds,
+                        replaceAnswerStrokeIds = emptySet(),
+                        existingGroupId = null,
+                    )
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -4510,6 +4664,252 @@ class EditorViewModel @Inject constructor(
             }
         }
     }
+
+    private suspend fun deliverSynthesizedMathAnswer(
+        page: Page,
+        source: MathSuggestionSource,
+        eval: MathEvalResult,
+        expressionStrokes: List<InkStroke>,
+        equalsStrokeIds: List<String>,
+        equalsBounds: Rect2D,
+        expressionBounds: Rect2D,
+        replaceAnswerStrokeIds: Set<String>,
+        existingGroupId: String?,
+    ) {
+        val state = _chromeState.value
+        val refStroke = expressionStrokes.lastOrNull { it.layer == InkLayer.INK }
+        val brushKind: BrushKind
+        val brushFamilyId: String
+        val trueColorArgb: Int
+        val sizeUnits: Float
+        val epsilon: Float
+
+        if (refStroke != null) {
+            brushKind = refStroke.brushKind
+            brushFamilyId = if (refStroke.lineStyle == LineStyle.SOLID) {
+                refStroke.brushFamilyId
+            } else {
+                brushRegistry.resolveFamilyId(brushKind, LineStyle.SOLID, state.settings.pressureSensitivity)
+            }
+            trueColorArgb = refStroke.trueColorArgb
+            sizeUnits = refStroke.sizeUnits
+            epsilon = refStroke.epsilon
+        } else {
+            val slot = state.activePenSlot ?: state.penSlots.firstOrNull()
+            brushKind = slot?.brushKind ?: BrushKind.FOUNTAIN
+            sizeUnits = slot?.sizeUnits ?: 3.5f
+            trueColorArgb = slot?.colorArgb ?: ArchNoteInkPalette.INK_BLACK
+            brushFamilyId = brushRegistry.resolveFamilyId(brushKind, LineStyle.SOLID, state.settings.pressureSensitivity)
+            epsilon = brushRegistry.epsilonFor(brushKind, sizeUnits)
+        }
+
+        val brush = brushRegistry.createBrushByPersistedColumns(
+            familyId = brushFamilyId,
+            colorArgb = trueColorArgb,
+            sizeUnits = sizeUnits,
+            epsilon = epsilon,
+        )
+
+        val synthesized = withContext(defaultDispatcher) {
+            val style = HandwrittenMathStrokeSynthesizer.analyzeEquationStrokes(
+                equationStrokes = expressionStrokes.map { it.stroke },
+                equalsBounds = equalsBounds,
+                pageWidthUnits = page.widthUnits,
+                pageHeightUnits = page.heightUnits,
+            )
+            val batches = HandwrittenMathStrokeSynthesizer.synthesizePointBatches(
+                text = eval.formattedResult,
+                style = style,
+                pageWidthUnits = page.widthUnits,
+                pageHeightUnits = page.heightUnits,
+            )
+            if (batches.isEmpty()) return@withContext null
+            val strokes = batches.map { HandwrittenMathStrokeSynthesizer.buildInkStroke(it, brush) }
+            val bounds = batches.map { it.bounds }
+            Triple(style, strokes, bounds)
+        } ?: return
+
+        val (style, trueStrokes, strokeBounds) = synthesized
+        val unionBounds = Rect2D.unionOf(strokeBounds) ?: return
+        if (activePage?.id != page.id) return
+
+        when (state.settings.mathAnswerInsertMode) {
+            MathAnswerInsertMode.INSERT_AUTOMATICALLY -> {
+                clearMathPreview()
+                commitSynthesizedAnswerStrokes(
+                    pageId = page.id,
+                    trueStrokes = trueStrokes,
+                    brushKind = brushKind,
+                    brushFamilyId = brushFamilyId,
+                    trueColorArgb = trueColorArgb,
+                    sizeUnits = sizeUnits,
+                    epsilon = epsilon,
+                    replaceAnswerStrokeIds = replaceAnswerStrokeIds,
+                    equalsStrokeIds = equalsStrokeIds,
+                    expressionStrokeIds = expressionStrokes.map { it.id }.toSet(),
+                    equalsBounds = equalsBounds,
+                    expressionBounds = expressionBounds,
+                    existingGroupId = existingGroupId,
+                    rawExpression = eval.rawExpression,
+                    formattedResult = eval.formattedResult,
+                    animateDrawOn = true,
+                )
+            }
+            MathAnswerInsertMode.SUGGEST_PREVIEW -> {
+                val previewId = UuidV7.next(clock.nowMillis())
+                val paper = _chromeState.value.effectivePaper
+                val displayStrokes = trueStrokes.mapIndexed { idx, s ->
+                    displayInkMapper.mapStroke(
+                        strokeId = "${previewId}_$idx",
+                        stroke = s,
+                        trueColorArgb = trueColorArgb,
+                        paper = paper,
+                        layer = InkLayer.INK,
+                    )
+                }
+                pendingMathPreview = PendingMathPreviewData(
+                    id = previewId,
+                    pageId = page.id,
+                    source = source,
+                    rawExpression = eval.rawExpression,
+                    formattedResult = eval.formattedResult,
+                    equalsStrokeIds = equalsStrokeIds,
+                    expressionStrokeIds = expressionStrokes.map { it.id }.toSet(),
+                    equalsBounds = equalsBounds,
+                    expressionBounds = expressionBounds,
+                    replaceAnswerStrokeIds = replaceAnswerStrokeIds,
+                    existingGroupId = existingGroupId,
+                    style = style,
+                    brushKind = brushKind,
+                    brushFamilyId = brushFamilyId,
+                    trueColorArgb = trueColorArgb,
+                    sizeUnits = sizeUnits,
+                    epsilon = epsilon,
+                    trueStrokes = trueStrokes,
+                    strokeBounds = strokeBounds,
+                    unionBoundsWorld = unionBounds,
+                )
+                _pageRenderState.update {
+                    it.copy(
+                        mathAnswerPreview = RenderMathAnswerPreview(
+                            id = previewId,
+                            displayStrokes = displayStrokes.toImmutableList(),
+                            strokeBounds = strokeBounds.toImmutableList(),
+                            unionBoundsWorld = unionBounds,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun commitSynthesizedAnswerStrokes(
+        pageId: String,
+        trueStrokes: List<Stroke>,
+        brushKind: BrushKind,
+        brushFamilyId: String,
+        trueColorArgb: Int,
+        sizeUnits: Float,
+        epsilon: Float,
+        replaceAnswerStrokeIds: Set<String>,
+        equalsStrokeIds: List<String>,
+        expressionStrokeIds: Set<String>,
+        equalsBounds: Rect2D,
+        expressionBounds: Rect2D,
+        existingGroupId: String?,
+        rawExpression: String,
+        formattedResult: String,
+        animateDrawOn: Boolean,
+    ) {
+        if (trueStrokes.isEmpty()) return
+        val now = clock.nowMillis()
+        val newInkStrokes = trueStrokes.map { s ->
+            val rawBox = s.shape.computeBoundingBox()
+            val box = if (rawBox != null) {
+                ImmutableBox.fromTwoPoints(
+                    ImmutableVec(rawBox.xMin, rawBox.yMin),
+                    ImmutableVec(rawBox.xMax, rawBox.yMax),
+                )
+            } else {
+                ImmutableBox.fromCenterAndDimensions(ImmutableVec(0f, 0f), 1f, 1f)
+            }
+            val z = nextZIndex++
+            InkStroke(
+                id = UuidV7.next(now + z),
+                zIndex = z,
+                bounds = box,
+                stroke = s,
+                brushKind = brushKind,
+                brushFamilyId = brushFamilyId,
+                trueColorArgb = trueColorArgb,
+                sizeUnits = sizeUnits,
+                epsilon = epsilon,
+                lineStyle = LineStyle.SOLID,
+                layer = InkLayer.INK,
+                createdAt = now,
+            )
+        }
+        val newIds = newInkStrokes.map { it.id }
+
+        val before = history.current
+        val baseStrokes = if (replaceAnswerStrokeIds.isNotEmpty()) {
+            before.strokes.filterNot { it.id in replaceAnswerStrokeIds }.toPersistentList()
+        } else {
+            before.strokes
+        }
+        val after = before.copy(strokes = baseStrokes.addAll(newInkStrokes))
+
+        if (equalsStrokeIds.isNotEmpty()) {
+            mathEquationLinks.registerLink(
+                MathEquationLink(
+                    groupId = existingGroupId ?: UuidV7.next(now),
+                    pageId = pageId,
+                    equalsStrokeIds = equalsStrokeIds,
+                    expressionStrokeIds = expressionStrokeIds,
+                    answerStrokeIds = newIds.toSet(),
+                    equalsBounds = equalsBounds,
+                    expressionBounds = expressionBounds,
+                    lastEvaluatedExpression = rawExpression,
+                    lastFormattedResult = formattedResult,
+                ),
+            )
+        }
+
+        if (animateDrawOn) {
+            _pageRenderState.update {
+                it.copy(
+                    mathAnswerAnimation = RenderMathAnswerAnimation(
+                        id = UuidV7.next(now + 1L),
+                        orderedStrokeIds = newIds.toImmutableList(),
+                    ),
+                )
+            }
+        }
+        commitMutation(pageId, before, after)
+    }
+
+    private data class PendingMathPreviewData(
+        val id: String,
+        val pageId: String,
+        val source: MathSuggestionSource,
+        val rawExpression: String,
+        val formattedResult: String,
+        val equalsStrokeIds: List<String>,
+        val expressionStrokeIds: Set<String>,
+        val equalsBounds: Rect2D,
+        val expressionBounds: Rect2D,
+        val replaceAnswerStrokeIds: Set<String>,
+        val existingGroupId: String?,
+        val style: HandwritingLineStyle,
+        val brushKind: BrushKind,
+        val brushFamilyId: String,
+        val trueColorArgb: Int,
+        val sizeUnits: Float,
+        val epsilon: Float,
+        val trueStrokes: List<Stroke>,
+        val strokeBounds: List<Rect2D>,
+        val unionBoundsWorld: Rect2D,
+    )
 
     // --- Mechanics Force Decomposition & Right-Triangle Helper (Phase 4B) ---
 

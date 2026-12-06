@@ -46,6 +46,7 @@ import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.EraserSize
 import com.archnote.core.model.Handedness
 import com.archnote.core.model.MathAngleMode
+import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.PressureSensitivity
 import com.archnote.core.model.TriangleLabelOutputMode
@@ -110,6 +111,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setMathAngleMode(mode: MathAngleMode) = viewModelScope.launch {
         settingsRepository.setMathAngleMode(mode)
+    }
+
+    fun setMathAnswerInsertMode(mode: MathAnswerInsertMode) = viewModelScope.launch {
+        settingsRepository.setMathAnswerInsertMode(mode)
     }
 
     fun setTriangleLabelOutputMode(mode: TriangleLabelOutputMode) = viewModelScope.launch {
@@ -307,6 +312,27 @@ fun SettingsScreen(
                     Switch(
                         checked = state.autoMathSolverEnabled,
                         onCheckedChange = viewModel::setAutoMathSolverEnabled,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Handwritten Answer Insertion",
+                        style = ArchNoteTypography.bodyLarge,
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = "Write answers directly beside '=' as erasable handwritten ink, or show a translucent preview you can tap to confirm.",
+                        style = ArchNoteTypography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    SegmentedChoiceRow(
+                        options = listOf(
+                            MathAnswerInsertMode.INSERT_AUTOMATICALLY to "Insert Automatically",
+                            MathAnswerInsertMode.SUGGEST_PREVIEW to "Suggest Preview",
+                        ),
+                        selected = state.mathAnswerInsertMode,
+                        onSelect = viewModel::setMathAnswerInsertMode,
                     )
                 }
 

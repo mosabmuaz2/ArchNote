@@ -25,7 +25,9 @@ import com.archnote.core.sketch.RulerState
 import com.archnote.core.sketch.ShapeGeometry
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -143,6 +145,20 @@ data class RenderHandleItem(
     val kind: HandleVisualKind,
 )
 
+@Immutable
+data class RenderMathAnswerAnimation(
+    val id: String,
+    val orderedStrokeIds: ImmutableList<String>,
+)
+
+@Immutable
+data class RenderMathAnswerPreview(
+    val id: String,
+    val displayStrokes: ImmutableList<Stroke>,
+    val strokeBounds: ImmutableList<Rect2D>,
+    val unionBoundsWorld: Rect2D,
+)
+
 private data class PendingWetStroke(
     val stroke: Stroke,
     val layer: InkLayer,
@@ -187,6 +203,9 @@ fun DrawingSurface(
     isSingleTextBoxSelected: Boolean = false,
     rotationHandleWorld: Point2D? = null,
     transformBadgeText: String? = null,
+    mathAnswerAnimation: RenderMathAnswerAnimation? = null,
+    mathAnswerPreview: RenderMathAnswerPreview? = null,
+    onAcceptMathPreview: () -> Unit = {},
     rulerState: State<RulerState>,
     activeStrokeColor: Color = Color(0xFF0E1014),
     activeLineStyle: LineStyle = LineStyle.SOLID,
@@ -276,6 +295,20 @@ fun DrawingSurface(
     val selectedMoveMatrix = remember { AndroidMatrix() }
     val highlightLightPaint = remember { Paint().apply { blendMode = BlendMode.Multiply } }
     val highlightDarkPaint = remember { Paint().apply { blendMode = BlendMode.Screen } }
+    val mathPreviewLayerPaint = remember { Paint().apply { alpha = 0.45f } }
+    val mathDrawOnProgress = remember { Animatable(1f) }
+    val activeMathAnimId = mathAnswerPreview?.id ?: mathAnswerAnimation?.id
+    LaunchedEffect(activeMathAnimId) {
+        if (activeMathAnimId != null) {
+            mathDrawOnProgress.snapTo(0f)
+            mathDrawOnProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+            )
+        } else {
+            mathDrawOnProgress.snapTo(1f)
+        }
+    }
     val lassoPath = remember { Path() }
     val selectionQuadPath = remember { Path() }
     val lassoDashEffect = remember(density) {
@@ -384,6 +417,8 @@ fun DrawingSurface(
     val latestOnParametricMove by rememberUpdatedState(onParametricHandleMove)
     val latestOnParametricUp by rememberUpdatedState(onParametricHandleUp)
     val latestOnDimensionLabelTapped by rememberUpdatedState(onDimensionLabelTapped)
+    val latestMathPreview by rememberUpdatedState(mathAnswerPreview)
+    val latestOnAcceptMathPreview by rememberUpdatedState(onAcceptMathPreview)
 
     BoxWithConstraints(
         modifier = modifier
@@ -587,6 +622,8 @@ fun DrawingSurface(
                         }
                     }
 
+                    val mathAnimProgress = mathDrawOnProgress.value
+                    val activeMathAnim = mathAnswerAnimation
                     if (!hasDragOffset && fgImages.isEmpty()) {
                         withSave {
                             concat(worldToScreenMatrix)
@@ -595,7 +632,44 @@ fun DrawingSurface(
                                     item.maxX >= cullMinX && item.minX <= cullMaxX &&
                                     item.maxY >= cullMinY && item.minY <= cullMaxY
                                 ) {
-                                    if ((item.lineStyle == LineStyle.DASHED || item.lineStyle == LineStyle.DASH_DOT) &&
+                                    val animIdx = if (activeMathAnim != null && mathAnimProgress < 0.999f) {
+                                        activeMathAnim.orderedStrokeIds.indexOf(item.id)
+                                    } else {
+                                        -1
+                                    }
+                                    if (animIdx >= 0) {
+                                        val count = activeMathAnim!!.orderedStrokeIds.size.coerceAtLeast(1)
+                                        val local = ((mathAnimProgress * count) - animIdx).coerceIn(0f, 1f)
+                                        if (local > 0.001f) {
+                                            withSave {
+                                                if (local < 0.999f) {
+                                                    val pad = (item.strokeWidthUnits * 1.5f).coerceAtLeast(8f)
+                                                    val w = (item.maxX - item.minX).coerceAtLeast(1f)
+                                                    val h = (item.maxY - item.minY).coerceAtLeast(1f)
+                                                    if (h > w * 1.8f) {
+                                                        clipRect(
+                                                            item.minX - pad,
+                                                            item.minY - pad,
+                                                            item.maxX + pad,
+                                                            item.minY + h * local + pad,
+                                                        )
+                                                    } else {
+                                                        clipRect(
+                                                            item.minX - pad,
+                                                            item.minY - pad,
+                                                            item.minX + w * local + pad,
+                                                            item.maxY + pad,
+                                                        )
+                                                    }
+                                                }
+                                                renderer.draw(
+                                                    canvas = this,
+                                                    stroke = item.displayStroke,
+                                                    strokeToScreenTransform = worldToScreenMatrix,
+                                                )
+                                            }
+                                        }
+                                    } else if ((item.lineStyle == LineStyle.DASHED || item.lineStyle == LineStyle.DASH_DOT) &&
                                         item.dashPolyline != null && item.dashPolyline.size >= 2
                                     ) {
                                         drawDashedPolylineNative(
@@ -700,6 +774,52 @@ fun DrawingSurface(
                                         renderer.draw(
                                             canvas = this,
                                             stroke = pending.stroke,
+                                            strokeToScreenTransform = worldToScreenMatrix,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Layer 4a: Inline handwritten math preview (Suggest Preview mode: ~45% alpha + 280ms draw-on)
+                    val preview = mathAnswerPreview
+                    if (preview != null && preview.displayStrokes.isNotEmpty()) {
+                        val pageLayerRect = Rect(clipLeft, clipTop, clipRight, clipBottom)
+                        drawContext.canvas.withSaveLayer(pageLayerRect, mathPreviewLayerPaint) {
+                            nativeCanvas.withSave {
+                                clipRect(clipLeft, clipTop, clipRight, clipBottom)
+                                concat(worldToScreenMatrix)
+                                val count = preview.displayStrokes.size.coerceAtLeast(1)
+                                for (idx in preview.displayStrokes.indices) {
+                                    val local = if (mathAnimProgress < 0.999f) {
+                                        ((mathAnimProgress * count) - idx).coerceIn(0f, 1f)
+                                    } else {
+                                        1f
+                                    }
+                                    if (local <= 0.001f) continue
+                                    val stroke = preview.displayStrokes[idx]
+                                    val b = preview.strokeBounds.getOrNull(idx)
+                                    if (local < 0.999f && b != null) {
+                                        withSave {
+                                            val pad = 12f
+                                            val w = b.width.coerceAtLeast(1f)
+                                            val h = b.height.coerceAtLeast(1f)
+                                            if (h > w * 1.8f) {
+                                                clipRect(b.left - pad, b.top - pad, b.right + pad, b.top + h * local + pad)
+                                            } else {
+                                                clipRect(b.left - pad, b.top - pad, b.left + w * local + pad, b.bottom + pad)
+                                            }
+                                            renderer.draw(
+                                                canvas = this,
+                                                stroke = stroke,
+                                                strokeToScreenTransform = worldToScreenMatrix,
+                                            )
+                                        }
+                                    } else {
+                                        renderer.draw(
+                                            canvas = this,
+                                            stroke = stroke,
                                             strokeToScreenTransform = worldToScreenMatrix,
                                         )
                                     }
@@ -1150,11 +1270,24 @@ fun DrawingSurface(
                 .fillMaxSize()
                 .pointerInputWithSiblingFallthrough(Unit) {
                     fun hitExternalHandle(screenPos: Offset): ActiveExternalHandle {
+                        val worldPt = cameraState.screenToWorld(screenPos.x, screenPos.y)
+                        val hitPx = 28f * density.density
+                        val hitWorld = hitPx / cameraState.worldToScreenScale.coerceAtLeast(1e-4f)
+
+                        // Tap directly on inline handwritten math preview (stylus or finger) to solidify into permanent ink
+                        val preview = latestMathPreview
+                        if (preview != null) {
+                            val pb = preview.unionBoundsWorld
+                            val pad = maxOf(hitWorld * 0.75f, 22f)
+                            if (worldPt.x >= pb.left - pad && worldPt.x <= pb.right + pad &&
+                                worldPt.y >= pb.top - pad && worldPt.y <= pb.bottom + pad
+                            ) {
+                                return ActiveExternalHandle.MATH_PREVIEW_TAP
+                            }
+                        }
+
                         val bounds = latestSelectionBounds ?: return ActiveExternalHandle.NONE
                         val vp = latestViewportSize
-                        val hitPx = 28f * density.density
-                        val worldPt = cameraState.screenToWorld(screenPos.x, screenPos.y)
-                        val hitWorld = hitPx / cameraState.worldToScreenScale.coerceAtLeast(1e-4f)
 
                         if (latestIsSingleStampSelected || latestIsSingleImageSelected || latestIsSingleTextBoxSelected) {
                             val tl = cameraState.worldToScreen(bounds.left, bounds.top)
@@ -1234,7 +1367,7 @@ fun DrawingSurface(
                                         latestOnLassoDown(worldPt, hitWorld)
                                     }
                                 }
-                                ActiveExternalHandle.LABEL_TAP -> Unit
+                                ActiveExternalHandle.LABEL_TAP, ActiveExternalHandle.MATH_PREVIEW_TAP -> Unit
                                 ActiveExternalHandle.NONE -> Unit
                             }
                         },
@@ -1244,7 +1377,7 @@ fun DrawingSurface(
                                 ActiveExternalHandle.MOVE -> latestOnExternalMoveMove(worldPt)
                                 ActiveExternalHandle.ROTATE -> latestOnExternalRotateMove(worldPt)
                                 ActiveExternalHandle.PARAMETRIC -> latestOnParametricMove(worldPt)
-                                ActiveExternalHandle.LABEL_TAP, ActiveExternalHandle.NONE -> Unit
+                                ActiveExternalHandle.LABEL_TAP, ActiveExternalHandle.MATH_PREVIEW_TAP, ActiveExternalHandle.NONE -> Unit
                             }
                         },
                         onSelectionHandleUp = {
@@ -1255,6 +1388,9 @@ fun DrawingSurface(
                                 ActiveExternalHandle.LABEL_TAP -> {
                                     activeLabelTapStampId.value?.let { latestOnDimensionLabelTapped(it) }
                                     activeLabelTapStampId.value = null
+                                }
+                                ActiveExternalHandle.MATH_PREVIEW_TAP -> {
+                                    latestOnAcceptMathPreview()
                                 }
                                 ActiveExternalHandle.NONE -> Unit
                             }
@@ -1451,6 +1587,7 @@ private enum class ActiveExternalHandle {
     ROTATE,
     PARAMETRIC,
     LABEL_TAP,
+    MATH_PREVIEW_TAP,
 }
 
 fun drawPlacedImageNative(

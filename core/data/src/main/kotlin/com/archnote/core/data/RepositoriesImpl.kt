@@ -42,6 +42,7 @@ import com.archnote.core.model.Handedness
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.LineStyle
 import com.archnote.core.model.MathAngleMode
+import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.TriangleLabelOutputMode
 import com.archnote.core.model.Notebook
 import com.archnote.core.model.Page
@@ -422,6 +423,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val STROKE_STABILIZATION = intPreferencesKey("stroke_stabilization")
         val AUTO_MATH_SOLVER_ENABLED = booleanPreferencesKey("auto_math_solver_enabled")
         val MATH_ANGLE_MODE = stringPreferencesKey("math_angle_mode")
+        val MATH_ANSWER_INSERT_MODE = stringPreferencesKey("math_answer_insert_mode")
         val TRIANGLE_LABEL_OUTPUT_MODE = stringPreferencesKey("triangle_label_output_mode")
     }
 
@@ -437,6 +439,10 @@ class SettingsRepositoryImpl @Inject constructor(
             scribbleToEraseEnabled = prefs[Keys.SCRIBBLE_TO_ERASE] ?: true,
             autoMathSolverEnabled = prefs[Keys.AUTO_MATH_SOLVER_ENABLED] ?: true,
             mathAngleMode = enumOrDefault(prefs[Keys.MATH_ANGLE_MODE], MathAngleMode.DEG),
+            mathAnswerInsertMode = enumOrDefault(
+                prefs[Keys.MATH_ANSWER_INSERT_MODE],
+                MathAnswerInsertMode.INSERT_AUTOMATICALLY,
+            ),
             triangleLabelOutputMode = enumOrDefault(
                 prefs[Keys.TRIANGLE_LABEL_OUTPUT_MODE],
                 TriangleLabelOutputMode.ON_TRIANGLE,
@@ -482,6 +488,10 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setMathAngleMode(mode: MathAngleMode) {
         context.archNoteDataStore.edit { it[Keys.MATH_ANGLE_MODE] = mode.name }
+    }
+
+    override suspend fun setMathAnswerInsertMode(mode: MathAnswerInsertMode) {
+        context.archNoteDataStore.edit { it[Keys.MATH_ANSWER_INSERT_MODE] = mode.name }
     }
 
     override suspend fun setTriangleLabelOutputMode(mode: TriangleLabelOutputMode) {

@@ -175,6 +175,12 @@ enum class MathAngleMode(val label: String) {
 }
 
 @Serializable
+enum class MathAnswerInsertMode(val label: String) {
+    INSERT_AUTOMATICALLY("Insert Automatically"),
+    SUGGEST_PREVIEW("Suggest Preview"),
+}
+
+@Serializable
 enum class TriangleLabelOutputMode(val label: String) {
     ON_TRIANGLE("On Triangle"),
     SEPARATE_TEXT("Separate Text"),
@@ -335,6 +341,7 @@ data class AppSettings(
     val scribbleToEraseEnabled: Boolean = true,
     val autoMathSolverEnabled: Boolean = true,
     val mathAngleMode: MathAngleMode = MathAngleMode.DEG,
+    val mathAnswerInsertMode: MathAnswerInsertMode = MathAnswerInsertMode.INSERT_AUTOMATICALLY,
     val triangleLabelOutputMode: TriangleLabelOutputMode = TriangleLabelOutputMode.ON_TRIANGLE,
 )
 

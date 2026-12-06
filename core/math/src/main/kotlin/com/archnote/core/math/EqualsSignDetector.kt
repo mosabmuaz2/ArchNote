@@ -110,13 +110,35 @@ object EqualsSignDetector {
         val s1 = strokesInOrder[strokesInOrder.size - 2]
         val s2 = strokesInOrder[strokesInOrder.size - 1]
         if (!isEqualsSignPair(s1, s2)) return null
+        return gatherExpressionForEquals(
+            strokesInOrder = strokesInOrder,
+            equalsStrokeIds = listOf(s1.id, s2.id),
+        )
+    }
 
-        val equalsBounds = Rect2D.unionOf(listOf(s1.bounds, s2.bounds)) ?: return null
+    /**
+     * Gathers all expression strokes in the same horizontal writing band to the left of the known
+     * [equalsStrokeIds], excluding [equalsStrokeIds] and [excludeStrokeIds] (e.g. previous answer strokes).
+     * Used both by [detectTrailingEquals] and live reactive equation updates when the user edits the LHS.
+     */
+    fun gatherExpressionForEquals(
+        strokesInOrder: List<MathStrokeGeometry>,
+        equalsStrokeIds: List<String>,
+        excludeStrokeIds: Set<String> = emptySet(),
+    ): DetectedEqualsExpression? {
+        if (equalsStrokeIds.size < 2) return null
+        val eqIdSet = equalsStrokeIds.toSet()
+        val eqStrokes = strokesInOrder.filter { it.id in eqIdSet }
+        if (eqStrokes.size < 2) return null
+
+        val equalsBounds = Rect2D.unionOf(eqStrokes.map { it.bounds }) ?: return null
         val eqCenterY = equalsBounds.centerY
         val eqHeight = equalsBounds.height.coerceAtLeast(24f)
 
-        val candidatesLeft = strokesInOrder.dropLast(2).filter {
-            it.bounds.centerX < equalsBounds.left + 12f
+        val candidatesLeft = strokesInOrder.filter {
+            it.id !in eqIdSet &&
+                it.id !in excludeStrokeIds &&
+                it.bounds.centerX < equalsBounds.left + 12f
         }
         if (candidatesLeft.isEmpty()) return null
 
@@ -165,12 +187,12 @@ object EqualsSignDetector {
             }
         }
 
-        val orderedExprStrokes = strokesInOrder.dropLast(2).filter { it.id in selectedIds }
+        val orderedExprStrokes = strokesInOrder.filter { it.id in selectedIds }
         if (orderedExprStrokes.isEmpty()) return null
 
         val exprBounds = Rect2D.unionOf(orderedExprStrokes.map { it.bounds }) ?: return null
         return DetectedEqualsExpression(
-            equalsStrokeIds = listOf(s1.id, s2.id),
+            equalsStrokeIds = eqStrokes.map { it.id },
             expressionStrokeIds = orderedExprStrokes.map { it.id },
             equalsBounds = equalsBounds,
             expressionBounds = exprBounds,

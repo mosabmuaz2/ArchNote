@@ -69,6 +69,7 @@ import com.archnote.core.model.GraphiteHardness
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.LineStyle
 import com.archnote.core.model.MathAngleMode
+import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.MathModelStatus
 import com.archnote.core.model.PaperType
 import com.archnote.core.model.PenSlot
@@ -1147,9 +1148,11 @@ fun DimensionLabelDialog(
 fun MathControlsPopover(
     autoSolverEnabled: Boolean,
     angleMode: MathAngleMode,
+    answerInsertMode: MathAnswerInsertMode,
     modelStatus: MathModelStatus,
     onToggleAutoSolver: (Boolean) -> Unit,
     onSelectAngleMode: (MathAngleMode) -> Unit,
+    onSelectAnswerInsertMode: (MathAnswerInsertMode) -> Unit,
     onDownloadModel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1213,6 +1216,27 @@ fun MathControlsPopover(
                     checked = autoSolverEnabled,
                     onCheckedChange = onToggleAutoSolver,
                 )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Handwritten Answers", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CompactChip(
+                        label = "Auto Insert",
+                        selected = answerInsertMode == MathAnswerInsertMode.INSERT_AUTOMATICALLY,
+                        onClick = { onSelectAnswerInsertMode(MathAnswerInsertMode.INSERT_AUTOMATICALLY) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    CompactChip(
+                        label = "Suggest Preview",
+                        selected = answerInsertMode == MathAnswerInsertMode.SUGGEST_PREVIEW,
+                        onClick = { onSelectAnswerInsertMode(MathAnswerInsertMode.SUGGEST_PREVIEW) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
