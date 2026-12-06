@@ -83,4 +83,7 @@ class PdfRepositoryImpl @Inject constructor(
 
     override fun resolvePdfAbsolutePath(pdfAssetPath: String?): String? =
         importEngine.resolvePdfAbsolutePath(pdfAssetPath)
+
+    override suspend fun readPageDimensionsWorldUnits(pdfAbsolutePath: String): List<Pair<Float, Float>> =
+        importEngine.readPageDimensionsWorldUnits(pdfAbsolutePath)
 }

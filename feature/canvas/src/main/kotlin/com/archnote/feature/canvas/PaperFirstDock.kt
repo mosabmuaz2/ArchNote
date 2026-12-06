@@ -1047,6 +1047,7 @@ fun EditorTopBar(
     onAddPage: () -> Unit,
     onExportPdf: () -> Unit = {},
     onOpenBookmarksOutline: () -> Unit = {},
+    onToggleWritingLock: () -> Unit = {},
     onMoreMenuClick: () -> Unit = {},
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1154,6 +1155,13 @@ fun EditorTopBar(
                 enabled = true,
                 tintOverride = if (state.isCurrentPageBookmarked) colors.primary else null,
                 onClick = onOpenBookmarksOutline,
+            )
+            TopBarIconButton(
+                icon = ArchNoteIcons.Lock,
+                contentDesc = "Writing Lock (Paper & Stylus Only)",
+                enabled = true,
+                tintOverride = if (state.isWritingLockActive) colors.primary else null,
+                onClick = onToggleWritingLock,
             )
             TopBarIconButton(
                 icon = ArchNoteIcons.MoreHoriz,

@@ -67,7 +67,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import android.os.Build
+import android.view.MotionEvent
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -77,6 +81,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -99,6 +105,7 @@ import com.archnote.core.designsystem.PdfImportConfigDialog
 import com.archnote.core.ink.CameraState
 import com.archnote.core.ink.DrawingSurface
 import com.archnote.core.ink.LocalTextureStore
+import com.archnote.core.ink.WritingLockPolicy
 import com.archnote.core.model.ActiveTool
 import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.InkLayer
@@ -311,7 +318,10 @@ fun EditorScreen(
 
     val chromeStateForOverlay by viewModel.chromeState.collectAsStateWithLifecycle()
     DisposableEffect(viewModel) {
-        onDispose { viewModel.commitEditingTextBox() }
+        onDispose {
+            viewModel.commitEditingTextBox()
+            viewModel.setWritingLockActive(false)
+        }
     }
     LaunchedEffect(chromeStateForOverlay.transientMessage) {
         if (chromeStateForOverlay.transientMessage != null) {
@@ -338,33 +348,35 @@ fun EditorScreen(
             )
 
             // Sibling 1b: Floating Action Pill anchored near a selected stamp, image, or text box
-            SelectedStampActionOverlay(
-                viewModel = viewModel,
-                cameraState = cameraState,
-                chromeBoundsRegistry = chromeBoundsRegistry,
-                viewportSizeHolder = viewportSizeHolder,
-                onCopyPng = copySelectionAsPng,
-            )
-            SelectedImageActionOverlay(
-                viewModel = viewModel,
-                cameraState = cameraState,
-                chromeBoundsRegistry = chromeBoundsRegistry,
-                viewportSizeHolder = viewportSizeHolder,
-                onCopyPng = copySelectionAsPng,
-            )
-            SelectedTextBoxActionOverlay(
-                viewModel = viewModel,
-                cameraState = cameraState,
-                chromeBoundsRegistry = chromeBoundsRegistry,
-                viewportSizeHolder = viewportSizeHolder,
-                onCopyText = copyTextToSystemClipboard,
-                onCopyPng = copySelectionAsPng,
-            )
-            OfflineMathModelBannerOverlay(
-                viewModel = viewModel,
-                chromeHolder = chromeHolder,
-                chromeBoundsRegistry = chromeBoundsRegistry,
-            )
+            if (!chromeStateForOverlay.isWritingLockActive) {
+                SelectedStampActionOverlay(
+                    viewModel = viewModel,
+                    cameraState = cameraState,
+                    chromeBoundsRegistry = chromeBoundsRegistry,
+                    viewportSizeHolder = viewportSizeHolder,
+                    onCopyPng = copySelectionAsPng,
+                )
+                SelectedImageActionOverlay(
+                    viewModel = viewModel,
+                    cameraState = cameraState,
+                    chromeBoundsRegistry = chromeBoundsRegistry,
+                    viewportSizeHolder = viewportSizeHolder,
+                    onCopyPng = copySelectionAsPng,
+                )
+                SelectedTextBoxActionOverlay(
+                    viewModel = viewModel,
+                    cameraState = cameraState,
+                    chromeBoundsRegistry = chromeBoundsRegistry,
+                    viewportSizeHolder = viewportSizeHolder,
+                    onCopyText = copyTextToSystemClipboard,
+                    onCopyPng = copySelectionAsPng,
+                )
+                OfflineMathModelBannerOverlay(
+                    viewModel = viewModel,
+                    chromeHolder = chromeHolder,
+                    chromeBoundsRegistry = chromeBoundsRegistry,
+                )
+            }
 
             // Sibling 2: Paper-First Chrome Overlay (reads ONLY chromeState & ChromeStateHolder)
             EditorChromeOverlay(
@@ -844,6 +856,9 @@ private fun EditorCanvasLayer(
         onTwoFingerTapUndo = viewModel::undo,
         onThreeFingerTapRedo = viewModel::redo,
         isMultiFingerTapUndoRedoEnabled = chromeState.settings.multiFingerTapUndoRedoEnabled,
+        allowPullToAddPage = !chromeState.isPdfNotebook,
+        isWritingLockActive = chromeState.isWritingLockActive,
+        allowTwoFingerPanInWritingLock = chromeState.settings.allowTwoFingerPanInWritingLock,
         pageIndex = chromeState.pageIndex,
         pageCount = chromeState.pageCount,
         onSwipePreviousPage = { viewModel.goToPage(viewModel.chromeState.value.pageIndex - 1) },
@@ -1089,6 +1104,26 @@ private fun EditorChromeOverlay(
     LaunchedEffect(state.hasSelection) {
         chromeHolder.syncSelectionState(state.hasSelection)
     }
+    LaunchedEffect(state.isWritingLockActive) {
+        if (state.isWritingLockActive) {
+            chromeHolder.dismissSurface()
+            isClassWizOpen = false
+        }
+    }
+
+    if (state.isWritingLockActive) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            WritingLockUnlockPill(
+                onUnlock = { viewModel.setWritingLockActive(false) },
+                modifier = Modifier
+                    .align(AbsoluteAlignment.TopRight)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = 8.dp, end = 12.dp)
+                    .registerChromeBounds(chromeBoundsRegistry, "writing_lock_unlock_pill"),
+            )
+        }
+        return
+    }
 
     val isCompact = windowSizeClass.windowWidthSizeClass == WindowWidthSizeClass.COMPACT
     // Always honor user's chosen dockAnchor reactively across portrait and landscape tablet widths
@@ -1198,6 +1233,11 @@ private fun EditorChromeOverlay(
                 },
                 onOpenBookmarksOutline = {
                     chromeHolder.toggleSurface(TransientSurface.BookmarksOutline)
+                },
+                onToggleWritingLock = {
+                    chromeHolder.onChromeInteraction()
+                    chromeHolder.dismissSurface()
+                    viewModel.setWritingLockActive(true)
                 },
                 onMoreMenuClick = {
                     chromeHolder.toggleSurface(TransientSurface.MoreMenu)
@@ -2550,4 +2590,92 @@ private fun DockDropZonePreview(
             .background(bgColor)
             .border(width = if (isHighlighted) 2.dp else 1.dp, color = borderColor, shape = shape),
     )
+}
+
+/**
+ * Minimal translucent unlock pill (`🔓`, 36.dp, ~45% alpha) shown exclusively in the top-right
+ * corner during Manual Writing Lock ("Paper & Stylus Only").
+ * Rejects palm hits (`touchMajor > 14 mm`) and `FLAG_CANCELED`; unlocks cleanly on stylus
+ * or crisp fingertip tap.
+ */
+@Composable
+private fun WritingLockUnlockPill(
+    onUnlock: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalArchNoteColors.current
+    val context = LocalContext.current
+    val xdpi = remember(context) { context.resources.displayMetrics.xdpi.takeIf { it > 0f } ?: 264f }
+    val latestOnUnlock by androidx.compose.runtime.rememberUpdatedState(onUnlock)
+
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .graphicsLayer { alpha = 0.45f }
+            .clip(CircleShape)
+            .background(colors.surfacePopover)
+            .border(1.dp, colors.outlineHairline, CircleShape)
+            .semantics { contentDescription = "Unlock Writing Lock" }
+            .pointerInput(xdpi) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val downEvent = awaitPointerEvent(PointerEventPass.Initial)
+                        val downChange = downEvent.changes.firstOrNull { !it.previousPressed && it.pressed } ?: continue
+                        val me = downEvent.motionEvent
+                        val touchMajorMm = if (me != null && xdpi > 0f && me.pointerCount > 0) {
+                            val idx = me.findPointerIndex(downChange.id.value.toInt()).let {
+                                if (it in 0 until me.pointerCount) it else me.actionIndex.coerceIn(0, me.pointerCount - 1)
+                            }
+                            val px = me.getTouchMajor(idx)
+                            if (px > 0f) (px / xdpi) * 25.4f else 0f
+                        } else {
+                            0f
+                        }
+                        val isCanceled = me != null && (
+                            me.actionMasked == MotionEvent.ACTION_CANCEL ||
+                                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    (me.flags and MotionEvent.FLAG_CANCELED) != 0)
+                            )
+                        downChange.consume()
+                        if (!WritingLockPolicy.shouldUnlockPillAcceptPointer(downChange.type, touchMajorMm, isCanceled)) {
+                            continue
+                        }
+                        val downPos = downChange.position
+                        val pointerId = downChange.id
+                        var rejected = false
+                        while (true) {
+                            val nextEvent = awaitPointerEvent(PointerEventPass.Initial)
+                            val ch = nextEvent.changes.firstOrNull { it.id == pointerId } ?: break
+                            ch.consume()
+                            val moveMe = nextEvent.motionEvent
+                            val moveCanceled = moveMe != null && (
+                                moveMe.actionMasked == MotionEvent.ACTION_CANCEL ||
+                                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        (moveMe.flags and MotionEvent.FLAG_CANCELED) != 0)
+                                )
+                            if (moveCanceled) {
+                                rejected = true
+                                break
+                            }
+                            if (!ch.pressed) {
+                                val dx = ch.position.x - downPos.x
+                                val dy = ch.position.y - downPos.y
+                                if (!rejected && dx * dx + dy * dy <= (28f * density) * (28f * density)) {
+                                    latestOnUnlock()
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = ArchNoteIcons.LockOpen,
+            contentDescription = "Unlock Writing Lock",
+            tint = colors.onSurface,
+            modifier = Modifier.size(18.dp),
+        )
+    }
 }

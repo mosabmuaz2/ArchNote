@@ -343,6 +343,7 @@ data class EditorChromeUiState(
     val mathSuggestion: MathSuggestionUiState? = null,
     val isMathBannerDismissedForSession: Boolean = false,
     val isPdfPage: Boolean = false,
+    val isPdfNotebook: Boolean = false,
     val pdfMarginMode: PdfMarginExpansionMode = PdfMarginExpansionMode.ORIGINAL,
     val pdfImportPreview: PdfImportPreview? = null,
     val isImportingPdf: Boolean = false,
@@ -355,6 +356,7 @@ data class EditorChromeUiState(
     val shapeFillEnabled: Boolean = false,
     val snapToShapesEnabled: Boolean = true,
     val isReadOnlyMode: Boolean = false,
+    val isWritingLockActive: Boolean = false,
     val isCurrentPageBookmarked: Boolean = false,
     val currentPageRotationDegrees: Int = 0,
     val hasCopiedPageInClipboard: Boolean = false,
@@ -677,21 +679,25 @@ class EditorViewModel @Inject constructor(
         )
         _tabsState.value = updatedTabs
 
+        val loadedPages = notebookRepository.getPages(targetId)
+        val initialPages = loadedPages.ifEmpty {
+            listOf(notebookRepository.addPage(targetId, nb.defaultTemplate))
+        }
+        pages = normalizePdfPagesIfNeeded(initialPages)
+        val isPdfNb = nb.sourcePdfId != null || pages.any { it.isPdfBacked }
         _chromeState.update {
             it.copy(
                 notebookTitle = nb.title,
                 workspaceMode = nb.workspaceMode,
                 notebookPaper = nb.paperType,
                 scrollingDirection = nb.scrollingDirection,
+                isPdfNotebook = isPdfNb,
+                isWritingLockActive = false,
             )
         }
         observePenSlots(nb.workspaceMode)
         observeOutlineForNotebook(nb.id)
 
-        val loadedPages = notebookRepository.getPages(targetId)
-        pages = loadedPages.ifEmpty {
-            listOf(notebookRepository.addPage(targetId, nb.defaultTemplate))
-        }
         rebuildVerticalStackLayout(nb.scrollingDirection)
         val targetPageIndex = existingTab?.let { tab ->
             tab.activePageId?.let { pid -> pages.indexOfFirst { it.id == pid }.takeIf { it >= 0 } }
@@ -794,10 +800,52 @@ class EditorViewModel @Inject constructor(
         }
     }
 
+    private suspend fun normalizePdfPagesIfNeeded(loadedPages: List<Page>): List<Page> {
+        val pdfPages = loadedPages.filter { it.isPdfBacked }
+        if (pdfPages.isEmpty()) return loadedPages
+        val dimsByPath = HashMap<String, List<Pair<Float, Float>>>()
+        var anyChanged = false
+        val normalized = loadedPages.map { page ->
+            val pdfIdx = page.pdfPageIndex ?: return@map page
+            val absPath = pdfRepository.resolvePdfAbsolutePath(page.pdfAssetPath) ?: return@map page
+            val dimsList = dimsByPath.getOrPut(absPath) {
+                pdfRepository.readPageDimensionsWorldUnits(absPath)
+            }
+            val actualDims = dimsList.getOrNull(pdfIdx) ?: return@map page
+            val corrected = PdfPageLayoutMath.normalizeIfMismatched(
+                actualSlideWidthUnits = actualDims.first,
+                actualSlideHeightUnits = actualDims.second,
+                storedWidthUnits = page.widthUnits,
+                storedHeightUnits = page.heightUnits,
+                storedMarginRightUnits = page.marginRightUnits,
+                storedMarginBottomUnits = page.marginBottomUnits,
+            ) ?: return@map page
+            anyChanged = true
+            notebookRepository.updatePagePdfDimensions(
+                pageId = page.id,
+                widthUnits = corrected.slideRect.width,
+                heightUnits = corrected.slideRect.height,
+                marginRightUnits = corrected.marginRightUnits,
+                marginBottomUnits = corrected.marginBottomUnits,
+            )
+            page.copy(
+                widthUnits = corrected.slideRect.width,
+                heightUnits = corrected.slideRect.height,
+                marginRightUnits = corrected.marginRightUnits,
+                marginBottomUnits = corrected.marginBottomUnits,
+            )
+        }
+        return if (anyChanged) normalized else loadedPages
+    }
+
     private fun computeEffectivePaper(): PaperType {
         val pageOverride = activePage?.paperOverride
         if (pageOverride != null) return pageOverride
         val nb = activeNotebook ?: return PaperType.WARM_IVORY
+        // Imported PDF notebooks default to clean light paper unless Smart Dark Paper is explicitly chosen
+        if ((nb.sourcePdfId != null || activePage?.isPdfBacked == true) && nb.paperType != PaperType.SMART_DARK) {
+            return nb.paperType
+        }
         val followNight = _chromeState.value.settings.paperFollowsSystemNight
         return if (followNight && isSystemDarkTheme && !nb.alwaysLight) {
             PaperType.SMART_DARK
@@ -1208,6 +1256,11 @@ class EditorViewModel @Inject constructor(
                         pageIndex = idx,
                         widthUnits = p.logicalWidthUnits,
                         heightUnits = p.logicalHeightUnits,
+                        pdfAbsolutePath = pdfRepository.resolvePdfAbsolutePath(p.pdfAssetPath),
+                        pdfPageIndex = p.pdfPageIndex,
+                        pdfSlideWidthUnits = p.widthUnits,
+                        pdfSlideHeightUnits = p.heightUnits,
+                        rotationDegrees = p.rotationDegrees,
                     )
                 },
             )
@@ -1248,7 +1301,6 @@ class EditorViewModel @Inject constructor(
             }
             val paper = computeEffectivePaper()
             for (p in targetPages) {
-                if (p.id == activePage?.id) continue
                 if (nextMap.containsKey(p.id)) continue
                 val loaded = pageRepository.loadPageContent(p.id)
                 val snap = buildVerticalPageSnapshot(p, loaded, p.paperOverride ?: paper)
@@ -6481,11 +6533,34 @@ class EditorViewModel @Inject constructor(
             commitEditingStickyNote()
             clearSelection()
         }
-        _chromeState.update { it.copy(isReadOnlyMode = enabled) }
+        _chromeState.update {
+            it.copy(
+                isReadOnlyMode = enabled,
+                isWritingLockActive = if (enabled) false else it.isWritingLockActive,
+            )
+        }
     }
 
     fun toggleReadOnlyMode() {
         setReadOnlyMode(!_chromeState.value.isReadOnlyMode)
+    }
+
+    fun setWritingLockActive(active: Boolean) {
+        if (active) {
+            commitEditingTextBox()
+            commitEditingStickyNote()
+            clearSelection()
+        }
+        _chromeState.update {
+            it.copy(
+                isWritingLockActive = active,
+                isReadOnlyMode = if (active) false else it.isReadOnlyMode,
+            )
+        }
+    }
+
+    fun toggleWritingLock() {
+        setWritingLockActive(!_chromeState.value.isWritingLockActive)
     }
 
     fun toggleBookmarkCurrentPage() {

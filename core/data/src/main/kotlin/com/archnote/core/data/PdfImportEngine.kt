@@ -176,7 +176,7 @@ class PdfImportEngine @Inject constructor(
                     subjectId = request.subjectId,
                     title = notebookTitle,
                     paperType = PaperType.PURE_WHITE.name,
-                    alwaysLight = false,
+                    alwaysLight = true,
                     defaultTemplate = marginTemplate.name,
                     workspaceMode = WorkspaceMode.STUDY.name,
                     scrollingDirection = ScrollingDirection.VERTICAL.name,
@@ -232,6 +232,13 @@ class PdfImportEngine @Inject constructor(
         val file = File(pdfAssetPath)
         return if (file.isAbsolute) file.absolutePath else File(context.filesDir, pdfAssetPath).absolutePath
     }
+
+    suspend fun readPageDimensionsWorldUnits(pdfAbsolutePath: String): List<Pair<Float, Float>> =
+        withContext(ioDispatcher) {
+            val file = File(pdfAbsolutePath)
+            if (!file.exists() || !file.isFile) return@withContext emptyList()
+            runCatching { readAllPageDimensionsWorldUnits(file) }.getOrDefault(emptyList())
+        }
 
     private fun readAllPageDimensionsWorldUnits(pdfFile: File): List<Pair<Float, Float>> {
         val result = ArrayList<Pair<Float, Float>>()

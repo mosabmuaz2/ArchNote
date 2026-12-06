@@ -152,6 +152,46 @@ object PdfPageLayoutMath {
         marginBottomUnits > 0.5f -> PdfMarginExpansionMode.EXPAND_BOTTOM_50
         else -> PdfMarginExpansionMode.ORIGINAL
     }
+
+    /**
+     * Checks whether a persisted PDF page's stored world dimensions severely mismatch the actual
+     * PDF slide dimensions (`72 pt -> 0.1 mm`) for its margin mode. Returns the normalized
+     * [PdfPageLayout] when correction is needed, or `null` when already accurate.
+     */
+    fun normalizeIfMismatched(
+        actualSlideWidthUnits: Float,
+        actualSlideHeightUnits: Float,
+        storedWidthUnits: Float,
+        storedHeightUnits: Float,
+        storedMarginRightUnits: Float,
+        storedMarginBottomUnits: Float,
+        toleranceRatio: Float = 0.03f,
+    ): PdfPageLayout? {
+        if (actualSlideWidthUnits <= 1f || actualSlideHeightUnits <= 1f) return null
+        val mode = detectMode(storedMarginRightUnits, storedMarginBottomUnits)
+        val expected = computeLayout(
+            slideWidthUnits = actualSlideWidthUnits,
+            slideHeightUnits = actualSlideHeightUnits,
+            mode = mode,
+        )
+        val widthErr = kotlin.math.abs(storedWidthUnits - expected.slideRect.width) / expected.slideRect.width
+        val heightErr = kotlin.math.abs(storedHeightUnits - expected.slideRect.height) / expected.slideRect.height
+        val storedAspect = storedWidthUnits.coerceAtLeast(1f) / storedHeightUnits.coerceAtLeast(1f)
+        val expectedAspect = expected.slideRect.width / expected.slideRect.height
+        val aspectErr = kotlin.math.abs(storedAspect - expectedAspect) / expectedAspect
+        val marginRightErr = kotlin.math.abs(storedMarginRightUnits.coerceAtLeast(0f) - expected.marginRightUnits)
+        val marginBottomErr = kotlin.math.abs(storedMarginBottomUnits.coerceAtLeast(0f) - expected.marginBottomUnits)
+        return if (widthErr > toleranceRatio ||
+            heightErr > toleranceRatio ||
+            aspectErr > toleranceRatio ||
+            marginRightErr > 5f ||
+            marginBottomErr > 5f
+        ) {
+            expected
+        } else {
+            null
+        }
+    }
 }
 
 /**

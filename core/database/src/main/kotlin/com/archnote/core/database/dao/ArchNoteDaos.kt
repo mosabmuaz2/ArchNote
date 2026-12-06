@@ -108,6 +108,20 @@ interface PageDao {
         now: Long,
     )
 
+    @Query(
+        "UPDATE pages SET width_units = :widthUnits, height_units = :heightUnits, " +
+            "margin_right_units = :marginRightUnits, margin_bottom_units = :marginBottomUnits, " +
+            "updated_at = :now WHERE id = :pageId",
+    )
+    suspend fun updatePdfDimensions(
+        pageId: String,
+        widthUnits: Float,
+        heightUnits: Float,
+        marginRightUnits: Float,
+        marginBottomUnits: Float,
+        now: Long,
+    )
+
     @Query("UPDATE pages SET next_z_index = :nextZIndex, content_version = content_version + 1, updated_at = :now WHERE id = :pageId")
     suspend fun bumpVersion(pageId: String, nextZIndex: Long, now: Long)
 

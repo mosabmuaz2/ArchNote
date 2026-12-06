@@ -280,6 +280,23 @@ class NotebookRepositoryImpl @Inject constructor(
         )
     }
 
+    override suspend fun updatePagePdfDimensions(
+        pageId: String,
+        widthUnits: Float,
+        heightUnits: Float,
+        marginRightUnits: Float,
+        marginBottomUnits: Float,
+    ) = withContext(ioDispatcher) {
+        pageDao.updatePdfDimensions(
+            pageId = pageId,
+            widthUnits = widthUnits.coerceAtLeast(1f),
+            heightUnits = heightUnits.coerceAtLeast(1f),
+            marginRightUnits = marginRightUnits.coerceAtLeast(0f),
+            marginBottomUnits = marginBottomUnits.coerceAtLeast(0f),
+            now = clock.nowMillis(),
+        )
+    }
+
     override suspend fun updatePageBookmarked(pageId: String, isBookmarked: Boolean) = withContext(ioDispatcher) {
         pageDao.updateBookmarked(pageId, isBookmarked, clock.nowMillis())
     }
@@ -525,6 +542,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val ERASER_SIZE = stringPreferencesKey("eraser_size")
         val SCRIBBLE_TO_ERASE = booleanPreferencesKey("scribble_to_erase")
         val MULTI_FINGER_TAP_UNDO_REDO = booleanPreferencesKey("multi_finger_tap_undo_redo_enabled")
+        val ALLOW_TWO_FINGER_PAN_IN_WRITING_LOCK = booleanPreferencesKey("allow_two_finger_pan_in_writing_lock")
         val PRESSURE_SENSITIVITY = stringPreferencesKey("pressure_sensitivity")
         val STROKE_STABILIZATION = intPreferencesKey("stroke_stabilization")
         val AUTO_MATH_SOLVER_ENABLED = booleanPreferencesKey("auto_math_solver_enabled")
@@ -550,6 +568,7 @@ class SettingsRepositoryImpl @Inject constructor(
             strokeStabilization = (prefs[Keys.STROKE_STABILIZATION] ?: 35).coerceIn(0, 100),
             scribbleToEraseEnabled = prefs[Keys.SCRIBBLE_TO_ERASE] ?: true,
             multiFingerTapUndoRedoEnabled = prefs[Keys.MULTI_FINGER_TAP_UNDO_REDO] ?: true,
+            allowTwoFingerPanInWritingLock = prefs[Keys.ALLOW_TWO_FINGER_PAN_IN_WRITING_LOCK] ?: false,
             autoMathSolverEnabled = prefs[Keys.AUTO_MATH_SOLVER_ENABLED] ?: true,
             mathAngleMode = enumOrDefault(prefs[Keys.MATH_ANGLE_MODE], MathAngleMode.DEG),
             mathAnswerInsertMode = enumOrDefault(
@@ -602,6 +621,10 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setMultiFingerTapUndoRedoEnabled(enabled: Boolean) {
         context.archNoteDataStore.edit { it[Keys.MULTI_FINGER_TAP_UNDO_REDO] = enabled }
+    }
+
+    override suspend fun setAllowTwoFingerPanInWritingLock(enabled: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.ALLOW_TWO_FINGER_PAN_IN_WRITING_LOCK] = enabled }
     }
 
     override suspend fun setAutoMathSolverEnabled(enabled: Boolean) {

@@ -133,6 +133,10 @@ class SettingsViewModel @Inject constructor(
         settingsRepository.setMultiFingerTapUndoRedoEnabled(enabled)
     }
 
+    fun setAllowTwoFingerPanInWritingLock(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setAllowTwoFingerPanInWritingLock(enabled)
+    }
+
     fun setPressureSensitivity(sensitivity: PressureSensitivity) = viewModelScope.launch {
         settingsRepository.setPressureSensitivity(sensitivity)
     }
@@ -392,6 +396,30 @@ fun SettingsScreen(
                     Switch(
                         checked = state.multiFingerTapUndoRedoEnabled,
                         onCheckedChange = viewModel::setMultiFingerTapUndoRedoEnabled,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Allow 2-Finger Pan & Zoom in Writing Lock",
+                            style = ArchNoteTypography.bodyLarge,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = "Keep off for a 100% frozen page in Writing Lock. When on, allows only palm-rejected 2-finger pinch/pan outside stylus hover and 500 ms cooldown.",
+                            style = ArchNoteTypography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.size(12.dp))
+                    Switch(
+                        checked = state.allowTwoFingerPanInWritingLock,
+                        onCheckedChange = viewModel::setAllowTwoFingerPanInWritingLock,
                     )
                 }
             }

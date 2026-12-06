@@ -180,10 +180,10 @@ class ChromeStateHolder(
     }
 
     /**
-     * Law Z-2 + Z-3 + R-1 + R-4 + R-5 + IR-3:
-     * Called synchronously on stylus DOWN (in Initial pass, never consuming ink strokes).
-     * 1. Immediately sets activeSurface = null (Z-2).
-     * 2. If unpinned, no active selection, and IME hidden, starts 300 ms retreat debounce (R-1).
+     * Law Z-2: Called synchronously on stylus DOWN (in Initial pass, never consuming ink strokes).
+     * 1. Immediately dismisses any open transient popover (`activeSurface = null`) so ink is unobstructed.
+     * 2. Keeps Top Bar, Multi-Tab Bar, and Floating Pen Dock 100% steady in Normal Mode (zero auto-hide
+     *    flicker). Full chrome hiding is controlled exclusively by manual Writing Lock (`🔒`).
      */
     fun onStylusDownOnCanvas(
         mode: WorkspaceMode,
@@ -193,24 +193,8 @@ class ChromeStateHolder(
         if (activeSurface != null && !hasActiveSelection) {
             dismissSurface(byStylus = true)
         }
-
-        // Law R-4 & R-5: Never retreat when pinned, during selection, or while IME is visible
-        if (isPinned(mode) || hasActiveSelection || isImeVisible) {
-            retreatJob?.cancel()
-            return
-        }
-
-        // Law R-1 & IR-3: Start 300 ms debounce (cancelling any prior timer)
-        if (dockVisibility == DockVisibility.VISIBLE) {
-            retreatJob?.cancel()
-            retreatJob = scope.launch {
-                delay(retreatDebounceMs)
-                if (!isPinned(mode)) {
-                    activeSurface = null
-                    dockVisibility = DockVisibility.RETREATED
-                }
-            }
-        }
+        retreatJob?.cancel()
+        retreatJob = null
     }
 
     /**

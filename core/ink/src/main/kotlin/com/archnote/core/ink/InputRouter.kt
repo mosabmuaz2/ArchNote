@@ -190,6 +190,8 @@ class InputRouterState(
     private val activeStylusPointers = HashSet<PointerId>()
     private var activeHandlePointerId: PointerId? = null
     private var lastStylusUpTimeMs: Long = Long.MIN_VALUE
+    var isStylusHovering: Boolean = false
+        private set
     private val textTapDownPositions = HashMap<PointerId, Offset>()
 
     // Multi-touch tap & pinch-lift stability tracking
@@ -248,9 +250,27 @@ class InputRouterState(
     }
 
     fun isInStylusGraceWindow(nowMs: Long): Boolean {
-        if (activeStylusPointers.isNotEmpty()) return true
+        if (isStylusHovering || activeStylusPointers.isNotEmpty()) return true
         if (lastStylusUpTimeMs == Long.MIN_VALUE) return false
         return (nowMs - lastStylusUpTimeMs) in 0L..stylusGraceWindowMs
+    }
+
+    fun onStylusHoverEnter(nowMs: Long) {
+        isStylusHovering = true
+        multiFingerFilter.onStylusHoverEnter(nowMs)
+        pageSwipeController.onStylusHoverEnter(nowMs)
+    }
+
+    fun onStylusHoverMove(nowMs: Long) {
+        isStylusHovering = true
+        multiFingerFilter.onStylusHoverMove(nowMs)
+        pageSwipeController.onStylusHoverMove(nowMs)
+    }
+
+    fun onStylusHoverExit(nowMs: Long) {
+        isStylusHovering = false
+        multiFingerFilter.onStylusHoverExit(nowMs)
+        pageSwipeController.onStylusHoverExit(nowMs)
     }
 
     fun classifyNewPointer(
@@ -263,6 +283,8 @@ class InputRouterState(
         isTextTool: Boolean = false,
         isLaserTool: Boolean = false,
         isShapesTool: Boolean = false,
+        isWritingLockActive: Boolean = false,
+        allowTwoFingerPanInWritingLock: Boolean = false,
     ): PointerRoute {
         val isStylus = change.type == PointerType.Stylus
         val isEraserTip = change.type == PointerType.Eraser
@@ -287,7 +309,26 @@ class InputRouterState(
 
         // Finger / touch / mouse: NEVER falls through to wet ink!
         allowNextStylusBrush = false
-        if (isInStylusGraceWindow(nowMs)) {
+        val inCooldown = isInStylusGraceWindow(nowMs)
+        val touchMajorMm = extractTouchMajorMm(motionEvent, change)
+        val isCanceled = isMotionEventCanceled(motionEvent)
+
+        if (isWritingLockActive) {
+            return if (WritingLockPolicy.shouldTrackTouchInWritingLock(
+                    allowTwoFingerPanInWritingLock = allowTwoFingerPanInWritingLock,
+                    isStylusHovering = isStylusHovering,
+                    isInStylusCooldown = inCooldown,
+                    touchMajorMm = touchMajorMm,
+                    isCanceled = isCanceled,
+                )
+            ) {
+                PointerRoute.TOUCH_NAVIGATION
+            } else {
+                PointerRoute.IGNORED_PALM_OR_GRACE
+            }
+        }
+
+        if (inCooldown || isCanceled) {
             return PointerRoute.IGNORED_PALM_OR_GRACE
         }
 
@@ -315,6 +356,7 @@ class InputRouterState(
         val atRightBoundary: Boolean = true,
         val pageIndex: Int = 0,
         val pageCount: Int = 1,
+        val allowPullToAddPage: Boolean = true,
     )
 
     data class Callbacks(
@@ -351,6 +393,9 @@ class InputRouterState(
         val onTwoFingerTapUndo: () -> Unit,
         val onThreeFingerTapRedo: () -> Unit,
         val isMultiFingerTapUndoRedoEnabled: () -> Boolean = { true },
+        val isWritingLockActive: () -> Boolean = { false },
+        val isTwoFingerPanAllowedInWritingLock: () -> Boolean = { false },
+        val onCancelPanZoomVelocity: () -> Unit = {},
         val isHoldToSnapEnabled: () -> Boolean = { true },
         val onSnapPreview: (SnapPreview?) -> Unit = {},
         val onSnapHaptic: () -> Unit = {},
@@ -383,8 +428,28 @@ class InputRouterState(
     ) {
         val motionEvent = event.motionEvent
 
-        // Layer 1 Palm Rejection: track stylus hover enter/move/exit so multi-finger Undo/Redo
-        // is strictly locked out while the stylus hovers above the screen.
+        val isWritingLocked = callbacks.isWritingLockActive()
+        val allowTwoFingerPanInLock = callbacks.isTwoFingerPanAllowedInWritingLock()
+
+        fun cancelActiveTouchNavigation() {
+            if (activeNavTouchPositions.isNotEmpty() || pageSwipeController.isCapturingHorizontalSwipe) {
+                activeNavTouchPositions.clear()
+                activeNavTouchDownPositions.clear()
+                pinchOccurredInGesture = false
+                multiFingerFilter.resetGesture()
+                pageSwipeController.cancelGesture()
+                callbacks.onPageSwipeVisualUpdate(PageSwipeVisualState())
+                callbacks.onCancelPanZoomVelocity()
+                callbacks.onPanZoomEnd()
+            } else {
+                pageSwipeController.cancelGesture()
+                callbacks.onPageSwipeVisualUpdate(PageSwipeVisualState())
+                callbacks.onCancelPanZoomVelocity()
+            }
+        }
+
+        // Layer 1 Palm Rejection: track stylus hover enter/move/exit so touch pan/zoom,
+        // page-turn swipes, and multi-finger Undo/Redo are strictly locked out while stylus hovers.
         val hoverAction = motionEvent?.actionMasked
         val hasStylusHoverChange = event.changes.any {
             !it.pressed && !it.previousPressed && (it.type == PointerType.Stylus || it.type == PointerType.Eraser)
@@ -392,20 +457,17 @@ class InputRouterState(
         when {
             hoverAction == MotionEvent.ACTION_HOVER_ENTER ||
                 (event.type == PointerEventType.Enter && hasStylusHoverChange) -> {
-                multiFingerFilter.onStylusHoverEnter(nowMs)
-                pageSwipeController.onStylusHoverEnter(nowMs)
-                callbacks.onPageSwipeVisualUpdate(PageSwipeVisualState())
+                onStylusHoverEnter(nowMs)
+                cancelActiveTouchNavigation()
             }
             hoverAction == MotionEvent.ACTION_HOVER_MOVE ||
                 (event.type == PointerEventType.Move && hasStylusHoverChange) -> {
-                multiFingerFilter.onStylusHoverMove(nowMs)
-                pageSwipeController.onStylusHoverMove(nowMs)
-                callbacks.onPageSwipeVisualUpdate(PageSwipeVisualState())
+                onStylusHoverMove(nowMs)
+                cancelActiveTouchNavigation()
             }
             hoverAction == MotionEvent.ACTION_HOVER_EXIT ||
                 (event.type == PointerEventType.Exit && hasStylusHoverChange) -> {
-                multiFingerFilter.onStylusHoverExit(nowMs)
-                pageSwipeController.onStylusHoverExit(nowMs)
+                onStylusHoverExit(nowMs)
             }
         }
 
@@ -453,6 +515,8 @@ class InputRouterState(
                         isTextTool = callbacks.isTextTool(),
                         isLaserTool = callbacks.isLaserTool(),
                         isShapesTool = callbacks.isShapesTool(),
+                        isWritingLockActive = isWritingLocked,
+                        allowTwoFingerPanInWritingLock = allowTwoFingerPanInLock,
                     )
                 }
                 if (activeHandlePointerId == null &&
@@ -481,7 +545,7 @@ class InputRouterState(
                             activeRulerStateAtDrawStart = ruler
                             r = PointerRoute.STYLUS_RULER_DRAW
                         }
-                    } else if (r == PointerRoute.TOUCH_NAVIGATION && activeNavTouchPositions.isEmpty()) {
+                    } else if (r == PointerRoute.TOUCH_NAVIGATION && !isWritingLocked && activeNavTouchPositions.isEmpty()) {
                         val margin = if (activeRulerTouchPositions.isEmpty()) {
                             callbacks.rulerTouchMarginWorld()
                         } else {
@@ -505,13 +569,7 @@ class InputRouterState(
 
             // If stylus goes down while touches are panning, cancel touch navigation immediately
             if (stylusDownThisEvent && activeNavTouchPositions.isNotEmpty()) {
-                activeNavTouchPositions.clear()
-                activeNavTouchDownPositions.clear()
-                pinchOccurredInGesture = false
-                multiFingerFilter.resetGesture()
-                pageSwipeController.cancelGesture()
-                callbacks.onPageSwipeVisualUpdate(PageSwipeVisualState())
-                callbacks.onPanZoomEnd()
+                cancelActiveTouchNavigation()
             }
 
             when (route) {
@@ -853,6 +911,20 @@ class InputRouterState(
                     change.consume()
                     val touchMajorMm = extractTouchMajorMm(motionEvent, change)
                     val isCanceled = isMotionEventCanceled(motionEvent)
+                    val palmOrStylusCancel = WritingLockPolicy.shouldCancelActiveTouchNavigation(
+                        isStylusHovering = isStylusHovering,
+                        isInStylusCooldown = isInStylusGraceWindow(nowMs),
+                        touchMajorMm = touchMajorMm,
+                        isCanceled = isCanceled,
+                    )
+                    if (palmOrStylusCancel) {
+                        cancelActiveTouchNavigation()
+                        pointerRoutes[change.id] = PointerRoute.IGNORED_PALM_OR_GRACE
+                        if (isUp) {
+                            pointerRoutes.remove(change.id)
+                        }
+                        continue
+                    }
                     if (isNewDown) {
                         if (activeNavTouchPositions.isEmpty()) {
                             navGestureStartTimeMs = nowMs
@@ -863,18 +935,20 @@ class InputRouterState(
                         }
                         activeNavTouchPositions[change.id] = change.position
                         activeNavTouchDownPositions[change.id] = change.position
-                        multiFingerFilter.onPointerDown(
-                            pointerId = change.id,
-                            pointerType = change.type,
-                            position = change.position,
-                            nowMs = nowMs,
-                            touchMajorMm = touchMajorMm,
-                            isCanceled = isCanceled,
-                        )
+                        if (!isWritingLocked) {
+                            multiFingerFilter.onPointerDown(
+                                pointerId = change.id,
+                                pointerType = change.type,
+                                position = change.position,
+                                nowMs = nowMs,
+                                touchMajorMm = touchMajorMm,
+                                isCanceled = isCanceled,
+                            )
+                        }
                         if (activeNavTouchPositions.size > navMaxPointerCount) {
                             navMaxPointerCount = activeNavTouchPositions.size
                         }
-                        if (activeNavTouchPositions.size >= 2 || !callbacks.isHorizontalSwipeEnabled()) {
+                        if (isWritingLocked || activeNavTouchPositions.size >= 2 || !callbacks.isHorizontalSwipeEnabled()) {
                             if (activeNavTouchPositions.size >= 2) {
                                 pinchOccurredInGesture = true
                             }
@@ -893,14 +967,16 @@ class InputRouterState(
                         }
                     } else if (change.pressed) {
                         activeNavTouchPositions[change.id] = change.position
-                        multiFingerFilter.onPointerMove(
-                            pointerId = change.id,
-                            position = change.position,
-                            nowMs = nowMs,
-                            touchMajorMm = touchMajorMm,
-                            isCanceled = isCanceled,
-                        )
-                        if (activeNavTouchPositions.size == 1 && !pinchOccurredInGesture && callbacks.isHorizontalSwipeEnabled()) {
+                        if (!isWritingLocked) {
+                            multiFingerFilter.onPointerMove(
+                                pointerId = change.id,
+                                position = change.position,
+                                nowMs = nowMs,
+                                touchMajorMm = touchMajorMm,
+                                isCanceled = isCanceled,
+                            )
+                        }
+                        if (!isWritingLocked && activeNavTouchPositions.size == 1 && !pinchOccurredInGesture && callbacks.isHorizontalSwipeEnabled()) {
                             val ctx = callbacks.getPageSwipeContext()
                             val visual = pageSwipeController.onPointerMove(
                                 pointerId = change.id,
@@ -915,6 +991,7 @@ class InputRouterState(
                                 pageCount = ctx.pageCount,
                                 touchMajorMm = touchMajorMm,
                                 isCanceled = isCanceled,
+                                allowPullToAddPage = ctx.allowPullToAddPage,
                             )
                             callbacks.onPageSwipeVisualUpdate(visual)
                         }
@@ -933,15 +1010,19 @@ class InputRouterState(
                         activeNavTouchPositions.remove(change.id)
                         activeNavTouchDownPositions.remove(change.id)
                         pointerRoutes.remove(change.id)
-                        val multiFingerAction = multiFingerFilter.onPointerUp(
-                            pointerId = change.id,
-                            position = upPos,
-                            nowMs = nowMs,
-                            touchMajorMm = touchMajorMm,
-                            isCanceled = isCanceled,
-                            enabled = callbacks.isMultiFingerTapUndoRedoEnabled(),
-                        )
-                        val swipeAction = if (countBeforeRemove == 1 && !pinchOccurredInGesture && callbacks.isHorizontalSwipeEnabled()) {
+                        val multiFingerAction = if (isWritingLocked) {
+                            MultiFingerTapAction.NONE
+                        } else {
+                            multiFingerFilter.onPointerUp(
+                                pointerId = change.id,
+                                position = upPos,
+                                nowMs = nowMs,
+                                touchMajorMm = touchMajorMm,
+                                isCanceled = isCanceled,
+                                enabled = callbacks.isMultiFingerTapUndoRedoEnabled(),
+                            )
+                        }
+                        val swipeAction = if (!isWritingLocked && countBeforeRemove == 1 && !pinchOccurredInGesture && callbacks.isHorizontalSwipeEnabled()) {
                             val ctx = callbacks.getPageSwipeContext()
                             pageSwipeController.onPointerUp(
                                 pointerId = change.id,
@@ -954,6 +1035,7 @@ class InputRouterState(
                                 pageCount = ctx.pageCount,
                                 touchMajorMm = touchMajorMm,
                                 isCanceled = isCanceled,
+                                allowPullToAddPage = ctx.allowPullToAddPage,
                             )
                         } else {
                             pageSwipeController.cancelGesture()
@@ -971,32 +1053,34 @@ class InputRouterState(
                         if (activeNavTouchPositions.isEmpty()) {
                             pinchOccurredInGesture = false
                             callbacks.onPanZoomEnd()
-                            when {
-                                swipeAction != PageSwipeAction.NONE -> {
-                                    callbacks.onPageSwipeAction(swipeAction)
-                                }
-                                multiFingerAction == MultiFingerTapAction.TWO_FINGER_UNDO -> {
-                                    callbacks.onTwoFingerTapUndo()
-                                }
-                                multiFingerAction == MultiFingerTapAction.THREE_FINGER_REDO -> {
-                                    callbacks.onThreeFingerTapRedo()
-                                }
-                                else -> {
-                                    val duration = nowMs - navGestureStartTimeMs
-                                    if (!navMovedBeyondSlop && duration < TAP_MAX_DURATION_MS && navMaxPointerCount == 1) {
-                                        val isDoubleTap =
-                                            (nowMs - lastSingleTapUpTimeMs) < DOUBLE_TAP_WINDOW_MS &&
-                                                hypot(
-                                                    (upPos.x - lastSingleTapPos.x).toDouble(),
-                                                    (upPos.y - lastSingleTapPos.y).toDouble(),
-                                                ) < touchSlopPx * 2.5f
-                                        if (isDoubleTap) {
-                                            lastSingleTapUpTimeMs = Long.MIN_VALUE
-                                            callbacks.onDoubleFingerTap()
-                                        } else {
-                                            lastSingleTapUpTimeMs = nowMs
-                                            lastSingleTapPos = upPos
-                                            callbacks.onSingleFingerTap(upPos)
+                            if (!isWritingLocked) {
+                                when {
+                                    swipeAction != PageSwipeAction.NONE -> {
+                                        callbacks.onPageSwipeAction(swipeAction)
+                                    }
+                                    multiFingerAction == MultiFingerTapAction.TWO_FINGER_UNDO -> {
+                                        callbacks.onTwoFingerTapUndo()
+                                    }
+                                    multiFingerAction == MultiFingerTapAction.THREE_FINGER_REDO -> {
+                                        callbacks.onThreeFingerTapRedo()
+                                    }
+                                    else -> {
+                                        val duration = nowMs - navGestureStartTimeMs
+                                        if (!navMovedBeyondSlop && duration < TAP_MAX_DURATION_MS && navMaxPointerCount == 1) {
+                                            val isDoubleTap =
+                                                (nowMs - lastSingleTapUpTimeMs) < DOUBLE_TAP_WINDOW_MS &&
+                                                    hypot(
+                                                        (upPos.x - lastSingleTapPos.x).toDouble(),
+                                                        (upPos.y - lastSingleTapPos.y).toDouble(),
+                                                    ) < touchSlopPx * 2.5f
+                                            if (isDoubleTap) {
+                                                lastSingleTapUpTimeMs = Long.MIN_VALUE
+                                                callbacks.onDoubleFingerTap()
+                                            } else {
+                                                lastSingleTapUpTimeMs = nowMs
+                                                lastSingleTapPos = upPos
+                                                callbacks.onSingleFingerTap(upPos)
+                                            }
                                         }
                                     }
                                 }
@@ -1015,13 +1099,19 @@ class InputRouterState(
         // Compute focal-point pan & pinch delta ONLY when active pointer count stayed constant
         // (pointer count transitions NEVER cause centroid-jump pan spikes!).
         val currentNavCount = activeNavTouchPositions.size
-        val pointerCountStable = currentNavCount == prevNavCount
         val singleFingerAfterPinchBlocked =
             currentNavCount == 1 && (pinchOccurredInGesture || nowMs < panSuppressedUntilMs)
+        val allowPanZoomThisFrame = WritingLockPolicy.shouldApplyPanZoom(
+            isWritingLockActive = isWritingLocked,
+            allowTwoFingerPanInWritingLock = allowTwoFingerPanInLock,
+            activeTouchCount = currentNavCount,
+            prevTouchCount = prevNavCount,
+            isStylusHovering = isStylusHovering,
+            isInStylusCooldown = isInStylusGraceWindow(nowMs),
+        )
 
         if (anyNavActiveBefore &&
-            currentNavCount > 0 &&
-            pointerCountStable &&
+            allowPanZoomThisFrame &&
             !singleFingerAfterPinchBlocked &&
             !stylusDownThisEvent &&
             !pageSwipeController.isCapturingHorizontalSwipe

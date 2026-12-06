@@ -420,6 +420,7 @@ data class AppSettings(
     val strokeStabilization: Int = 35,
     val scribbleToEraseEnabled: Boolean = true,
     val multiFingerTapUndoRedoEnabled: Boolean = true,
+    val allowTwoFingerPanInWritingLock: Boolean = false,
     val autoMathSolverEnabled: Boolean = true,
     val mathAngleMode: MathAngleMode = MathAngleMode.DEG,
     val mathAnswerInsertMode: MathAnswerInsertMode = MathAnswerInsertMode.INSERT_AUTOMATICALLY,

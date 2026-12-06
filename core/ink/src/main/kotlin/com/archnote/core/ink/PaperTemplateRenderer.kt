@@ -3,6 +3,7 @@ package com.archnote.core.ink
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import com.archnote.core.designsystem.PaperPalette
@@ -530,8 +531,9 @@ object PaperTemplateRenderer {
             }
         }
 
-        // Subtle crisp divider separating original PDF slide from writing margin
+        // Subtle dashed divider separating original PDF slide from writing margin
         val dividerStrokePx = (1.1f * density).coerceAtLeast(1.25f)
+        val dividerDash = PathEffect.dashPathEffect(floatArrayOf(5f * density, 4f * density), 0f)
         if (hasRight) {
             val sx = panX + slideWidthUnits * scale
             if (sx in 0f..size.width) {
@@ -540,6 +542,7 @@ object PaperTemplateRenderer {
                     start = Offset(sx, panY.coerceAtLeast(0f)),
                     end = Offset(sx, (panY + totalHeightUnits * scale).coerceAtMost(size.height)),
                     strokeWidth = dividerStrokePx,
+                    pathEffect = dividerDash,
                 )
             }
         } else if (hasBottom) {
@@ -550,6 +553,7 @@ object PaperTemplateRenderer {
                     start = Offset(panX.coerceAtLeast(0f), sy),
                     end = Offset((panX + totalWidthUnits * scale).coerceAtMost(size.width), sy),
                     strokeWidth = dividerStrokePx,
+                    pathEffect = dividerDash,
                 )
             }
         }

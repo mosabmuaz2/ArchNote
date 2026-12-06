@@ -168,6 +168,7 @@ class PageSwipeController(
         pageCount: Int,
         touchMajorMm: Float = 0f,
         isCanceled: Boolean = false,
+        allowPullToAddPage: Boolean = true,
     ): PageSwipeVisualState {
         if (pointerId != activeTouchId || axis == GestureAxis.INVALIDATED) {
             return visualState
@@ -210,9 +211,10 @@ class PageSwipeController(
             }
 
             val commitThresholdPx = safeViewportW * FIT_ZOOM_COMMIT_FRACTION
-            val direction = resolveDirection(totalDx, pageIndex, pageCount)
+            val direction = resolveDirection(totalDx, pageIndex, pageCount, allowPullToAddPage)
             val visualOffset = when {
                 totalDx > 0f && pageIndex <= 0 -> totalDx * FIRST_PAGE_RESISTANCE
+                totalDx < 0f && pageIndex >= pageCount - 1 && !allowPullToAddPage -> totalDx * FIRST_PAGE_RESISTANCE
                 direction == PageSwipeDirection.TO_ADD_PAGE -> totalDx * ADD_PAGE_RESISTANCE
                 else -> totalDx
             }
@@ -266,7 +268,7 @@ class PageSwipeController(
             }
 
             val overscrollThresholdPx = safeViewportW * ZOOMED_OVERSCROLL_COMMIT_FRACTION
-            val direction = resolveDirection(zoomedOverscrollPx, pageIndex, pageCount)
+            val direction = resolveDirection(zoomedOverscrollPx, pageIndex, pageCount, allowPullToAddPage)
             val progress = (abs(zoomedOverscrollPx) / overscrollThresholdPx).coerceIn(0f, 1.5f)
             val isArmed = direction != PageSwipeDirection.NONE && abs(zoomedOverscrollPx) >= overscrollThresholdPx
             visualState = PageSwipeVisualState(
@@ -291,6 +293,7 @@ class PageSwipeController(
         pageCount: Int,
         touchMajorMm: Float = 0f,
         isCanceled: Boolean = false,
+        allowPullToAddPage: Boolean = true,
     ): PageSwipeAction {
         if (pointerId != activeTouchId || axis == GestureAxis.INVALIDATED) {
             cancelGesture()
@@ -313,7 +316,11 @@ class PageSwipeController(
 
             when {
                 totalDx <= -commitThresholdPx || isFlingLeft -> {
-                    if (pageIndex < pageCount - 1) PageSwipeAction.NEXT_PAGE else PageSwipeAction.ADD_NEW_PAGE
+                    when {
+                        pageIndex < pageCount - 1 -> PageSwipeAction.NEXT_PAGE
+                        allowPullToAddPage -> PageSwipeAction.ADD_NEW_PAGE
+                        else -> PageSwipeAction.NONE
+                    }
                 }
                 totalDx >= commitThresholdPx || isFlingRight -> {
                     if (pageIndex > 0) PageSwipeAction.PREVIOUS_PAGE else PageSwipeAction.NONE
@@ -324,7 +331,11 @@ class PageSwipeController(
             val overscrollThresholdPx = safeViewportW * ZOOMED_OVERSCROLL_COMMIT_FRACTION
             when {
                 zoomedOverscrollPx <= -overscrollThresholdPx -> {
-                    if (pageIndex < pageCount - 1) PageSwipeAction.NEXT_PAGE else PageSwipeAction.ADD_NEW_PAGE
+                    when {
+                        pageIndex < pageCount - 1 -> PageSwipeAction.NEXT_PAGE
+                        allowPullToAddPage -> PageSwipeAction.ADD_NEW_PAGE
+                        else -> PageSwipeAction.NONE
+                    }
                 }
                 zoomedOverscrollPx >= overscrollThresholdPx -> {
                     if (pageIndex > 0) PageSwipeAction.PREVIOUS_PAGE else PageSwipeAction.NONE
@@ -344,9 +355,14 @@ class PageSwipeController(
         return action
     }
 
-    private fun resolveDirection(dx: Float, pageIndex: Int, pageCount: Int): PageSwipeDirection = when {
+    private fun resolveDirection(
+        dx: Float,
+        pageIndex: Int,
+        pageCount: Int,
+        allowPullToAddPage: Boolean = true,
+    ): PageSwipeDirection = when {
         dx < 0f && pageIndex < pageCount - 1 -> PageSwipeDirection.TO_NEXT
-        dx < 0f && pageIndex >= pageCount - 1 -> PageSwipeDirection.TO_ADD_PAGE
+        dx < 0f && pageIndex >= pageCount - 1 && allowPullToAddPage -> PageSwipeDirection.TO_ADD_PAGE
         dx > 0f && pageIndex > 0 -> PageSwipeDirection.TO_PREVIOUS
         else -> PageSwipeDirection.NONE
     }
@@ -362,7 +378,7 @@ class PageSwipeController(
         const val FIRST_PAGE_RESISTANCE = 0.22f
         const val ADD_PAGE_RESISTANCE = 0.45f
         const val ZOOMED_OVERSCROLL_RESISTANCE = 0.35f
-        const val MAX_PALM_TOUCH_MAJOR_MM = 18f
+        const val MAX_PALM_TOUCH_MAJOR_MM = 15f
 
         fun isZoomedIn(zoom: Float, fitZoom: Float): Boolean {
             val base = fitZoom.coerceAtLeast(0.1f)

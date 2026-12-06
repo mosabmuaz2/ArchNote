@@ -7,18 +7,23 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import androidx.compose.runtime.Immutable
-import com.archnote.core.model.PdfPageLayoutMath
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -58,23 +63,74 @@ data class PdfHighDpiTile(
 }
 
 /**
+ * Pure, JVM-testable serialized PDF page render queue guarded by a single [Mutex] on a
+ * single-parallelism dispatcher. Guarantees `openPage -> render -> close` can NEVER overlap
+ * concurrently (preventing `IllegalStateException` in Android's `PdfRenderer`) and increments
+ * an observable revision counter every time a page finishes rendering.
+ */
+class SerializedPdfRenderQueue<T : Any>(
+    dispatcher: CoroutineDispatcher,
+    private val renderPage: suspend (pdfPath: String, pageIndex: Int) -> T?,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val renderMutex = Mutex()
+    private val cache = ConcurrentHashMap<String, T>()
+    private val inFlight = ConcurrentHashMap.newKeySet<String>()
+
+    private val _revision = MutableStateFlow(0L)
+    val revision: StateFlow<Long> = _revision.asStateFlow()
+
+    fun getCached(pdfPath: String, pageIndex: Int): T? = cache[key(pdfPath, pageIndex)]
+
+    fun request(pdfPath: String, pageIndex: Int): Job? {
+        if (pdfPath.isBlank() || pageIndex < 0) return null
+        val k = key(pdfPath, pageIndex)
+        if (cache.containsKey(k)) return null
+        if (!inFlight.add(k)) return null
+        return scope.launch {
+            try {
+                val rendered = renderMutex.withLock {
+                    cache[k]?.let { return@withLock it }
+                    renderPage(pdfPath, pageIndex)
+                }
+                if (rendered != null) {
+                    cache[k] = rendered
+                    _revision.value = _revision.value + 1L
+                }
+            } finally {
+                inFlight.remove(k)
+            }
+        }
+    }
+
+    fun clear() {
+        cache.clear()
+        inFlight.clear()
+    }
+
+    private fun key(pdfPath: String, pageIndex: Int): String = "$pdfPath#$pageIndex"
+}
+
+/**
  * Zoom-Adaptive High-Res PDF Page Renderer (Phase 5B).
  *
- * - Runs all `android.graphics.pdf.PdfRenderer` calls on a dedicated serialized single-thread dispatcher
- *   (`PdfRenderer` is strictly single-threaded per document).
- * - Maintains a memory-capped LRU cache for fast fit-width base bitmaps AND a high-DPI viewport tile
- *   renderer triggered whenever `zoom > HIGH_DPI_ZOOM_THRESHOLD (1.35f)` so fine lecture text and
- *   engineering diagrams remain razor-sharp up to `500%` zoom without OOM.
- * - Exposes [version] (`StateFlow<Long>`) so `DrawingSurface` invalidates in draw-phase with zero
- *   recomposition overhead.
+ * - Guards ALL Android `PdfRenderer` `openPage -> render -> close` calls with a single [Mutex]
+ *   on `Dispatchers.IO.limitedParallelism(1)`, reusing one open `PdfRenderer` per asset path safely
+ *   so concurrent opens never throw `IllegalStateException`.
+ * - Always clears every target bitmap with `bitmap.eraseColor(Color.WHITE)` before `pdfPage.render(...)`.
+ * - Stores rendered page bitmaps / zoom tiles alongside an observable Compose state revision counter
+ *   ([revision] & [version]) so `DrawingSurface` ALWAYS redraws the instant any page finishes rendering.
  */
+@Stable
 class PdfPageRenderer {
 
-    private val rendererDispatcher = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "ArchNote-PdfPageRenderer").apply { isDaemon = true }
-    }.asCoroutineDispatcher()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val rendererDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     private val scope = CoroutineScope(SupervisorJob() + rendererDispatcher)
+
+    // Single Mutex guarding every PdfRenderer open/render/close operation across all jobs
+    private val renderMutex = Mutex()
 
     private val maxCacheBytes: Int = min(
         (Runtime.getRuntime().maxMemory() / 10L).toInt().coerceAtLeast(16 * 1024 * 1024),
@@ -87,8 +143,7 @@ class PdfPageRenderer {
 
     private val inFlightBaseKeys = ConcurrentHashMap.newKeySet<String>()
 
-    @Volatile
-    private var latestTile: PdfHighDpiTile? = null
+    private val _latestTileState = mutableStateOf<PdfHighDpiTile?>(null)
     private var activeTileJob: Job? = null
 
     private data class OpenDocument(
@@ -101,11 +156,22 @@ class PdfPageRenderer {
         }
     }
 
-    // Accessed strictly on rendererDispatcher
+    // Accessed strictly while holding renderMutex on rendererDispatcher
     private val openDocuments = LinkedHashMap<String, OpenDocument>(4, 0.75f, true)
 
     private val _version = MutableStateFlow(0L)
     val version: StateFlow<Long> = _version.asStateFlow()
+
+    private val _revisionState = mutableLongStateOf(0L)
+    /** Observable Compose state revision counter read in DrawingSurface's draw scope. */
+    val revision: Long
+        get() = _revisionState.longValue
+
+    private fun bumpRevision() {
+        val next = _version.value + 1L
+        _version.value = next
+        _revisionState.longValue = next
+    }
 
     /**
      * Synchronously returns the cached base bitmap for `(pdfPath, pageIndex)`, or `null` if not yet rendered.
@@ -119,7 +185,7 @@ class PdfPageRenderer {
      * Returns the latest high-DPI viewport tile if it belongs to `(pdfPath, pageIndex)` and is valid.
      */
     fun getActiveHighDpiTile(pdfPath: String, pageIndex: Int): PdfHighDpiTile? {
-        val tile = latestTile ?: return null
+        val tile = _latestTileState.value ?: return null
         if (tile.pdfPath != pdfPath || tile.pageIndex != pageIndex || tile.bitmap.isRecycled) return null
         return tile
     }
@@ -140,24 +206,34 @@ class PdfPageRenderer {
 
         scope.launch {
             try {
-                val doc = getOrOpenDocument(pdfPath) ?: return@launch
-                if (pageIndex >= doc.renderer.pageCount) return@launch
-                val bmp = doc.renderer.openPage(pageIndex).use { page ->
-                    val pageW = page.width.coerceAtLeast(1)
-                    val pageH = page.height.coerceAtLeast(1)
-                    val longEdge = max(pageW, pageH).toFloat()
-                    val scale = (maxEdgePx.toFloat() / longEdge).coerceIn(0.5f, 3.0f)
-                    val targetW = (pageW * scale).roundToInt().coerceIn(64, maxEdgePx)
-                    val targetH = (pageH * scale).roundToInt().coerceIn(64, maxEdgePx)
-                    val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                    bitmap.eraseColor(Color.WHITE)
-                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    bitmap
+                val bmp = renderMutex.withLock {
+                    val cached = baseBitmapCache.get(key)
+                    if (cached != null && !cached.isRecycled) return@withLock cached
+
+                    val doc = getOrOpenDocumentLocked(pdfPath) ?: return@withLock null
+                    if (pageIndex >= doc.renderer.pageCount) return@withLock null
+                    doc.renderer.openPage(pageIndex).use { page ->
+                        val pageW = page.width.coerceAtLeast(1)
+                        val pageH = page.height.coerceAtLeast(1)
+                        val longEdge = max(pageW, pageH).toFloat()
+                        val scale = (maxEdgePx.toFloat() / longEdge).coerceIn(0.5f, 3.0f)
+                        val targetW = (pageW * scale).roundToInt().coerceIn(64, maxEdgePx)
+                        val targetH = (pageH * scale).roundToInt().coerceIn(64, maxEdgePx)
+                        val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                        bitmap.eraseColor(Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bitmap
+                    }
                 }
-                baseBitmapCache.put(key, bmp)
-                _version.value = _version.value + 1L
+                if (bmp != null) {
+                    baseBitmapCache.put(key, bmp)
+                    bumpRevision()
+                }
             } catch (_: Throwable) {
-                // Corrupt or missing PDF file — leave blank white slide safely
+                // Corrupt, closed, or missing PDF file — reopen cleanly on next request
+                renderMutex.withLock {
+                    openDocuments.remove(pdfPath)?.closeQuietly()
+                }
             } finally {
                 inFlightBaseKeys.remove(key)
             }
@@ -181,9 +257,9 @@ class PdfPageRenderer {
         scalePxPerUnit: Float,
     ) {
         if (pdfPath.isBlank() || pageIndex < 0 || zoom <= HIGH_DPI_ZOOM_THRESHOLD) {
-            if (zoom <= HIGH_DPI_ZOOM_THRESHOLD && latestTile != null) {
-                latestTile = null
-                _version.value = _version.value + 1L
+            if (zoom <= HIGH_DPI_ZOOM_THRESHOLD && _latestTileState.value != null) {
+                _latestTileState.value = null
+                bumpRevision()
             }
             return
         }
@@ -196,7 +272,7 @@ class PdfPageRenderer {
         if (clampedR - clampedL < 4f || clampedB - clampedT < 4f) return
 
         // Skip re-render if existing tile already covers the visible region at matching DPI
-        val current = latestTile
+        val current = _latestTileState.value
         if (current != null &&
             current.pdfPath == pdfPath &&
             current.pageIndex == pageIndex &&
@@ -216,9 +292,6 @@ class PdfPageRenderer {
         activeTileJob?.cancel()
         activeTileJob = scope.launch {
             try {
-                val doc = getOrOpenDocument(pdfPath) ?: return@launch
-                if (pageIndex >= doc.renderer.pageCount) return@launch
-
                 val regionWUnits = (reqR - reqL).coerceAtLeast(1f)
                 val regionHUnits = (reqB - reqT).coerceAtLeast(1f)
 
@@ -233,33 +306,38 @@ class PdfPageRenderer {
                 val tileW = floor(desiredW * capRatio).toInt().coerceIn(64, MAX_TILE_DIM_PX)
                 val tileH = floor(desiredH * capRatio).toInt().coerceIn(64, MAX_TILE_DIM_PX)
 
-                val renderedBitmap = doc.renderer.openPage(pageIndex).use { page ->
-                    val pdfPageW = page.width.toFloat().coerceAtLeast(1f)
-                    val pdfPageH = page.height.toFloat().coerceAtLeast(1f)
+                val renderedBitmap = renderMutex.withLock {
+                    val doc = getOrOpenDocumentLocked(pdfPath) ?: return@withLock null
+                    if (pageIndex >= doc.renderer.pageCount) return@withLock null
 
-                    // Map normalized slide world coordinates into PDF page pixel coordinates
-                    val normL = (reqL / slideWidthUnits).coerceIn(0f, 1f)
-                    val normT = (reqT / slideHeightUnits).coerceIn(0f, 1f)
-                    val normR = (reqR / slideWidthUnits).coerceIn(normL + 1e-4f, 1f)
-                    val normB = (reqB / slideHeightUnits).coerceIn(normT + 1e-4f, 1f)
+                    doc.renderer.openPage(pageIndex).use { page ->
+                        val pdfPageW = page.width.toFloat().coerceAtLeast(1f)
+                        val pdfPageH = page.height.toFloat().coerceAtLeast(1f)
 
-                    val srcLeft = normL * pdfPageW
-                    val srcTop = normT * pdfPageH
-                    val srcW = ((normR - normL) * pdfPageW).coerceAtLeast(1f)
-                    val srcH = ((normB - normT) * pdfPageH).coerceAtLeast(1f)
+                        // Map normalized slide world coordinates into PDF page pixel coordinates
+                        val normL = (reqL / slideWidthUnits).coerceIn(0f, 1f)
+                        val normT = (reqT / slideHeightUnits).coerceIn(0f, 1f)
+                        val normR = (reqR / slideWidthUnits).coerceIn(normL + 1e-4f, 1f)
+                        val normB = (reqB / slideHeightUnits).coerceIn(normT + 1e-4f, 1f)
 
-                    val matrix = Matrix().apply {
-                        setTranslate(-srcLeft, -srcTop)
-                        postScale(tileW.toFloat() / srcW, tileH.toFloat() / srcH)
+                        val srcLeft = normL * pdfPageW
+                        val srcTop = normT * pdfPageH
+                        val srcW = ((normR - normL) * pdfPageW).coerceAtLeast(1f)
+                        val srcH = ((normB - normT) * pdfPageH).coerceAtLeast(1f)
+
+                        val matrix = Matrix().apply {
+                            setTranslate(-srcLeft, -srcTop)
+                            postScale(tileW.toFloat() / srcW, tileH.toFloat() / srcH)
+                        }
+
+                        val bmp = Bitmap.createBitmap(tileW, tileH, Bitmap.Config.ARGB_8888)
+                        bmp.eraseColor(Color.WHITE)
+                        page.render(bmp, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bmp
                     }
+                } ?: return@launch
 
-                    val bmp = Bitmap.createBitmap(tileW, tileH, Bitmap.Config.ARGB_8888)
-                    bmp.eraseColor(Color.WHITE)
-                    page.render(bmp, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    bmp
-                }
-
-                latestTile = PdfHighDpiTile(
+                _latestTileState.value = PdfHighDpiTile(
                     pdfPath = pdfPath,
                     pageIndex = pageIndex,
                     bitmap = renderedBitmap,
@@ -269,7 +347,7 @@ class PdfPageRenderer {
                     worldBottom = reqB,
                     renderedScalePxPerUnit = tileW.toFloat() / regionWUnits,
                 )
-                _version.value = _version.value + 1L
+                bumpRevision()
             } catch (_: Throwable) {
                 // Ignore cancelled / IO errors cleanly
             }
@@ -278,14 +356,16 @@ class PdfPageRenderer {
 
     fun clear() {
         baseBitmapCache.evictAll()
-        latestTile = null
+        _latestTileState.value = null
         scope.launch {
-            openDocuments.values.forEach { it.closeQuietly() }
-            openDocuments.clear()
+            renderMutex.withLock {
+                openDocuments.values.forEach { it.closeQuietly() }
+                openDocuments.clear()
+            }
         }
     }
 
-    private fun getOrOpenDocument(pdfPath: String): OpenDocument? {
+    private fun getOrOpenDocumentLocked(pdfPath: String): OpenDocument? {
         openDocuments[pdfPath]?.let { return it }
         val file = File(pdfPath)
         if (!file.exists() || !file.isFile) return null

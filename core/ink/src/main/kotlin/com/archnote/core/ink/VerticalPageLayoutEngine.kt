@@ -16,6 +16,11 @@ data class VerticalPageSpec(
     val pageIndex: Int,
     val widthUnits: Float = WorldUnits.A4_WIDTH_UNITS,
     val heightUnits: Float = WorldUnits.A4_HEIGHT_UNITS,
+    val pdfAbsolutePath: String? = null,
+    val pdfPageIndex: Int? = null,
+    val pdfSlideWidthUnits: Float = widthUnits,
+    val pdfSlideHeightUnits: Float = heightUnits,
+    val rotationDegrees: Int = 0,
 )
 
 /**
@@ -31,6 +36,11 @@ data class VerticalPageFrame(
     val topUnits: Float,
     val widthUnits: Float,
     val heightUnits: Float,
+    val pdfAbsolutePath: String? = null,
+    val pdfPageIndex: Int? = null,
+    val pdfSlideWidthUnits: Float = widthUnits,
+    val pdfSlideHeightUnits: Float = heightUnits,
+    val rotationDegrees: Int = 0,
 ) {
     val rightUnits: Float get() = leftUnits + widthUnits
     val bottomUnits: Float get() = topUnits + heightUnits
@@ -68,6 +78,21 @@ data class VerticalStackLayout(
     val pageCount: Int get() = frames.size
 
     fun frameAt(pageIndex: Int): VerticalPageFrame? = frames.getOrNull(pageIndex)
+
+    fun indexOfPageId(pageId: String): Int = frames.indexOfFirst { it.pageId == pageId }
+
+    fun frameForPageId(pageId: String): VerticalPageFrame? = frames.firstOrNull { it.pageId == pageId }
+
+    fun pageViewportTransformForPageId(
+        pageId: String,
+        panX: Float,
+        panY: Float,
+        pxPerUnit: Float,
+        zoom: Float,
+    ): PageViewportTransform? {
+        val idx = indexOfPageId(pageId)
+        return if (idx >= 0) pageViewportTransform(idx, panX, panY, pxPerUnit, zoom) else null
+    }
 
     /**
      * Derives the exact 1:1 local [PageViewportTransform] for [pageIndex] given the stack's
@@ -310,6 +335,11 @@ data class VerticalStackLayout(
                         topUnits = cursorY,
                         widthUnits = w,
                         heightUnits = h,
+                        pdfAbsolutePath = p.pdfAbsolutePath,
+                        pdfPageIndex = p.pdfPageIndex,
+                        pdfSlideWidthUnits = p.pdfSlideWidthUnits.coerceAtLeast(1f),
+                        pdfSlideHeightUnits = p.pdfSlideHeightUnits.coerceAtLeast(1f),
+                        rotationDegrees = p.rotationDegrees,
                     ),
                 )
                 cursorY += h

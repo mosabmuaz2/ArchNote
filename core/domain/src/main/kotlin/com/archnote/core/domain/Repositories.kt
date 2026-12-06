@@ -61,6 +61,13 @@ interface NotebookRepository {
         marginBottomUnits: Float,
         template: TemplateType,
     )
+    suspend fun updatePagePdfDimensions(
+        pageId: String,
+        widthUnits: Float,
+        heightUnits: Float,
+        marginRightUnits: Float,
+        marginBottomUnits: Float,
+    )
     suspend fun updatePageBookmarked(pageId: String, isBookmarked: Boolean)
     suspend fun updatePageRotation(pageId: String, rotationDegrees: Int)
     suspend fun insertPageAtPosition(page: Page)
@@ -94,6 +101,7 @@ interface SettingsRepository {
     suspend fun setStrokeStabilization(percent: Int)
     suspend fun setScribbleToErase(enabled: Boolean)
     suspend fun setMultiFingerTapUndoRedoEnabled(enabled: Boolean)
+    suspend fun setAllowTwoFingerPanInWritingLock(enabled: Boolean)
     suspend fun setAutoMathSolverEnabled(enabled: Boolean)
     suspend fun setMathAngleMode(mode: MathAngleMode)
     suspend fun setMathAnswerInsertMode(mode: MathAnswerInsertMode)
@@ -174,4 +182,5 @@ interface PdfRepository {
         onProgress: (PdfExportProgress) -> Unit = {},
     ): Result<Int>
     fun resolvePdfAbsolutePath(pdfAssetPath: String?): String?
+    suspend fun readPageDimensionsWorldUnits(pdfAbsolutePath: String): List<Pair<Float, Float>>
 }

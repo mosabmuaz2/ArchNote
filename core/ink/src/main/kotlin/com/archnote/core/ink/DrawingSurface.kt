@@ -1,5 +1,7 @@
 package com.archnote.core.ink
 
+import android.graphics.ColorMatrix as AndroidColorMatrix
+import android.graphics.ColorMatrixColorFilter as AndroidColorMatrixColorFilter
 import android.graphics.DashPathEffect as AndroidDashPathEffect
 import android.graphics.Matrix as AndroidMatrix
 import android.graphics.Paint as AndroidPaint
@@ -325,6 +327,9 @@ fun DrawingSurface(
     onTwoFingerTapUndo: () -> Unit,
     onThreeFingerTapRedo: () -> Unit,
     isMultiFingerTapUndoRedoEnabled: Boolean = true,
+    allowPullToAddPage: Boolean = true,
+    isWritingLockActive: Boolean = false,
+    allowTwoFingerPanInWritingLock: Boolean = false,
     pageIndex: Int = 0,
     pageCount: Int = 1,
     onSwipePreviousPage: () -> Unit = {},
@@ -343,6 +348,20 @@ fun DrawingSurface(
     val pdfCacheGen = pdfCacheGenState?.value ?: 0L
     val pdfBitmapPaint = remember {
         AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
+    }
+    val pdfDarkInvertPaint = remember {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = AndroidColorMatrixColorFilter(
+                AndroidColorMatrix(
+                    floatArrayOf(
+                        -0.88f, 0f, 0f, 0f, 240f,
+                        0f, -0.88f, 0f, 0f, 242f,
+                        0f, 0f, -0.88f, 0f, 245f,
+                        0f, 0f, 0f, 1f, 0f,
+                    ),
+                ),
+            )
+        }
     }
     val pdfDestRect = remember { AndroidRectF() }
 
@@ -502,6 +521,10 @@ fun DrawingSurface(
     val latestOnUndo by rememberUpdatedState(onTwoFingerTapUndo)
     val latestOnRedo by rememberUpdatedState(onThreeFingerTapRedo)
     val latestMultiFingerUndoRedoEnabled by rememberUpdatedState(isMultiFingerTapUndoRedoEnabled)
+    val latestAllowPullToAddPage by rememberUpdatedState(allowPullToAddPage)
+    val latestIsWritingLockActive by rememberUpdatedState(isWritingLockActive)
+    val latestAllowTwoFingerPanInWritingLock by rememberUpdatedState(allowTwoFingerPanInWritingLock)
+    val latestPageId by rememberUpdatedState(pageId)
     val latestPageIndex by rememberUpdatedState(pageIndex)
     val latestPageCount by rememberUpdatedState(pageCount)
     val latestOnSwipePrev by rememberUpdatedState(onSwipePreviousPage)
@@ -552,6 +575,13 @@ fun DrawingSurface(
         fun activePageTransform(): PageViewportTransform {
             val vLayout = latestVerticalLayout
             if (latestScrollingDirection == ScrollingDirection.VERTICAL && vLayout != null && vLayout.pageCount > 0) {
+                vLayout.pageViewportTransformForPageId(
+                    pageId = latestPageId,
+                    panX = cameraState.panX,
+                    panY = cameraState.panY,
+                    pxPerUnit = cameraState.pxPerUnit,
+                    zoom = cameraState.zoom,
+                )?.let { return it }
                 val idx = latestPageIndex.coerceIn(0, vLayout.pageCount - 1)
                 vLayout.pageViewportTransform(idx, cameraState.panX, cameraState.panY, cameraState.pxPerUnit, cameraState.zoom)
                     ?.let { return it }
@@ -640,6 +670,7 @@ fun DrawingSurface(
             cameraState.settledVersion,
             cameraState.pxPerUnit,
             isVerticalMode,
+            pageId,
             pageIndex,
             verticalStackLayout,
         ) {
@@ -664,11 +695,13 @@ fun DrawingSurface(
 
             // Helper to draw non-active visible pages in Continuous Vertical mode using each page's 1:1 transform
             if (isVerticalMode && verticalStackLayout != null) {
+                @Suppress("UNUSED_VARIABLE")
+                val pdfRevTickV = pdfPageRenderer?.revision ?: 0L
                 val visRange = verticalStackLayout.visiblePageRange(size.height, scale, panY)
                 val nativeCanvasV = drawContext.canvas.nativeCanvas
                 for (vIdx in visRange) {
-                    if (vIdx == pageIndex) continue
                     val vFrame = verticalStackLayout.frameAt(vIdx) ?: continue
+                    if (vFrame.pageId == pageId) continue
                     val vTx = verticalStackLayout.pageViewportTransform(
                         vIdx,
                         panX,
@@ -684,8 +717,8 @@ fun DrawingSurface(
                     val vPaper = snap?.effectivePaper ?: paperType
                     val vPalette = PaperPalettes.forPaper(vPaper)
                     val vTemplate = snap?.template ?: templateType
-                    val vPdfPath = snap?.pdfAbsolutePath
-                    val vPdfIdx = snap?.pdfPageIndex
+                    val vPdfPath = snap?.pdfAbsolutePath ?: vFrame.pdfAbsolutePath
+                    val vPdfIdx = snap?.pdfPageIndex ?: vFrame.pdfPageIndex
 
                     if (!vPdfPath.isNullOrBlank() && vPdfIdx != null && pdfPageRenderer != null) {
                         @Suppress("UNUSED_VARIABLE")
@@ -693,23 +726,44 @@ fun DrawingSurface(
                         val pxDensity = density.density
                         val fullWPx = vW * scale
                         val fullHPx = vH * scale
+                        val vNormRot = ((vFrame.rotationDegrees % 360) + 360) % 360
+                        val vQuarterTurn = vNormRot == 90 || vNormRot == 270
                         drawRoundRect(
                             color = vPalette.pageShadowColor,
                             topLeft = Offset(vLeft - 1f * pxDensity, vTop + 2f * pxDensity),
                             size = Size(fullWPx + 2f * pxDensity, fullHPx + 2f * pxDensity),
                             cornerRadius = CornerRadius(2f * pxDensity, 2f * pxDensity),
                         )
-                        val slideW = snap.pdfSlideWidthUnits
-                        val slideH = snap.pdfSlideHeightUnits
-                        val slideWPx = slideW * scale
-                        val slideHPx = slideH * scale
-                        drawRect(color = Color.White, topLeft = Offset(vLeft, vTop), size = Size(slideWPx, slideHPx))
+                        val rawSlideW = snap?.pdfSlideWidthUnits ?: vFrame.pdfSlideWidthUnits
+                        val rawSlideH = snap?.pdfSlideHeightUnits ?: vFrame.pdfSlideHeightUnits
+                        val drawSlideWUnits = if (vQuarterTurn) rawSlideH else rawSlideW
+                        val drawSlideHUnits = if (vQuarterTurn) rawSlideW else rawSlideH
+                        val slideWPx = rawSlideW * scale
+                        val slideHPx = rawSlideH * scale
+                        val drawSlideWPx = drawSlideWUnits * scale
+                        val drawSlideHPx = drawSlideHUnits * scale
+                        val vSlideBg = if (vPaper == PaperType.SMART_DARK) vPalette.background else Color.White
+                        val vPdfPaint = if (vPaper == PaperType.SMART_DARK) pdfDarkInvertPaint else pdfBitmapPaint
+                        drawRect(color = vSlideBg, topLeft = Offset(vLeft, vTop), size = Size(drawSlideWPx, drawSlideHPx))
                         val bmp = pdfPageRenderer.getCachedBaseBitmap(vPdfPath, vPdfIdx)
                         if (bmp != null) {
-                            pdfDestRect.set(vLeft, vTop, vLeft + slideWPx, vTop + slideHPx)
-                            nativeCanvasV.drawBitmap(bmp, null, pdfDestRect, pdfBitmapPaint)
+                            if (vNormRot != 0) {
+                                nativeCanvasV.save()
+                                val cx = vLeft + drawSlideWPx * 0.5f
+                                val cy = vTop + drawSlideHPx * 0.5f
+                                nativeCanvasV.translate(cx, cy)
+                                nativeCanvasV.rotate(vNormRot.toFloat())
+                                pdfDestRect.set(-slideWPx * 0.5f, -slideHPx * 0.5f, slideWPx * 0.5f, slideHPx * 0.5f)
+                                nativeCanvasV.drawBitmap(bmp, null, pdfDestRect, vPdfPaint)
+                                nativeCanvasV.restore()
+                            } else {
+                                pdfDestRect.set(vLeft, vTop, vLeft + drawSlideWPx, vTop + drawSlideHPx)
+                                nativeCanvasV.drawBitmap(bmp, null, pdfDestRect, vPdfPaint)
+                            }
+                        } else {
+                            pdfPageRenderer.requestBasePage(vPdfPath, vPdfIdx)
                         }
-                        if (cameraState.zoom > PdfPageRenderer.HIGH_DPI_ZOOM_THRESHOLD) {
+                        if (vNormRot == 0 && cameraState.zoom > PdfPageRenderer.HIGH_DPI_ZOOM_THRESHOLD) {
                             val tile = pdfPageRenderer.getActiveHighDpiTile(vPdfPath, vPdfIdx)
                             if (tile != null) {
                                 pdfDestRect.set(
@@ -718,12 +772,12 @@ fun DrawingSurface(
                                     vLeft + tile.worldRight * scale,
                                     vTop + tile.worldBottom * scale,
                                 )
-                                nativeCanvasV.drawBitmap(tile.bitmap, null, pdfDestRect, pdfBitmapPaint)
+                                nativeCanvasV.drawBitmap(tile.bitmap, null, pdfDestRect, vPdfPaint)
                             }
                         }
                         drawPdfMarginPattern(
-                            slideWidthUnits = slideW,
-                            slideHeightUnits = slideH,
+                            slideWidthUnits = drawSlideWUnits,
+                            slideHeightUnits = drawSlideHUnits,
                             totalWidthUnits = vW,
                             totalHeightUnits = vH,
                             scale = scale,
@@ -817,6 +871,8 @@ fun DrawingSurface(
             if (isPdfPage && pdfAbsolutePath != null && pdfPageIndex != null && pdfPageRenderer != null) {
                 @Suppress("UNUSED_VARIABLE")
                 val pdfTick = pdfCacheGen
+                @Suppress("UNUSED_VARIABLE")
+                val pdfRevTick = pdfPageRenderer.revision
 
                 val fullWidthPx = pageWidthUnits * scale
                 val fullHeightPx = pageHeightUnits * scale
@@ -830,21 +886,24 @@ fun DrawingSurface(
                     size = Size(fullWidthPx + 2f * pxDensity, fullHeightPx + 2f * pxDensity),
                     cornerRadius = CornerRadius(cornerPx, cornerPx),
                 )
-                // Crisp white slide backdrop
+                val normRot = ((pageRotationDegrees % 360) + 360) % 360
+                val isQuarterTurn = normRot == 90 || normRot == 270
+                val drawSlideWUnits = if (isQuarterTurn) pdfSlideHeightUnits else pdfSlideWidthUnits
+                val drawSlideHUnits = if (isQuarterTurn) pdfSlideWidthUnits else pdfSlideHeightUnits
                 val slideWPx = pdfSlideWidthUnits * scale
                 val slideHPx = pdfSlideHeightUnits * scale
+                val drawSlideWPx = drawSlideWUnits * scale
+                val drawSlideHPx = drawSlideHUnits * scale
+                val activeSlideBg = if (paperType == PaperType.SMART_DARK) paperPalette.background else Color.White
+                val activePdfPaint = if (paperType == PaperType.SMART_DARK) pdfDarkInvertPaint else pdfBitmapPaint
                 drawRect(
-                    color = Color.White,
+                    color = activeSlideBg,
                     topLeft = Offset(activePageLeftPx, activePageTopPx),
-                    size = Size(slideWPx, slideHPx),
+                    size = Size(drawSlideWPx, drawSlideHPx),
                 )
 
                 val nativePdfCanvas = drawContext.canvas.nativeCanvas
                 val baseBmp = pdfPageRenderer.getCachedBaseBitmap(pdfAbsolutePath, pdfPageIndex)
-                val normRot = ((pageRotationDegrees % 360) + 360) % 360
-                val isQuarterTurn = normRot == 90 || normRot == 270
-                val drawSlideWPx = if (isQuarterTurn) slideHPx else slideWPx
-                val drawSlideHPx = if (isQuarterTurn) slideWPx else slideHPx
                 if (baseBmp != null) {
                     if (normRot != 0) {
                         nativePdfCanvas.save()
@@ -853,12 +912,14 @@ fun DrawingSurface(
                         nativePdfCanvas.translate(cx, cy)
                         nativePdfCanvas.rotate(normRot.toFloat())
                         pdfDestRect.set(-slideWPx * 0.5f, -slideHPx * 0.5f, slideWPx * 0.5f, slideHPx * 0.5f)
-                        nativePdfCanvas.drawBitmap(baseBmp, null, pdfDestRect, pdfBitmapPaint)
+                        nativePdfCanvas.drawBitmap(baseBmp, null, pdfDestRect, activePdfPaint)
                         nativePdfCanvas.restore()
                     } else {
-                        pdfDestRect.set(activePageLeftPx, activePageTopPx, activePageLeftPx + slideWPx, activePageTopPx + slideHPx)
-                        nativePdfCanvas.drawBitmap(baseBmp, null, pdfDestRect, pdfBitmapPaint)
+                        pdfDestRect.set(activePageLeftPx, activePageTopPx, activePageLeftPx + drawSlideWPx, activePageTopPx + drawSlideHPx)
+                        nativePdfCanvas.drawBitmap(baseBmp, null, pdfDestRect, activePdfPaint)
                     }
+                } else {
+                    pdfPageRenderer.requestBasePage(pdfAbsolutePath, pdfPageIndex)
                 }
 
                 // Zero-blur high-DPI viewport tile overlay when zoomed past 1.35x (unrotated fast path)
@@ -871,14 +932,14 @@ fun DrawingSurface(
                             activePageLeftPx + tile.worldRight * scale,
                             activePageTopPx + tile.worldBottom * scale,
                         )
-                        nativePdfCanvas.drawBitmap(tile.bitmap, null, pdfDestRect, pdfBitmapPaint)
+                        nativePdfCanvas.drawBitmap(tile.bitmap, null, pdfDestRect, activePdfPaint)
                     }
                 }
 
                 // Expanded writing margin (Right +50% or Bottom +50%) with Plain / 5mm Grid / Ruled pattern
                 drawPdfMarginPattern(
-                    slideWidthUnits = pdfSlideWidthUnits,
-                    slideHeightUnits = pdfSlideHeightUnits,
+                    slideWidthUnits = drawSlideWUnits,
+                    slideHeightUnits = drawSlideHUnits,
                     totalWidthUnits = pageWidthUnits,
                     totalHeightUnits = pageHeightUnits,
                     scale = scale,
@@ -2015,7 +2076,7 @@ fun DrawingSurface(
                                 pageWidthUnits = contentW,
                                 pageHeightUnits = contentH,
                             )
-                            if (isVert && vLayout != null) {
+                            if (isVert && vLayout != null && latestAllowPullToAddPage && !latestIsWritingLockActive) {
                                 val atBottom = vLayout.isAtBottomBoundary(
                                     panY = cameraState.panY,
                                     scale = cameraState.worldToScreenScale,
@@ -2034,6 +2095,9 @@ fun DrawingSurface(
                                     verticalPullOverscrollPx.value = 0f
                                     verticalPullAddProgress.value = 0f
                                 }
+                            } else {
+                                verticalPullOverscrollPx.value = 0f
+                                verticalPullAddProgress.value = 0f
                             }
                         },
                         onPanZoomEnd = {
@@ -2041,7 +2105,7 @@ fun DrawingSurface(
                             val vp = latestViewportSize
                             val vLayout = latestVerticalLayout
                             val isVert = latestScrollingDirection == ScrollingDirection.VERTICAL && vLayout != null
-                            if (isVert && verticalPullAddProgress.value >= 1.0f) {
+                            if (isVert && latestAllowPullToAddPage && !latestIsWritingLockActive && verticalPullAddProgress.value >= 1.0f) {
                                 verticalPullOverscrollPx.value = 0f
                                 verticalPullAddProgress.value = 0f
                                 if (Build.VERSION.SDK_INT >= 30) {
@@ -2093,6 +2157,14 @@ fun DrawingSurface(
                         onTwoFingerTapUndo = { latestOnUndo() },
                         onThreeFingerTapRedo = { latestOnRedo() },
                         isMultiFingerTapUndoRedoEnabled = { latestMultiFingerUndoRedoEnabled },
+                        isWritingLockActive = { latestIsWritingLockActive },
+                        isTwoFingerPanAllowedInWritingLock = { latestAllowTwoFingerPanInWritingLock },
+                        onCancelPanZoomVelocity = {
+                            settleJob?.cancel()
+                            settleJob = null
+                            verticalPullOverscrollPx.value = 0f
+                            verticalPullAddProgress.value = 0f
+                        },
                         getPageSwipeContext = {
                             val vp = latestViewportSize
                             val vpW = vp.width.toFloat()
@@ -2112,6 +2184,7 @@ fun DrawingSurface(
                                 atRightBoundary = atRight,
                                 pageIndex = latestPageIndex,
                                 pageCount = latestPageCount,
+                                allowPullToAddPage = latestAllowPullToAddPage,
                             )
                         },
                         onPageSwipeVisualUpdate = { visual ->
@@ -2255,7 +2328,7 @@ fun DrawingSurface(
 
         // Vertical pull-past-bottom "+ Release for new page" affordance
         val vPullProg = verticalPullAddProgress.value
-        if (isVerticalMode && vPullProg > 0.14f) {
+        if (isVerticalMode && allowPullToAddPage && !isWritingLockActive && vPullProg > 0.14f) {
             val armed = vPullProg >= 1.0f
             val pillBg = if (armed) archColors.primary else archColors.surfacePopover
             val pillFg = if (armed) archColors.onPrimary else archColors.onSurface
