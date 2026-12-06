@@ -310,6 +310,7 @@ data class AppSettings(
     val hideSystemBarsWhileWriting: Boolean = false,
     val eraserSize: EraserSize = EraserSize.STANDARD,
     val pressureSensitivity: PressureSensitivity = PressureSensitivity.NATURAL,
+    val strokeStabilization: Int = 35,
     val scribbleToEraseEnabled: Boolean = true,
     val autoMathSolverEnabled: Boolean = true,
     val mathAngleMode: MathAngleMode = MathAngleMode.DEG,

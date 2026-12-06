@@ -14,6 +14,8 @@ import com.archnote.core.model.WorldUnits
 import com.archnote.core.sketch.Point2D
 import com.archnote.core.sketch.SketchGeometry
 import com.archnote.core.sketch.StampPolyline
+import com.archnote.core.sketch.StrokeStabilizer
+import com.archnote.core.sketch.TimedPoint2D
 import kotlin.math.hypot
 
 data class ProjectedStrokeSample(
@@ -233,6 +235,48 @@ object GeometryStrokeFactory {
                 toolType = scratch.toolType,
                 strokeUnitLengthCm = scratch.strokeUnitLengthCm,
                 pressure = scratch.pressure,
+                tiltRadians = scratch.tiltRadians,
+                orientationRadians = scratch.orientationRadians,
+            )
+            dst.add(scratch)
+        }
+        return Stroke(brush = stroke.brush, inputs = dst.toImmutable())
+    }
+
+    /**
+     * Applies zero-phase adaptive 1€ stroke stabilization to a completed [stroke] while preserving
+     * noise seed, tool type, unit length, timestamps, tilt, and orientation.
+     */
+    @OptIn(ExperimentalInkCustomBrushApi::class)
+    fun stabilizeStroke(stroke: Stroke, stabilizationPercent: Int): Stroke {
+        val src = stroke.inputs
+        if (stabilizationPercent <= 0 || src.size < 4) return stroke
+        val scratch = StrokeInput()
+        val rawTimed = ArrayList<TimedPoint2D>(src.size)
+        for (i in 0 until src.size) {
+            src.populate(i, scratch)
+            rawTimed.add(
+                TimedPoint2D(
+                    x = scratch.x,
+                    y = scratch.y,
+                    elapsedTimeMillis = scratch.elapsedTimeMillis,
+                    pressure = scratch.pressure,
+                ),
+            )
+        }
+        val stabilized = StrokeStabilizer.stabilize(rawTimed, stabilizationPercent)
+        val dst = MutableStrokeInputBatch()
+        dst.setNoiseSeed(src.getNoiseSeed())
+        for (i in 0 until src.size) {
+            src.populate(i, scratch)
+            val sp = stabilized[i]
+            scratch.update(
+                x = sp.x,
+                y = sp.y,
+                elapsedTimeMillis = scratch.elapsedTimeMillis,
+                toolType = scratch.toolType,
+                strokeUnitLengthCm = scratch.strokeUnitLengthCm,
+                pressure = sp.pressure,
                 tiltRadians = scratch.tiltRadians,
                 orientationRadians = scratch.orientationRadians,
             )

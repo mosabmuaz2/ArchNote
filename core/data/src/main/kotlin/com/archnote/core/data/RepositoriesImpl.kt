@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.ink.geometry.ImmutableBox
@@ -417,6 +418,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val ERASER_SIZE = stringPreferencesKey("eraser_size")
         val SCRIBBLE_TO_ERASE = booleanPreferencesKey("scribble_to_erase")
         val PRESSURE_SENSITIVITY = stringPreferencesKey("pressure_sensitivity")
+        val STROKE_STABILIZATION = intPreferencesKey("stroke_stabilization")
         val AUTO_MATH_SOLVER_ENABLED = booleanPreferencesKey("auto_math_solver_enabled")
         val MATH_ANGLE_MODE = stringPreferencesKey("math_angle_mode")
     }
@@ -429,6 +431,7 @@ class SettingsRepositoryImpl @Inject constructor(
             hideSystemBarsWhileWriting = prefs[Keys.HIDE_SYSTEM_BARS] ?: false,
             eraserSize = enumOrDefault(prefs[Keys.ERASER_SIZE], EraserSize.STANDARD),
             pressureSensitivity = enumOrDefault(prefs[Keys.PRESSURE_SENSITIVITY], PressureSensitivity.NATURAL),
+            strokeStabilization = (prefs[Keys.STROKE_STABILIZATION] ?: 35).coerceIn(0, 100),
             scribbleToEraseEnabled = prefs[Keys.SCRIBBLE_TO_ERASE] ?: true,
             autoMathSolverEnabled = prefs[Keys.AUTO_MATH_SOLVER_ENABLED] ?: true,
             mathAngleMode = enumOrDefault(prefs[Keys.MATH_ANGLE_MODE], MathAngleMode.DEG),
@@ -457,6 +460,10 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setPressureSensitivity(sensitivity: PressureSensitivity) {
         context.archNoteDataStore.edit { it[Keys.PRESSURE_SENSITIVITY] = sensitivity.name }
+    }
+
+    override suspend fun setStrokeStabilization(percent: Int) {
+        context.archNoteDataStore.edit { it[Keys.STROKE_STABILIZATION] = percent.coerceIn(0, 100) }
     }
 
     override suspend fun setScribbleToErase(enabled: Boolean) {
@@ -518,12 +525,15 @@ private fun PageEntity.toDomain() = Page(
     updatedAt = updatedAt,
 )
 
+private const val LEGACY_INK_BLACK_ARGB: Int = 0xFF1C1C1E.toInt()
+private const val RICH_INK_BLACK_ARGB: Int = 0xFF0E1014.toInt()
+
 private fun PenSlotEntity.toDomain() = PenSlot(
     id = id,
     mode = enumOrDefault(mode, WorkspaceMode.STUDY),
     slotIndex = slotIndex,
     brushKind = enumOrDefault(brushKind, BrushKind.BALLPOINT),
-    colorArgb = colorArgb,
+    colorArgb = if (colorArgb == LEGACY_INK_BLACK_ARGB) RICH_INK_BLACK_ARGB else colorArgb,
     sizeUnits = sizeUnits,
     lineStyle = enumOrDefault(lineStyle, LineStyle.SOLID),
     graphiteHardness = graphiteHardness?.let { enumOrDefault(it, GraphiteHardness.HB) },

@@ -62,13 +62,24 @@ class BrushAssetDecodeTest {
         val (_, fountainBrush) = registry.createBrush(
             kind = BrushKind.FOUNTAIN,
             lineStyle = LineStyle.SOLID,
-            colorArgb = 0xFF1C1C1E.toInt(),
+            colorArgb = 0xFF0E1014.toInt(),
             sizeUnits = 6.0f,
             pressureSensitivity = PressureSensitivity.NATURAL,
         )
         val fountainLightHeight = buildHorizontalStroke(fountainBrush, 0.15f).shape.computeBoundingBox()!!.height
         val fountainFirmHeight = buildHorizontalStroke(fountainBrush, 0.90f).shape.computeBoundingBox()!!.height
         assertThat(fountainFirmHeight / fountainLightHeight).isAtLeast(2.2f)
+
+        val (_, ballpointBrush) = registry.createBrush(
+            kind = BrushKind.BALLPOINT,
+            lineStyle = LineStyle.SOLID,
+            colorArgb = 0xFF0E1014.toInt(),
+            sizeUnits = 5.0f,
+        )
+        val bpLightHeight = buildHorizontalStroke(ballpointBrush, 0.15f).shape.computeBoundingBox()!!.height
+        val bpFirmHeight = buildHorizontalStroke(ballpointBrush, 0.90f).shape.computeBoundingBox()!!.height
+        assertThat(bpFirmHeight / bpLightHeight).isAtLeast(1.15f)
+        assertThat(bpFirmHeight / bpLightHeight).isAtMost(1.6f)
 
         val (_, graphiteBrush) = registry.createBrush(
             kind = BrushKind.GRAPHITE,
@@ -83,7 +94,7 @@ class BrushAssetDecodeTest {
         val (_, finelinerBrush) = registry.createBrush(
             kind = BrushKind.FINELINER,
             lineStyle = LineStyle.SOLID,
-            colorArgb = 0xFF1C1C1E.toInt(),
+            colorArgb = 0xFF0E1014.toInt(),
             sizeUnits = 3.5f,
         )
         val fineLightHeight = buildHorizontalStroke(finelinerBrush, 0.15f).shape.computeBoundingBox()!!.height

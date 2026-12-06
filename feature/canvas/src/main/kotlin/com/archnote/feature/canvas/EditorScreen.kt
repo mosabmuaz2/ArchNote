@@ -1159,6 +1159,11 @@ private fun EditorChromeOverlay(
                                 displayInkMapper = viewModel.displayInkMapper,
                                 textureStore = viewModel.textureStore,
                                 pressureSensitivity = state.settings.pressureSensitivity,
+                                strokeStabilization = state.settings.strokeStabilization,
+                                onStabilizationChange = { pct ->
+                                    chromeHolder.onChromeInteraction()
+                                    viewModel.setStrokeStabilization(pct)
+                                },
                                 onUpdate = { kind, color, size, style, hardness ->
                                     chromeHolder.onChromeInteraction()
                                     viewModel.updatePenSlot(

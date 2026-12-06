@@ -102,6 +102,7 @@ import com.archnote.core.sketch.RecognizedShape
 import com.archnote.core.sketch.RulerMath
 import com.archnote.core.sketch.RulerState
 import com.archnote.core.sketch.ScribbleDetector
+import com.archnote.core.sketch.ScribbleTarget
 import com.archnote.core.sketch.ShapeEditor
 import com.archnote.core.sketch.ShapeGeometry
 import com.archnote.core.sketch.ShapeState
@@ -843,6 +844,12 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch { settingsRepository.setEraserSize(size) }
     }
 
+    fun setStrokeStabilization(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        _chromeState.update { it.copy(settings = it.settings.copy(strokeStabilization = clamped)) }
+        viewModelScope.launch { settingsRepository.setStrokeStabilization(clamped) }
+    }
+
     fun setPaperType(paperType: PaperType) {
         val nb = activeNotebook ?: return
         val page = activePage
@@ -990,21 +997,23 @@ class EditorViewModel @Inject constructor(
 
     /**
      * Called when wet ink finishes a stroke batch.
-     * Restores TRUE ink color on the persisted stroke (Law D-1) and commits to Room via PageWriteQueue.
+     * Applies optional zero-phase 1€ stroke stabilization, restores TRUE ink color on the persisted
+     * stroke (Law D-1), commits to Room via PageWriteQueue, and returns display-mapped strokes for
+     * the flicker-free pending buffer (or `null` when consumed by Scribble-to-Erase).
      */
-    fun onStrokesFinished(finishedStrokes: List<Stroke>): Boolean {
-        if (finishedStrokes.isEmpty()) return false
-        val page = activePage ?: return false
+    fun onStrokesFinished(finishedStrokes: List<Stroke>): List<Stroke>? {
+        if (finishedStrokes.isEmpty()) return null
+        val page = activePage ?: return null
         val state = _chromeState.value
         val now = clock.nowMillis()
 
-        // Scribble-to-Erase: discard the scribble itself and erase everything it crosses (1 undo step)
+        // Scribble-to-Erase MUST evaluate raw unstabilized input so sharp reversals stay crisp
         if (state.settings.scribbleToEraseEnabled &&
             state.activeTool != ActiveTool.HIGHLIGHTER &&
             finishedStrokes.size == 1 &&
             tryScribbleErase(page.id, finishedStrokes.first())
         ) {
-            return true
+            return null
         }
 
         val (kind, lineStyle, trueColorArgb, sizeUnits, layer) = when (state.activeTool) {
@@ -1016,7 +1025,7 @@ class EditorViewModel @Inject constructor(
                 InkLayer.HIGHLIGHT,
             )
             else -> {
-                val slot = state.activePenSlot ?: return false
+                val slot = state.activePenSlot ?: return null
                 Tuple5(
                     slot.brushKind,
                     slot.effectiveLineStyle(),
@@ -1028,15 +1037,22 @@ class EditorViewModel @Inject constructor(
         }
         val familyId = brushRegistry.resolveFamilyId(kind, lineStyle, state.settings.pressureSensitivity)
         val epsilon = brushRegistry.epsilonFor(kind, sizeUnits)
+        val stabilization = if (layer == InkLayer.INK) state.settings.strokeStabilization else 0
 
         val previous = history.current
+        val displayStrokes = ArrayList<Stroke>(finishedStrokes.size)
         val newInkStrokes = finishedStrokes.map { rawStroke ->
-            // Ensure stored stroke ALWAYS holds TRUE ink color (never Smart Dark remapped color!)
-            val trueStroke = if (state.effectivePaper == PaperType.SMART_DARK) {
-                val trueBrush = rawStroke.brush.copyWithComposeColor(Color(trueColorArgb))
-                rawStroke.copy(brush = trueBrush)
+            val stabilizedStroke = if (stabilization > 0) {
+                GeometryStrokeFactory.stabilizeStroke(rawStroke, stabilization)
             } else {
                 rawStroke
+            }
+            // Ensure stored stroke ALWAYS holds TRUE ink color (never Smart Dark remapped color!)
+            val trueStroke = if (state.effectivePaper == PaperType.SMART_DARK) {
+                val trueBrush = stabilizedStroke.brush.copyWithComposeColor(Color(trueColorArgb))
+                stabilizedStroke.copy(brush = trueBrush)
+            } else {
+                stabilizedStroke
             }
             val rawBox = trueStroke.shape.computeBoundingBox()
             val box = if (rawBox != null) {
@@ -1048,8 +1064,18 @@ class EditorViewModel @Inject constructor(
                 ImmutableBox.fromCenterAndDimensions(ImmutableVec(0f, 0f), 1f, 1f)
             }
             val z = nextZIndex++
+            val id = UuidV7.next(now + z)
+            displayStrokes.add(
+                displayInkMapper.mapStroke(
+                    strokeId = id,
+                    stroke = trueStroke,
+                    trueColorArgb = trueColorArgb,
+                    paper = state.effectivePaper,
+                    layer = layer,
+                ),
+            )
             InkStroke(
-                id = UuidV7.next(now + z),
+                id = id,
                 zIndex = z,
                 bounds = box,
                 stroke = trueStroke,
@@ -1075,11 +1101,12 @@ class EditorViewModel @Inject constructor(
         ) {
             scheduleAutoEqualsEvaluation(page.id, nextContent.strokes)
         }
-        return false
+        return displayStrokes
     }
 
     /**
-     * Scribble detection + atomic erase of every stroke / vector shape the scribble path crosses.
+     * Scribble detection + selective atomic erase of ONLY the strokes / shapes / stamps genuinely
+     * scrubbed by the scribble path (leaving adjacent or single-grazed words untouched).
      * Returns true when the scribble was consumed (nothing under it => stays normal ink).
      */
     private fun tryScribbleErase(pageId: String, scribble: Stroke): Boolean {
@@ -1090,22 +1117,44 @@ class EditorViewModel @Inject constructor(
         val b = result.bounds
         val candidateIds = spatialIndex.query(b.left - pad, b.top - pad, b.right + pad, b.bottom + pad)
         if (candidateIds.isEmpty()) return false
-        val candidates = base.strokes.filter { it.id in candidateIds }.map { it.id to it.stroke } +
-            base.shapes.filter { it.id in candidateIds }.map { it.id to it.render } +
-            base.stamps.filter { it.id in candidateIds }.flatMap { s -> s.render.map { s.id to it } }
-        if (candidates.isEmpty()) return false
 
-        val engine = StrokeEraserEngine()
-        val hits = HashSet<String>()
-        var last: Point2D? = null
-        for (p in points) {
-            val prev = last
-            if (prev != null && kotlin.math.hypot((p.x - prev.x).toDouble(), (p.y - prev.y).toDouble()) < 10.0) continue
-            if (prev == null) engine.start(p)
-            hits.addAll(engine.hitTestWorld(p, 15f, candidates))
-            last = p
+        val targets = ArrayList<ScribbleTarget>(candidateIds.size)
+        for (s in base.strokes) {
+            if (s.id in candidateIds) {
+                targets.add(
+                    ScribbleTarget(
+                        id = s.id,
+                        polylines = listOf(GeometryStrokeFactory.strokeInputPoints(s.stroke)),
+                        bounds = Rect2D(s.bounds.xMin, s.bounds.yMin, s.bounds.xMax, s.bounds.yMax),
+                    ),
+                )
+            }
         }
-        engine.end()
+        for (sh in base.shapes) {
+            if (sh.id in candidateIds) {
+                targets.add(
+                    ScribbleTarget(
+                        id = sh.id,
+                        polylines = listOf(GeometryStrokeFactory.strokeInputPoints(sh.render)),
+                        bounds = Rect2D(sh.bounds.xMin, sh.bounds.yMin, sh.bounds.xMax, sh.bounds.yMax),
+                    ),
+                )
+            }
+        }
+        for (st in base.stamps) {
+            if (st.id in candidateIds) {
+                targets.add(
+                    ScribbleTarget(
+                        id = st.id,
+                        polylines = st.render.map { GeometryStrokeFactory.strokeInputPoints(it) },
+                        bounds = Rect2D(st.bounds.xMin, st.bounds.yMin, st.bounds.xMax, st.bounds.yMax),
+                    ),
+                )
+            }
+        }
+        if (targets.isEmpty()) return false
+
+        val hits = scribbleDetector.findScrubbedTargetIds(points, targets)
         if (hits.isEmpty()) return false
 
         val after = base.copy(

@@ -65,6 +65,7 @@ interface SettingsRepository {
     suspend fun setHideSystemBarsWhileWriting(enabled: Boolean)
     suspend fun setEraserSize(size: EraserSize)
     suspend fun setPressureSensitivity(sensitivity: PressureSensitivity)
+    suspend fun setStrokeStabilization(percent: Int)
     suspend fun setScribbleToErase(enabled: Boolean)
     suspend fun setAutoMathSolverEnabled(enabled: Boolean)
     suspend fun setMathAngleMode(mode: MathAngleMode)

@@ -135,7 +135,7 @@ data class InkSwatch(
 }
 
 object ArchNoteInkPalette {
-    val INK_BLACK = 0xFF1C1C1E.toInt()
+    val INK_BLACK = 0xFF0E1014.toInt()
     val GRAPHITE_GRAY = 0xFF5A5A60.toInt()
     val ROYAL_INK_BLUE = 0xFF2449A8.toInt()
     val STEEL_BLUE = 0xFF3C6E9F.toInt()

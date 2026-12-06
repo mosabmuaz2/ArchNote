@@ -20,8 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -95,6 +97,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setPressureSensitivity(sensitivity: PressureSensitivity) = viewModelScope.launch {
         settingsRepository.setPressureSensitivity(sensitivity)
+    }
+
+    fun setStrokeStabilization(percent: Int) = viewModelScope.launch {
+        settingsRepository.setStrokeStabilization(percent.coerceIn(0, 100))
     }
 
     fun setAutoMathSolverEnabled(enabled: Boolean) = viewModelScope.launch {
@@ -186,6 +192,39 @@ fun SettingsScreen(
                     options = PressureSensitivity.entries.map { it to it.label },
                     selected = state.pressureSensitivity,
                     onSelect = viewModel::setPressureSensitivity,
+                )
+            }
+
+            SettingsCard(title = "Stroke Stabilization") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Smooth cursive curves",
+                        style = ArchNoteTypography.bodyLarge,
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = "${state.strokeStabilization}%",
+                        style = ArchNoteTypography.titleMedium,
+                        color = colors.primary,
+                    )
+                }
+                Slider(
+                    value = state.strokeStabilization.coerceIn(0, 100).toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(0, 100)
+                        viewModel.setStrokeStabilization(snapped)
+                    },
+                    valueRange = 0f..100f,
+                    steps = 19,
+                )
+                Text(
+                    text = "Reduces micro-jitter on fast handwriting while keeping corners and lift-off tails crisp.",
+                    style = ArchNoteTypography.bodyMedium,
+                    color = colors.onSurfaceVariant,
                 )
             }
 

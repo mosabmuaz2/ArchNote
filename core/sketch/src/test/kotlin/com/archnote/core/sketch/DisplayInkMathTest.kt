@@ -12,7 +12,7 @@ class DisplayInkMathTest {
 
     @Test
     fun nonDarkPapersReturnTrueColorUnchanged() {
-        val inkBlack = 0xFF1C1C1E.toInt()
+        val inkBlack = 0xFF0E1014.toInt()
         assertThat(DisplayInkMath.mapArgb(inkBlack, PaperType.WARM_IVORY)).isEqualTo(inkBlack)
         assertThat(DisplayInkMath.mapArgb(inkBlack, PaperType.CLASSIC_CREAM)).isEqualTo(inkBlack)
         assertThat(DisplayInkMath.mapArgb(inkBlack, PaperType.PURE_WHITE)).isEqualTo(inkBlack)
@@ -20,9 +20,9 @@ class DisplayInkMathTest {
 
     @Test
     fun inkBlackMapsToSoftOffWhiteWithHighContrast() {
-        val mapped = DisplayInkMath.mapArgb(0xFF1C1C1E.toInt(), PaperType.SMART_DARK)
+        val mapped = DisplayInkMath.mapArgb(0xFF0E1014.toInt(), PaperType.SMART_DARK)
         val contrast = DisplayInkMath.contrastRatio(mapped, DisplayInkMath.SMART_DARK_BACKGROUND_ARGB)
-        // WCAG AAA is >= 7.0:1 (Ink Black maps to ~#D6D6D9, ~9.4:1 contrast)
+        // WCAG AAA is >= 7.0:1 (Deep Ink Black #0E1014 inverts cleanly to >= 9.0 contrast)
         assertThat(contrast).isAtLeast(9.0)
         // Alpha preserved
         assertThat((mapped ushr 24) and 0xFF).isEqualTo(0xFF)

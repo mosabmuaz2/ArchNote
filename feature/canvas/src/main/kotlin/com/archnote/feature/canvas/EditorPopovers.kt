@@ -90,6 +90,8 @@ fun PenConfigPopover(
     displayInkMapper: DisplayInkMapper,
     textureStore: AppTextureBitmapStore,
     pressureSensitivity: PressureSensitivity = PressureSensitivity.NATURAL,
+    strokeStabilization: Int = 35,
+    onStabilizationChange: (Int) -> Unit = {},
     onUpdate: (
         brushKind: BrushKind?,
         colorArgb: Int?,
@@ -261,6 +263,23 @@ fun PenConfigPopover(
                     }
                 }
             }
+
+            // Stabilization (Streamline)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Stabilization", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
+                Text("${strokeStabilization}%", style = ArchNoteTypography.labelMedium, color = colors.onSurface)
+            }
+            ArchNoteThicknessSlider(
+                value = strokeStabilization.coerceIn(0, 100).toFloat(),
+                valueRange = 0f..100f,
+                step = 5f,
+                accentColor = colors.primary,
+                onValueChange = { v -> onStabilizationChange(v.roundToInt()) },
+            )
 
             // 12-Swatch Color Palette (6 columns x 2 rows per DESIGN_SYSTEM §4.6 & §9.2)
             Text("Ink Color", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)

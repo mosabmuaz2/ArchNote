@@ -48,9 +48,30 @@ data class BrushPressureProfile(
             sensitivity: PressureSensitivity = PressureSensitivity.NATURAL,
         ): BrushPressureProfile = when (kind) {
             BrushKind.FOUNTAIN -> when (sensitivity) {
-                PressureSensitivity.LOW -> BrushPressureProfile(0.55f, 1.75f)
-                PressureSensitivity.NATURAL -> BrushPressureProfile(0.30f, 2.80f)
-                PressureSensitivity.HIGH -> BrushPressureProfile(0.22f, 3.20f)
+                PressureSensitivity.LOW -> BrushPressureProfile(
+                    minSizeMultiplier = 0.68f,
+                    maxSizeMultiplier = 1.40f,
+                    bezierX1 = 0.35f,
+                    bezierY1 = 0.08f,
+                    bezierX2 = 0.50f,
+                    bezierY2 = 0.96f,
+                )
+                PressureSensitivity.NATURAL -> BrushPressureProfile(
+                    minSizeMultiplier = 0.52f,
+                    maxSizeMultiplier = 1.75f,
+                    bezierX1 = 0.35f,
+                    bezierY1 = 0.08f,
+                    bezierX2 = 0.50f,
+                    bezierY2 = 0.96f,
+                )
+                PressureSensitivity.HIGH -> BrushPressureProfile(
+                    minSizeMultiplier = 0.42f,
+                    maxSizeMultiplier = 2.15f,
+                    bezierX1 = 0.35f,
+                    bezierY1 = 0.08f,
+                    bezierX2 = 0.50f,
+                    bezierY2 = 0.96f,
+                )
             }
             BrushKind.GRAPHITE -> BrushPressureProfile(
                 minSizeMultiplier = 0.38f,
@@ -61,8 +82,8 @@ data class BrushPressureProfile(
                 bezierY2 = 0.96f,
             )
             BrushKind.BALLPOINT -> BrushPressureProfile(
-                minSizeMultiplier = 0.65f,
-                maxSizeMultiplier = 1.35f,
+                minSizeMultiplier = 0.82f,
+                maxSizeMultiplier = 1.15f,
                 bezierX1 = 0.35f,
                 bezierY1 = 0.10f,
                 bezierX2 = 0.55f,

@@ -188,7 +188,7 @@ fun DrawingSurface(
     rotationHandleWorld: Point2D? = null,
     transformBadgeText: String? = null,
     rulerState: State<RulerState>,
-    activeStrokeColor: Color = Color(0xFF1C1C1E),
+    activeStrokeColor: Color = Color(0xFF0E1014),
     activeLineStyle: LineStyle = LineStyle.SOLID,
     activeStrokeWidthUnits: Float = 3.5f,
     paperType: PaperType,
@@ -204,7 +204,7 @@ fun DrawingSurface(
     isLassoTool: Boolean,
     isTextTool: Boolean = false,
     eraserRadiusUnits: Float,
-    onStrokesFinished: (List<Stroke>) -> Boolean,
+    onStrokesFinished: (List<Stroke>) -> List<Stroke>?,
     onShapeSnapped: (RecognizedShape) -> Stroke?,
     onTextToolTap: (Point2D) -> Unit = {},
     onRulerManipulateStart: () -> Unit,
@@ -1116,14 +1116,14 @@ fun DrawingSurface(
                         finished
                     }
                     // Synchronous same-frame Snapshot State handoff (ZERO flicker!)
-                    val discarded = latestOnFinished(finalStrokes)
-                    if (!discarded) {
+                    val committedDisplayStrokes = latestOnFinished(finalStrokes)
+                    if (committedDisplayStrokes != null) {
                         val curStyle = latestActiveLineStyle
                         val curColorArgb = latestActiveStrokeColor.toArgb()
                         val curWidthUnits = latestActiveStrokeWidth
                         val needsDashPath = (layer == InkLayer.INK) &&
                             (curStyle == LineStyle.DASHED || curStyle == LineStyle.DASH_DOT)
-                        pendingStrokes = pendingStrokes + finalStrokes.map { stroke ->
+                        pendingStrokes = pendingStrokes + committedDisplayStrokes.map { stroke ->
                             val pts = if (needsDashPath) GeometryStrokeFactory.strokeInputPoints(stroke) else null
                             PendingWetStroke(
                                 stroke = stroke,

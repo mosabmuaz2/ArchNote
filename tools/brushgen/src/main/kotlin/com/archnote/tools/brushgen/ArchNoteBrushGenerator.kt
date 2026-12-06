@@ -28,24 +28,26 @@ object ArchNoteBrushGenerator {
     const val TEXTURE_PENCIL_GRAIN = "pencil_grain"
 
     private fun expressiveInputModel() = BrushFamily.InputModel.SlidingWindowModel(
-        windowDurationMillis = 20L,
+        windowDurationMillis = 26L,
         upsamplingFrequencyHz = 240,
     )
 
     private fun precisionInputModel() = BrushFamily.InputModel.SlidingWindowModel(
-        windowDurationMillis = 14L,
+        windowDurationMillis = 16L,
         upsamplingFrequencyHz = 240,
     )
 
     /**
-     * Expressive Fountain Pen with organic non-linear pressure swell (light hairline -> bold press),
-     * subtle velocity tapering for silky curves, and slightly elliptical nib geometry.
-     *
-     * Default (Natural): `0.30x` -> `2.80x` (~2.6x-3.0x firm swell, matching Honor Notes fluidity).
+     * Refined GoodNotes-grade Calligraphic Fountain Pen:
+     * - 48 ms pressure damping eliminates bumpy blobs on fast cursive loops
+     * - Balanced organic pressure swell (Natural: `0.52x -> 1.75x`, High: `0.42x -> 2.15x`)
+     * - Velocity-based hairline thinning (`1.0x -> 0.72x`) on fast upstrokes
+     * - Smooth entry (`0.80x -> 1.0x`) and crisp exit tail (`0.48x -> 1.0x`) tapering
+     * - Subtle `-22°` elliptical nib angle for poised calligraphic line modulation
      */
     fun createFountainExpressiveFamily(
-        minSizeMultiplier: Float = 0.30f,
-        maxSizeMultiplier: Float = 2.80f,
+        minSizeMultiplier: Float = 0.52f,
+        maxSizeMultiplier: Float = 1.75f,
     ): BrushFamily {
         val pressureSize = BrushBehavior(
             terminalNode = TargetNode(
@@ -54,9 +56,9 @@ object ArchNoteBrushGenerator {
                 targetModifierRangeEnd = maxSizeMultiplier,
                 input = DampingNode(
                     dampingSource = ProgressDomain.TIME_IN_SECONDS,
-                    dampingGap = 0.014f,
+                    dampingGap = 0.048f,
                     input = ResponseNode(
-                        responseCurve = EasingFunction.CubicBezier(0.32f, 0.05f, 0.45f, 0.98f),
+                        responseCurve = EasingFunction.CubicBezier(0.35f, 0.08f, 0.50f, 0.96f),
                         input = SourceNode(
                             source = SourceNode.Source.NORMALIZED_PRESSURE,
                             sourceValueRangeStart = 0.05f,
@@ -72,14 +74,48 @@ object ArchNoteBrushGenerator {
             terminalNode = TargetNode(
                 target = TargetNode.Target.SIZE_MULTIPLIER,
                 targetModifierRangeStart = 1.0f,
-                targetModifierRangeEnd = 0.82f,
+                targetModifierRangeEnd = 0.72f,
                 input = DampingNode(
                     dampingSource = ProgressDomain.TIME_IN_SECONDS,
-                    dampingGap = 0.025f,
+                    dampingGap = 0.032f,
                     input = SourceNode(
                         source = SourceNode.Source.SPEED_IN_CENTIMETERS_PER_SECOND,
-                        sourceValueRangeStart = 10.0f,
-                        sourceValueRangeEnd = 65.0f,
+                        sourceValueRangeStart = 6.0f,
+                        sourceValueRangeEnd = 55.0f,
+                        sourceOutOfRangeBehavior = OutOfRange.CLAMP,
+                    ),
+                ),
+            ),
+        )
+
+        val entryTaper = BrushBehavior(
+            terminalNode = TargetNode(
+                target = TargetNode.Target.SIZE_MULTIPLIER,
+                targetModifierRangeStart = 0.80f,
+                targetModifierRangeEnd = 1.0f,
+                input = ResponseNode(
+                    responseCurve = EasingFunction.CubicBezier(0.25f, 0.10f, 0.25f, 1.0f),
+                    input = SourceNode(
+                        source = SourceNode.Source.DISTANCE_TRAVELED_IN_MULTIPLES_OF_BRUSH_SIZE,
+                        sourceValueRangeStart = 0.0f,
+                        sourceValueRangeEnd = 1.4f,
+                        sourceOutOfRangeBehavior = OutOfRange.CLAMP,
+                    ),
+                ),
+            ),
+        )
+
+        val exitTaper = BrushBehavior(
+            terminalNode = TargetNode(
+                target = TargetNode.Target.SIZE_MULTIPLIER,
+                targetModifierRangeStart = 0.48f,
+                targetModifierRangeEnd = 1.0f,
+                input = ResponseNode(
+                    responseCurve = EasingFunction.CubicBezier(0.22f, 0.10f, 0.35f, 1.0f),
+                    input = SourceNode(
+                        source = SourceNode.Source.DISTANCE_REMAINING_IN_MULTIPLES_OF_BRUSH_SIZE,
+                        sourceValueRangeStart = 0.0f,
+                        sourceValueRangeEnd = 2.8f,
                         sourceOutOfRangeBehavior = OutOfRange.CLAMP,
                     ),
                 ),
@@ -88,9 +124,10 @@ object ArchNoteBrushGenerator {
 
         val tip = BrushTip(
             scaleX = 1.12f,
-            scaleY = 0.88f,
+            scaleY = 0.84f,
             cornerRounding = 1.0f,
-            behaviors = listOf(pressureSize, velocityTaper),
+            rotationDegrees = -22f,
+            behaviors = listOf(pressureSize, velocityTaper, entryTaper, exitTaper),
         )
 
         return BrushFamily(
@@ -100,18 +137,20 @@ object ArchNoteBrushGenerator {
     }
 
     /**
-     * Natural Ballpoint Pen: subtle, controlled pressure modulation (`0.65x` -> `1.35x`) with
-     * smooth input filtering and slight ink-flow opacity response.
+     * Crisp Everyday Ballpoint Pen:
+     * - Controlled pressure response (`0.82x` -> `1.15x`) with 44 ms damping
+     * - Subtle velocity thinning (`1.0x` -> `0.84x`) and tapered entry/exit stroke ends
+     * - Silky 26 ms sliding-window curve smoothing and gentle ink-flow opacity
      */
     fun createBallpointNaturalFamily(): BrushFamily {
         val pressureSize = BrushBehavior(
             terminalNode = TargetNode(
                 target = TargetNode.Target.SIZE_MULTIPLIER,
-                targetModifierRangeStart = 0.65f,
-                targetModifierRangeEnd = 1.35f,
+                targetModifierRangeStart = 0.82f,
+                targetModifierRangeEnd = 1.15f,
                 input = DampingNode(
                     dampingSource = ProgressDomain.TIME_IN_SECONDS,
-                    dampingGap = 0.015f,
+                    dampingGap = 0.044f,
                     input = ResponseNode(
                         responseCurve = EasingFunction.CubicBezier(0.35f, 0.10f, 0.55f, 0.95f),
                         input = SourceNode(
@@ -125,14 +164,63 @@ object ArchNoteBrushGenerator {
             ),
         )
 
+        val velocityTaper = BrushBehavior(
+            terminalNode = TargetNode(
+                target = TargetNode.Target.SIZE_MULTIPLIER,
+                targetModifierRangeStart = 1.0f,
+                targetModifierRangeEnd = 0.84f,
+                input = DampingNode(
+                    dampingSource = ProgressDomain.TIME_IN_SECONDS,
+                    dampingGap = 0.030f,
+                    input = SourceNode(
+                        source = SourceNode.Source.SPEED_IN_CENTIMETERS_PER_SECOND,
+                        sourceValueRangeStart = 8.0f,
+                        sourceValueRangeEnd = 60.0f,
+                        sourceOutOfRangeBehavior = OutOfRange.CLAMP,
+                    ),
+                ),
+            ),
+        )
+
+        val entryTaper = BrushBehavior(
+            terminalNode = TargetNode(
+                target = TargetNode.Target.SIZE_MULTIPLIER,
+                targetModifierRangeStart = 0.85f,
+                targetModifierRangeEnd = 1.0f,
+                input = SourceNode(
+                    source = SourceNode.Source.DISTANCE_TRAVELED_IN_MULTIPLES_OF_BRUSH_SIZE,
+                    sourceValueRangeStart = 0.0f,
+                    sourceValueRangeEnd = 1.2f,
+                    sourceOutOfRangeBehavior = OutOfRange.CLAMP,
+                ),
+            ),
+        )
+
+        val exitTaper = BrushBehavior(
+            terminalNode = TargetNode(
+                target = TargetNode.Target.SIZE_MULTIPLIER,
+                targetModifierRangeStart = 0.62f,
+                targetModifierRangeEnd = 1.0f,
+                input = ResponseNode(
+                    responseCurve = EasingFunction.CubicBezier(0.25f, 0.10f, 0.35f, 1.0f),
+                    input = SourceNode(
+                        source = SourceNode.Source.DISTANCE_REMAINING_IN_MULTIPLES_OF_BRUSH_SIZE,
+                        sourceValueRangeStart = 0.0f,
+                        sourceValueRangeEnd = 2.2f,
+                        sourceOutOfRangeBehavior = OutOfRange.CLAMP,
+                    ),
+                ),
+            ),
+        )
+
         val pressureOpacity = BrushBehavior(
             terminalNode = TargetNode(
                 target = TargetNode.Target.OPACITY_MULTIPLIER,
-                targetModifierRangeStart = 0.84f,
+                targetModifierRangeStart = 0.90f,
                 targetModifierRangeEnd = 1.0f,
                 input = DampingNode(
                     dampingSource = ProgressDomain.TIME_IN_SECONDS,
-                    dampingGap = 0.015f,
+                    dampingGap = 0.030f,
                     input = SourceNode(
                         source = SourceNode.Source.NORMALIZED_PRESSURE,
                         sourceValueRangeStart = 0.0f,
@@ -147,7 +235,7 @@ object ArchNoteBrushGenerator {
             scaleX = 1.0f,
             scaleY = 1.0f,
             cornerRounding = 1.0f,
-            behaviors = listOf(pressureSize, pressureOpacity),
+            behaviors = listOf(pressureSize, velocityTaper, entryTaper, exitTaper, pressureOpacity),
         )
 
         return BrushFamily(
@@ -389,9 +477,9 @@ object ArchNoteBrushGenerator {
     fun writeAllAssets(outputDir: File) {
         outputDir.mkdirs()
         val assets = mapOf(
-            "fountain_low_v1.brush" to createFountainExpressiveFamily(minSizeMultiplier = 0.55f, maxSizeMultiplier = 1.75f),
-            "fountain_natural_v1.brush" to createFountainExpressiveFamily(minSizeMultiplier = 0.30f, maxSizeMultiplier = 2.80f),
-            "fountain_high_v1.brush" to createFountainExpressiveFamily(minSizeMultiplier = 0.22f, maxSizeMultiplier = 3.20f),
+            "fountain_low_v1.brush" to createFountainExpressiveFamily(minSizeMultiplier = 0.68f, maxSizeMultiplier = 1.40f),
+            "fountain_natural_v1.brush" to createFountainExpressiveFamily(minSizeMultiplier = 0.52f, maxSizeMultiplier = 1.75f),
+            "fountain_high_v1.brush" to createFountainExpressiveFamily(minSizeMultiplier = 0.42f, maxSizeMultiplier = 2.15f),
             "ballpoint_natural_v1.brush" to createBallpointNaturalFamily(),
             "fineliner_din_v1.brush" to createFinelinerDinFamily(),
             "graphite_tilt_v1.brush" to createGraphiteTiltFamily(),
