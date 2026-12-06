@@ -1416,7 +1416,7 @@ private fun EditorChromeOverlay(
             state = state,
             isPinned = isPinned,
             isToolsHubOpen = DockLayoutSpec.isToolsHubOrChildSurface(surface),
-            hasActiveToolsBadge = DockLayoutSpec.hasActivePersistentToolBadge(state),
+            hasActiveToolsBadge = DockLayoutSpec.hasActivePersistentToolBadge(state, isClassWizOpen),
             anchor = effectiveAnchor,
             isCompact = isCompact,
             displayInkMapper = viewModel.displayInkMapper,
@@ -1598,6 +1598,26 @@ private fun EditorChromeOverlay(
                     onFocusTableFxSlot = { path, idx ->
                         chromeHolder.onChromeInteraction()
                         viewModel.onClassWizFocusTableFxSlot(path, idx)
+                    },
+                    onSelectConvCategory = { cat ->
+                        chromeHolder.onChromeInteraction()
+                        viewModel.onClassWizSelectConvCategory(cat)
+                    },
+                    onSelectConvFromUnit = { unit ->
+                        chromeHolder.onChromeInteraction()
+                        viewModel.onClassWizSelectConvFromUnit(unit)
+                    },
+                    onSelectConvToUnit = { unit ->
+                        chromeHolder.onChromeInteraction()
+                        viewModel.onClassWizSelectConvToUnit(unit)
+                    },
+                    onSwapConvUnits = {
+                        chromeHolder.onChromeInteraction()
+                        viewModel.onClassWizSwapConvUnits()
+                    },
+                    onSendConvToCalc = {
+                        chromeHolder.onChromeInteraction()
+                        viewModel.onClassWizSendConvToCalc()
                     },
                     onInsert2D = {
                         chromeHolder.onChromeInteraction()

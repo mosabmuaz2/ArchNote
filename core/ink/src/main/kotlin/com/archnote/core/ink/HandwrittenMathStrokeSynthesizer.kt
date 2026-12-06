@@ -1007,6 +1007,167 @@ object HandwrittenMathStrokeSynthesizer {
                 listOf(p(0.14f, 0.04f), p(0.14f, 0.52f), p(0.14f, 1.02f)),
             ),
         ),
+        '·' to GlyphSpec(
+            advance = 0.30f,
+            strokes = listOf(
+                listOf(p(0.13f, 0.52f), p(0.17f, 0.52f), p(0.17f, 0.56f), p(0.13f, 0.56f), p(0.13f, 0.52f)),
+            ),
+        ),
+        'M' to GlyphSpec(
+            advance = 0.84f,
+            strokes = listOf(
+                listOf(
+                    p(0.10f, 0.98f), p(0.12f, 0.08f), p(0.42f, 0.62f),
+                    p(0.72f, 0.08f), p(0.74f, 0.98f),
+                ),
+            ),
+        ),
+        'P' to GlyphSpec(
+            advance = 0.64f,
+            strokes = listOf(
+                listOf(
+                    p(0.14f, 0.98f), p(0.14f, 0.08f), p(0.44f, 0.08f),
+                    p(0.56f, 0.22f), p(0.54f, 0.44f), p(0.40f, 0.54f), p(0.14f, 0.54f),
+                ),
+            ),
+        ),
+        'G' to GlyphSpec(
+            advance = 0.72f,
+            strokes = listOf(
+                listOf(
+                    p(0.58f, 0.22f), p(0.42f, 0.06f), p(0.18f, 0.16f), p(0.10f, 0.52f),
+                    p(0.18f, 0.88f), p(0.44f, 0.98f), p(0.62f, 0.84f), p(0.62f, 0.56f), p(0.40f, 0.56f),
+                ),
+            ),
+        ),
+        'W' to GlyphSpec(
+            advance = 0.88f,
+            strokes = listOf(
+                listOf(
+                    p(0.08f, 0.08f), p(0.24f, 0.98f), p(0.44f, 0.42f),
+                    p(0.64f, 0.98f), p(0.80f, 0.08f),
+                ),
+            ),
+        ),
+        'J' to GlyphSpec(
+            advance = 0.54f,
+            strokes = listOf(
+                listOf(
+                    p(0.42f, 0.08f), p(0.42f, 0.76f), p(0.32f, 0.96f),
+                    p(0.14f, 0.94f), p(0.08f, 0.78f),
+                ),
+            ),
+        ),
+        'K' to GlyphSpec(
+            advance = 0.66f,
+            strokes = listOf(
+                listOf(p(0.14f, 0.06f), p(0.14f, 0.98f)),
+                listOf(p(0.56f, 0.08f), p(0.16f, 0.54f), p(0.58f, 0.98f)),
+            ),
+        ),
+        'L' to GlyphSpec(
+            advance = 0.56f,
+            strokes = listOf(
+                listOf(p(0.14f, 0.08f), p(0.14f, 0.96f), p(0.50f, 0.96f)),
+            ),
+        ),
+        'F' to GlyphSpec(
+            advance = 0.58f,
+            strokes = listOf(
+                listOf(p(0.14f, 0.98f), p(0.14f, 0.08f), p(0.52f, 0.08f)),
+                listOf(p(0.14f, 0.50f), p(0.44f, 0.50f)),
+            ),
+        ),
+        'H' to GlyphSpec(
+            advance = 0.68f,
+            strokes = listOf(
+                listOf(p(0.14f, 0.06f), p(0.14f, 0.98f)),
+                listOf(p(0.56f, 0.06f), p(0.56f, 0.98f)),
+                listOf(p(0.14f, 0.50f), p(0.56f, 0.50f)),
+            ),
+        ),
+        'S' to GlyphSpec(
+            advance = 0.62f,
+            strokes = listOf(
+                listOf(
+                    p(0.52f, 0.18f), p(0.36f, 0.06f), p(0.16f, 0.16f), p(0.14f, 0.36f),
+                    p(0.32f, 0.50f), p(0.52f, 0.64f), p(0.50f, 0.88f), p(0.30f, 0.98f), p(0.10f, 0.86f),
+                ),
+            ),
+        ),
+        'Ω' to GlyphSpec(
+            advance = 0.74f,
+            strokes = listOf(
+                listOf(
+                    p(0.08f, 0.96f), p(0.28f, 0.96f), p(0.16f, 0.68f), p(0.14f, 0.36f),
+                    p(0.28f, 0.12f), p(0.46f, 0.12f), p(0.60f, 0.36f), p(0.58f, 0.68f),
+                    p(0.46f, 0.96f), p(0.66f, 0.96f),
+                ),
+            ),
+        ),
+        'p' to GlyphSpec(
+            advance = 0.60f,
+            strokes = listOf(
+                listOf(
+                    p(0.14f, 0.40f), p(0.14f, 1.22f),
+                ),
+                listOf(
+                    p(0.14f, 0.52f), p(0.30f, 0.38f), p(0.48f, 0.48f), p(0.50f, 0.74f),
+                    p(0.38f, 0.95f), p(0.20f, 0.95f), p(0.14f, 0.80f),
+                ),
+            ),
+        ),
+        'h' to GlyphSpec(
+            advance = 0.60f,
+            strokes = listOf(
+                listOf(
+                    p(0.14f, 0.06f), p(0.14f, 0.98f),
+                    p(0.16f, 0.58f), p(0.32f, 0.40f), p(0.48f, 0.50f), p(0.50f, 0.98f),
+                ),
+            ),
+        ),
+        'g' to GlyphSpec(
+            advance = 0.60f,
+            strokes = listOf(
+                listOf(
+                    p(0.48f, 0.48f), p(0.32f, 0.38f), p(0.14f, 0.48f), p(0.12f, 0.74f),
+                    p(0.22f, 0.94f), p(0.40f, 0.94f), p(0.48f, 0.74f), p(0.49f, 0.42f),
+                    p(0.49f, 1.04f), p(0.38f, 1.22f), p(0.18f, 1.20f),
+                ),
+            ),
+        ),
+        'b' to GlyphSpec(
+            advance = 0.60f,
+            strokes = listOf(
+                listOf(
+                    p(0.14f, 0.06f), p(0.14f, 0.98f),
+                    p(0.16f, 0.56f), p(0.32f, 0.40f), p(0.48f, 0.50f), p(0.50f, 0.76f),
+                    p(0.38f, 0.96f), p(0.18f, 0.95f),
+                ),
+            ),
+        ),
+        'f' to GlyphSpec(
+            advance = 0.44f,
+            strokes = listOf(
+                listOf(p(0.38f, 0.10f), p(0.24f, 0.06f), p(0.18f, 0.22f), p(0.18f, 0.98f)),
+                listOf(p(0.06f, 0.44f), p(0.36f, 0.44f)),
+            ),
+        ),
+        'z' to GlyphSpec(
+            advance = 0.54f,
+            strokes = listOf(
+                listOf(p(0.10f, 0.42f), p(0.46f, 0.42f), p(0.10f, 0.96f), p(0.48f, 0.96f)),
+            ),
+        ),
+        'w' to GlyphSpec(
+            advance = 0.78f,
+            strokes = listOf(
+                listOf(
+                    p(0.08f, 0.42f), p(0.22f, 0.96f), p(0.38f, 0.56f),
+                    p(0.54f, 0.96f), p(0.68f, 0.42f),
+                ),
+            ),
+        ),
     )
 
     private fun glyphFor(ch: Char): GlyphSpec? = GLYPHS[ch]

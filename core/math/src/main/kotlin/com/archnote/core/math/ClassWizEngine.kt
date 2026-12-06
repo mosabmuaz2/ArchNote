@@ -394,6 +394,7 @@ enum class ClassWizMode(val label: String) {
     CALC("CALC"),
     EQN("EQN"),
     TABLE("TABLE"),
+    CONV("CONV"),
 }
 
 enum class ShiftState {
@@ -488,8 +489,20 @@ data class ClassWizState(
     val tableFocus: TableFocus = TableFocus.FX,
     val tableRows: List<FunctionTableRow> = emptyList(),
     val tableError: String? = null,
+    // CONV state (Civil & General Engineering Unit Converter)
+    val convCategory: UnitCategory = UnitCategory.STRESS,
+    val convFromUnit: EngineeringUnit = EngineeringUnitConverter.KPA,
+    val convToUnit: EngineeringUnit = EngineeringUnitConverter.MPA,
+    val convInput: String = "250",
 ) {
     val isShifted: Boolean get() = shiftState != ShiftState.OFF
+    val convInputValue: Double? get() = EngineeringUnitConverter.parseInput(convInput)
+    val convOutputValue: Double?
+        get() = convInputValue?.let { v ->
+            runCatching { EngineeringUnitConverter.convert(v, convFromUnit, convToUnit) }.getOrNull()
+        }
+    val convOutputFormatted: String
+        get() = convOutputValue?.let { EngineeringUnitConverter.formatValue(it) } ?: "—"
 }
 
 /**
@@ -542,6 +555,51 @@ class ClassWizController(
             showHistory = false,
         )
 
+    fun setConvCategory(state: ClassWizState, category: UnitCategory): ClassWizState {
+        val (from, to) = EngineeringUnitConverter.defaultPairFor(category)
+        return state.copy(
+            convCategory = category,
+            convFromUnit = from,
+            convToUnit = to,
+        )
+    }
+
+    fun setConvFromUnit(state: ClassWizState, unit: EngineeringUnit): ClassWizState {
+        if (unit.category != state.convCategory) return state
+        return state.copy(convFromUnit = unit)
+    }
+
+    fun setConvToUnit(state: ClassWizState, unit: EngineeringUnit): ClassWizState {
+        if (unit.category != state.convCategory) return state
+        return state.copy(convToUnit = unit)
+    }
+
+    fun swapConvUnits(state: ClassWizState): ClassWizState =
+        state.copy(
+            convFromUnit = state.convToUnit,
+            convToUnit = state.convFromUnit,
+        )
+
+    /**
+     * Sends the converted numeric value straight into the active `CALC` expression
+     * and switches to `CALC` so the user can keep calculating immediately.
+     */
+    fun sendConvResultToCalc(state: ClassWizState): ClassWizState {
+        val value = state.convOutputValue ?: return state
+        val tokens = EngineeringUnitConverter.formatForCalcTokens(value)
+        if (tokens.isEmpty()) return state
+        var doc = if (state.calcResult != null) NaturalMathEditor.clear() else state.calcDoc
+        for (tok in tokens) {
+            doc = NaturalMathEditor.insertToken(doc, tok)
+        }
+        return state.copy(
+            mode = ClassWizMode.CALC,
+            calcDoc = doc,
+            calcResult = null,
+            showHistory = false,
+        )
+    }
+
     fun onKey(state: ClassWizState, key: ClassWizKey): ClassWizState {
         // Control keys handled globally
         when (key) {
@@ -577,6 +635,7 @@ class ClassWizController(
             ClassWizMode.CALC -> handleCalcKey(state, key, shifted)
             ClassWizMode.EQN -> handleEqnKey(state, key)
             ClassWizMode.TABLE -> handleTableKey(state, key, shifted)
+            ClassWizMode.CONV -> handleConvKey(state, key)
         }
         return updated.copy(shiftState = nextShift)
     }
@@ -853,6 +912,58 @@ class ClassWizController(
     }
 
     // -------------------------------------------------------------------------
+    // CONV Mode (Zero-IME Numpad-Driven Civil & Engineering Unit Converter)
+    // -------------------------------------------------------------------------
+
+    private fun handleConvKey(state: ClassWizState, key: ClassWizKey): ClassWizState {
+        val cur = state.convInput
+        fun setInput(value: String) = state.copy(convInput = value)
+
+        return when (key) {
+            ClassWizKey.AC -> setInput("")
+            ClassWizKey.DEL -> {
+                val next = when {
+                    cur.endsWith("×10^") -> cur.dropLast(4)
+                    cur.isNotEmpty() -> cur.dropLast(1)
+                    else -> ""
+                }
+                setInput(next)
+            }
+            ClassWizKey.D0 -> setInput(cur + "0")
+            ClassWizKey.D1 -> setInput(cur + "1")
+            ClassWizKey.D2 -> setInput(cur + "2")
+            ClassWizKey.D3 -> setInput(cur + "3")
+            ClassWizKey.D4 -> setInput(cur + "4")
+            ClassWizKey.D5 -> setInput(cur + "5")
+            ClassWizKey.D6 -> setInput(cur + "6")
+            ClassWizKey.D7 -> setInput(cur + "7")
+            ClassWizKey.D8 -> setInput(cur + "8")
+            ClassWizKey.D9 -> setInput(cur + "9")
+            ClassWizKey.DOT -> {
+                if ("×10^" in cur || '.' in cur) state
+                else setInput(if (cur.isEmpty() || cur == "-") "${cur}0." else "$cur.")
+            }
+            ClassWizKey.EXP10X -> {
+                if ("×10^" in cur) state
+                else setInput(if (cur.isEmpty() || cur == "-") "${cur}1×10^" else "${cur}×10^")
+            }
+            ClassWizKey.NEG, ClassWizKey.SUB -> {
+                val expIdx = cur.indexOf("×10^")
+                if (expIdx >= 0) {
+                    val prefix = cur.substring(0, expIdx + 4)
+                    val expPart = cur.substring(expIdx + 4)
+                    val toggledExp = if (expPart.startsWith("-")) expPart.drop(1) else "-$expPart"
+                    setInput(prefix + toggledExp)
+                } else {
+                    val toggled = if (cur.startsWith("-")) cur.drop(1) else "-$cur"
+                    setInput(toggled)
+                }
+            }
+            else -> state
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Smart Payload Builders for "+ Insert 2D" & "+ Result"
     // -------------------------------------------------------------------------
 
@@ -888,6 +999,16 @@ class ClassWizController(
                     rows = state.tableRows.take(12),
                 )
             }
+            ClassWizMode.CONV -> {
+                val inputVal = state.convInputValue ?: return null
+                val outputVal = state.convOutputValue ?: return null
+                val lhs = "${EngineeringUnitConverter.formatValue(inputVal)} ${state.convFromUnit.symbol}"
+                val rhs = "${EngineeringUnitConverter.formatValue(outputVal)} ${state.convToUnit.symbol}"
+                MathFormulaCardPayload.Calculation(
+                    expression = listOf(NaturalMathNode.Token(lhs)),
+                    resultText = rhs,
+                )
+            }
         }
     }
 
@@ -904,6 +1025,10 @@ class ClassWizController(
             ClassWizMode.TABLE -> {
                 if (state.tableRows.isEmpty()) null
                 else state.tableRows.take(5).joinToString("; ") { "(${it.xText}, ${it.fxText})" }
+            }
+            ClassWizMode.CONV -> {
+                val outputVal = state.convOutputValue ?: return null
+                "${EngineeringUnitConverter.formatValue(outputVal)} ${state.convToUnit.symbol}"
             }
         }
     }

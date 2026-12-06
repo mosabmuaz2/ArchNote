@@ -52,6 +52,7 @@ fun ClassWizKeypad(
     showExact: Boolean,
     showHistory: Boolean,
     onKey: (ClassWizKey) -> Unit,
+    compactNumpadOnly: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val shifted = shiftState != ShiftState.OFF
@@ -61,6 +62,46 @@ fun ClassWizKeypad(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
+        if (compactNumpadOnly) {
+            // Spacious uncluttered numpad for CONV mode (0–9, ., (−), ×10ˣ, DEL, AC)
+            ConvNumpadRow(
+                keys = listOf(
+                    Triple("7", ClassWizKey.D7, KeyVisualRole.NUMPAD_DIGIT) to 1f,
+                    Triple("8", ClassWizKey.D8, KeyVisualRole.NUMPAD_DIGIT) to 1f,
+                    Triple("9", ClassWizKey.D9, KeyVisualRole.NUMPAD_DIGIT) to 1f,
+                    Triple("DEL", ClassWizKey.DEL, KeyVisualRole.DANGER_SOFT) to 1f,
+                ),
+                onKey = onKey,
+            )
+            ConvNumpadRow(
+                keys = listOf(
+                    Triple("4", ClassWizKey.D4, KeyVisualRole.NUMPAD_DIGIT) to 1f,
+                    Triple("5", ClassWizKey.D5, KeyVisualRole.NUMPAD_DIGIT) to 1f,
+                    Triple("6", ClassWizKey.D6, KeyVisualRole.NUMPAD_DIGIT) to 1f,
+                    Triple("AC", ClassWizKey.AC, KeyVisualRole.DANGER_SOFT) to 1f,
+                ),
+                onKey = onKey,
+            )
+            ConvNumpadRow(
+                keys = listOf(
+                    Triple("1", ClassWizKey.D1, KeyVisualRole.NUMPAD_DIGIT) to 1f,
+                    Triple("2", ClassWizKey.D2, KeyVisualRole.NUMPAD_DIGIT) to 1f,
+                    Triple("3", ClassWizKey.D3, KeyVisualRole.NUMPAD_DIGIT) to 1f,
+                    Triple("(−)", ClassWizKey.NEG, KeyVisualRole.NUMPAD_OP) to 1f,
+                ),
+                onKey = onKey,
+            )
+            ConvNumpadRow(
+                keys = listOf(
+                    Triple("0", ClassWizKey.D0, KeyVisualRole.NUMPAD_DIGIT) to 2f,
+                    Triple(".", ClassWizKey.DOT, KeyVisualRole.NUMPAD_DIGIT) to 1f,
+                    Triple("×10ˣ", ClassWizKey.EXP10X, KeyVisualRole.NUMPAD_OP) to 1f,
+                ),
+                onKey = onKey,
+            )
+            return
+        }
+
         // Zone 1: Control Row
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -294,6 +335,33 @@ fun ClassWizKeypad(
             ),
             onKey = onKey,
         )
+    }
+}
+
+@Composable
+private fun ConvNumpadRow(
+    keys: List<Pair<Triple<String, ClassWizKey, KeyVisualRole>, Float>>,
+    onKey: (ClassWizKey) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        keys.forEach { (spec, weight) ->
+            val (label, key, role) = spec
+            KeypadButton(
+                label = label,
+                role = role,
+                height = 46.dp,
+                fontSize = when {
+                    label.length >= 4 -> 13.sp
+                    label == "DEL" || label == "AC" -> 13.sp
+                    else -> 17.sp
+                },
+                onClick = { onKey(key) },
+                modifier = Modifier.weight(weight),
+            )
+        }
     }
 }
 

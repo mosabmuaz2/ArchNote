@@ -47,6 +47,10 @@ class DockAndToolsHubTest {
 
         val textActiveState = defaultState.copy(activeTool = ActiveTool.TEXT)
         assertThat(DockLayoutSpec.hasActivePersistentToolBadge(textActiveState)).isTrue()
+
+        // ClassWiz calculator opened from inside Tools hub lights up the persistent tool dot badge
+        assertThat(DockLayoutSpec.hasActivePersistentToolBadge(defaultState, isClassWizOpen = true)).isTrue()
+        assertThat(DockLayoutSpec.hasActivePersistentToolBadge(defaultState, isClassWizOpen = false)).isFalse()
     }
 
     @Test

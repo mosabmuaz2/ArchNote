@@ -15,14 +15,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,10 +49,13 @@ import com.archnote.core.math.ClassWizHistoryItem
 import com.archnote.core.math.ClassWizKey
 import com.archnote.core.math.ClassWizMode
 import com.archnote.core.math.ClassWizState
+import com.archnote.core.math.EngineeringUnit
+import com.archnote.core.math.EngineeringUnitConverter
 import com.archnote.core.math.EqnSolution
 import com.archnote.core.math.EqnSubMode
 import com.archnote.core.math.SlotPath
 import com.archnote.core.math.TableFocus
+import com.archnote.core.math.UnitCategory
 
 /**
  * Non-blocking, translucent floating side-docked Casio fx-991DEX ClassWiz Engineering Calculator.
@@ -68,6 +77,11 @@ fun ClassWizCalculatorPanel(
     onFocusEqnCell: (Int) -> Unit,
     onFocusTableSlot: (TableFocus) -> Unit,
     onFocusTableFxSlot: (SlotPath, Int?) -> Unit,
+    onSelectConvCategory: (UnitCategory) -> Unit = {},
+    onSelectConvFromUnit: (EngineeringUnit) -> Unit = {},
+    onSelectConvToUnit: (EngineeringUnit) -> Unit = {},
+    onSwapConvUnits: () -> Unit = {},
+    onSendConvToCalc: () -> Unit = {},
     onInsert2D: () -> Unit,
     onInsertInkResult: () -> Unit,
     onCopyResult: () -> Unit,
@@ -136,7 +150,7 @@ fun ClassWizCalculatorPanel(
                 PanelIconAction(label = "✕", onClick = onClose)
             }
 
-            // Active Mode Display Screen (CALC / EQN / TABLE)
+            // Active Mode Display Screen (CALC / EQN / TABLE / CONV)
             when (state.mode) {
                 ClassWizMode.CALC -> CalcScreenSection(
                     state = state,
@@ -153,23 +167,34 @@ fun ClassWizCalculatorPanel(
                     onFocusTableSlot = onFocusTableSlot,
                     onFocusTableFxSlot = onFocusTableFxSlot,
                 )
+                ClassWizMode.CONV -> ConvScreenSection(
+                    state = state,
+                    onSelectCategory = onSelectConvCategory,
+                    onSelectFromUnit = onSelectConvFromUnit,
+                    onSelectToUnit = onSelectConvToUnit,
+                    onSwapUnits = onSwapConvUnits,
+                )
             }
 
-            // Smart Insert Action Strip (+ Insert 2D | + Result | Copy)
+            // Smart Insert Action Strip (CONV adds "→ CALC" alongside "+ Insert 2D" & "+ Result")
             SmartInsertActionRow(
+                showSendToCalc = state.mode == ClassWizMode.CONV,
+                canSendToCalc = state.mode == ClassWizMode.CONV && state.convOutputValue != null,
                 canInsert2D = canInsert2D,
                 canInsertResult = canInsertResult,
+                onSendToCalc = onSendConvToCalc,
                 onInsert2D = onInsert2D,
                 onInsertInkResult = onInsertInkResult,
                 onCopyResult = onCopyResult,
             )
 
-            // Built-in Zero-IME Casio ClassWiz Custom Keypad
+            // Built-in Zero-IME Casio ClassWiz Custom Keypad (auto-collapses to clean numpad in CONV)
             ClassWizKeypad(
                 shiftState = state.shiftState,
                 angleMode = state.angleMode,
                 showExact = state.showExact,
                 showHistory = state.showHistory,
+                compactNumpadOnly = state.mode == ClassWizMode.CONV,
                 onKey = onKey,
             )
         }
@@ -797,13 +822,304 @@ private fun NumericSlotBox(
 }
 
 // -----------------------------------------------------------------------------
+// CONV Screen (18 Strictly Separated Civil & Engineering Unit Domains — Zero IME)
+// -----------------------------------------------------------------------------
+
+private enum class ConvUnitPickerTarget {
+    NONE,
+    FROM,
+    TO,
+}
+
+@Composable
+private fun ConvScreenSection(
+    state: ClassWizState,
+    onSelectCategory: (UnitCategory) -> Unit,
+    onSelectFromUnit: (EngineeringUnit) -> Unit,
+    onSelectToUnit: (EngineeringUnit) -> Unit,
+    onSwapUnits: () -> Unit,
+) {
+    val colors = LocalArchNoteColors.current
+    val lcdShape = RoundedCornerShape(12.dp)
+    val categoryUnits = remember(state.convCategory) {
+        EngineeringUnitConverter.unitsFor(state.convCategory)
+    }
+    var pickerTarget by remember(state.convCategory) { mutableStateOf(ConvUnitPickerTarget.NONE) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(lcdShape)
+            .background(colors.desk.copy(alpha = 0.55f))
+            .border(1.dp, colors.outlineHairline, lcdShape)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Strictly Separated Horizontal Category Chips
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            items(UnitCategory.entries, key = { it.name }) { category ->
+                val selected = state.convCategory == category
+                Box(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (selected) colors.primary else colors.surfacePopover.copy(alpha = 0.72f),
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (selected) colors.primary else colors.outlineHairline,
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                        .clickable {
+                            pickerTarget = ConvUnitPickerTarget.NONE
+                            onSelectCategory(category)
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = category.label,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) colors.onPrimary else colors.onSurface,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        // FROM Card (Unit Selector Chip + Live Zero-IME Numeric Input Slot)
+        ConvUnitCard(
+            roleLabel = "FROM",
+            unitLabel = state.convFromUnit.displayLabel,
+            valueText = state.convInput.ifEmpty { "0" },
+            isPlaceholder = state.convInput.isEmpty(),
+            isPickerOpen = pickerTarget == ConvUnitPickerTarget.FROM,
+            isOutputAccent = false,
+            onTogglePicker = {
+                pickerTarget = if (pickerTarget == ConvUnitPickerTarget.FROM) {
+                    ConvUnitPickerTarget.NONE
+                } else {
+                    ConvUnitPickerTarget.FROM
+                }
+            },
+        )
+
+        if (pickerTarget == ConvUnitPickerTarget.FROM) {
+            ConvUnitChipStrip(
+                units = categoryUnits,
+                selectedUnit = state.convFromUnit,
+                onSelectUnit = { unit ->
+                    onSelectFromUnit(unit)
+                    pickerTarget = ConvUnitPickerTarget.NONE
+                },
+            )
+        }
+
+        // 1-Tap Swap (⇅) Divider Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(1.dp)
+                    .background(colors.outlineHairline),
+            )
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(colors.primaryContainer)
+                    .border(1.dp, colors.primary.copy(alpha = 0.55f), CircleShape)
+                    .clickable(onClick = onSwapUnits),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "⇅",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onPrimaryContainer,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(1.dp)
+                    .background(colors.outlineHairline),
+            )
+        }
+
+        // TO Card (Unit Selector Chip + Instant Live Converted Readout)
+        ConvUnitCard(
+            roleLabel = "TO",
+            unitLabel = state.convToUnit.displayLabel,
+            valueText = state.convOutputFormatted,
+            isPlaceholder = state.convOutputValue == null,
+            isPickerOpen = pickerTarget == ConvUnitPickerTarget.TO,
+            isOutputAccent = true,
+            onTogglePicker = {
+                pickerTarget = if (pickerTarget == ConvUnitPickerTarget.TO) {
+                    ConvUnitPickerTarget.NONE
+                } else {
+                    ConvUnitPickerTarget.TO
+                }
+            },
+        )
+
+        if (pickerTarget == ConvUnitPickerTarget.TO) {
+            ConvUnitChipStrip(
+                units = categoryUnits,
+                selectedUnit = state.convToUnit,
+                onSelectUnit = { unit ->
+                    onSelectToUnit(unit)
+                    pickerTarget = ConvUnitPickerTarget.NONE
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConvUnitCard(
+    roleLabel: String,
+    unitLabel: String,
+    valueText: String,
+    isPlaceholder: Boolean,
+    isPickerOpen: Boolean,
+    isOutputAccent: Boolean,
+    onTogglePicker: () -> Unit,
+) {
+    val colors = LocalArchNoteColors.current
+    val cardShape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(
+                if (isOutputAccent) colors.primaryContainer.copy(alpha = 0.22f)
+                else colors.surfacePopover.copy(alpha = 0.90f),
+            )
+            .border(
+                width = if (isPickerOpen || isOutputAccent) 1.2.dp else 1.dp,
+                color = if (isPickerOpen || isOutputAccent) colors.primary.copy(alpha = 0.65f) else colors.outlineHairline,
+                shape = cardShape,
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (isPickerOpen) colors.primary else colors.desk.copy(alpha = 0.72f))
+                .border(
+                    width = 1.dp,
+                    color = if (isPickerOpen) colors.primary else colors.outlineHairline,
+                    shape = RoundedCornerShape(8.dp),
+                )
+                .clickable(onClick = onTogglePicker)
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = roleLabel,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (isPickerOpen) colors.onPrimary.copy(alpha = 0.8f) else colors.onSurfaceVariant,
+            )
+            Text(
+                text = "$unitLabel ▾",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isPickerOpen) colors.onPrimary else colors.onSurface,
+                maxLines = 1,
+            )
+        }
+
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Text(
+                text = valueText,
+                fontSize = if (isOutputAccent) 19.sp else 18.sp,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Bold,
+                color = when {
+                    isPlaceholder -> colors.onSurfaceVariant.copy(alpha = 0.45f)
+                    isOutputAccent -> colors.primary
+                    else -> colors.onSurface
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConvUnitChipStrip(
+    units: List<EngineeringUnit>,
+    selectedUnit: EngineeringUnit,
+    onSelectUnit: (EngineeringUnit) -> Unit,
+) {
+    val colors = LocalArchNoteColors.current
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(colors.surfacePopover.copy(alpha = 0.78f))
+            .border(1.dp, colors.outlineHairline, RoundedCornerShape(8.dp))
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        items(units, key = { it.id }) { unit ->
+            val selected = unit.id == selectedUnit.id
+            Box(
+                modifier = Modifier
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (selected) colors.primaryContainer else colors.desk.copy(alpha = 0.6f))
+                    .border(
+                        width = 1.dp,
+                        color = if (selected) colors.primary else colors.outlineHairline,
+                        shape = RoundedCornerShape(7.dp),
+                    )
+                    .clickable { onSelectUnit(unit) }
+                    .padding(horizontal = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = unit.displayLabel,
+                    fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
 // Smart Insert Strip & Small Chrome Helpers
 // -----------------------------------------------------------------------------
 
 @Composable
 private fun SmartInsertActionRow(
+    showSendToCalc: Boolean = false,
+    canSendToCalc: Boolean = false,
     canInsert2D: Boolean,
     canInsertResult: Boolean,
+    onSendToCalc: () -> Unit = {},
     onInsert2D: () -> Unit,
     onInsertInkResult: () -> Unit,
     onCopyResult: () -> Unit,
@@ -814,10 +1130,35 @@ private fun SmartInsertActionRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (showSendToCalc) {
+            Box(
+                modifier = Modifier
+                    .weight(0.95f)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (canSendToCalc) colors.desk.copy(alpha = 0.85f) else colors.desk.copy(alpha = 0.35f))
+                    .border(
+                        width = 1.dp,
+                        color = if (canSendToCalc) colors.primary.copy(alpha = 0.6f) else colors.outlineHairline,
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                    .clickable(enabled = canSendToCalc, onClick = onSendToCalc),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "→ CALC",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (canSendToCalc) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f),
+                    maxLines = 1,
+                )
+            }
+        }
+
         // Primary: + Insert 2D (Smart Textbook Vector Insert)
         Box(
             modifier = Modifier
-                .weight(1.35f)
+                .weight(if (showSendToCalc) 1.15f else 1.35f)
                 .height(38.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(if (canInsert2D) colors.primary else colors.desk.copy(alpha = 0.5f))
@@ -826,7 +1167,7 @@ private fun SmartInsertActionRow(
         ) {
             Text(
                 text = "+ Insert 2D",
-                fontSize = 12.5.sp,
+                fontSize = if (showSendToCalc) 11.5.sp else 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (canInsert2D) colors.onPrimary else colors.onSurfaceVariant.copy(alpha = 0.45f),
                 maxLines = 1,
@@ -836,7 +1177,7 @@ private fun SmartInsertActionRow(
         // Secondary: + Result (Quick Handwritten Ink Insert)
         Box(
             modifier = Modifier
-                .weight(1f)
+                .weight(if (showSendToCalc) 0.95f else 1f)
                 .height(38.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(if (canInsertResult) colors.primaryContainer else colors.desk.copy(alpha = 0.4f))
@@ -850,7 +1191,7 @@ private fun SmartInsertActionRow(
         ) {
             Text(
                 text = "+ Result",
-                fontSize = 12.sp,
+                fontSize = if (showSendToCalc) 11.5.sp else 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (canInsertResult) colors.onPrimaryContainer else colors.onSurfaceVariant.copy(alpha = 0.45f),
                 maxLines = 1,

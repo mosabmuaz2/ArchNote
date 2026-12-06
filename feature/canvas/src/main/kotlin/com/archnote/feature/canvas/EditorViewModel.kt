@@ -61,8 +61,10 @@ import com.archnote.core.math.ClassWizHistoryItem
 import com.archnote.core.math.ClassWizKey
 import com.archnote.core.math.ClassWizMode
 import com.archnote.core.math.ClassWizState
+import com.archnote.core.math.EngineeringUnit
 import com.archnote.core.math.EqnSubMode
 import com.archnote.core.math.EqualsSignDetector
+import com.archnote.core.math.UnitCategory
 import com.archnote.core.math.SlotPath
 import com.archnote.core.math.TableFocus
 import com.archnote.core.math.ForceDecompositionResult
@@ -5249,6 +5251,26 @@ class EditorViewModel @Inject constructor(
 
     fun onClassWizFocusTableFxSlot(path: SlotPath, cursorIndex: Int?) {
         _classWizState.update { classWizController.focusTableFxSlot(it, path, cursorIndex) }
+    }
+
+    fun onClassWizSelectConvCategory(category: UnitCategory) {
+        _classWizState.update { classWizController.setConvCategory(it, category) }
+    }
+
+    fun onClassWizSelectConvFromUnit(unit: EngineeringUnit) {
+        _classWizState.update { classWizController.setConvFromUnit(it, unit) }
+    }
+
+    fun onClassWizSelectConvToUnit(unit: EngineeringUnit) {
+        _classWizState.update { classWizController.setConvToUnit(it, unit) }
+    }
+
+    fun onClassWizSwapConvUnits() {
+        _classWizState.update { classWizController.swapConvUnits(it) }
+    }
+
+    fun onClassWizSendConvToCalc() {
+        _classWizState.update { classWizController.sendConvResultToCalc(it) }
     }
 
     fun buildClassWizInsert2DPayload(): MathFormulaCardPayload? =

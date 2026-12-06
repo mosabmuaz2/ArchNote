@@ -85,8 +85,10 @@ object DockLayoutSpec {
     fun coreToolsFor(mode: WorkspaceMode): List<CoreDockTool> = CORE_TOOLS
 
     /** Subtle active dot badge on the Tools button when a persistent hub tool is active. */
-    fun hasActivePersistentToolBadge(state: EditorChromeUiState): Boolean =
-        state.isRulerVisible || state.activeTool == ActiveTool.TEXT
+    fun hasActivePersistentToolBadge(
+        state: EditorChromeUiState,
+        isClassWizOpen: Boolean = false,
+    ): Boolean = state.isRulerVisible || state.activeTool == ActiveTool.TEXT || isClassWizOpen
 
     fun isToolsHubOrChildSurface(surface: TransientSurface?): Boolean = when (surface) {
         TransientSurface.ToolsHub,
