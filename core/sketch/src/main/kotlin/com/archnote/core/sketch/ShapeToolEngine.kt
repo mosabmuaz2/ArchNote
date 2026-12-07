@@ -75,17 +75,26 @@ object ShapeToolEngine {
         raw: List<Point2D>,
         angleSnapEnabled: Boolean = true,
         minPathUnits: Float = 80f,
+    ): RecognizedShape? = runCatching {
+        detectCornerPolylineInternal(raw, angleSnapEnabled, minPathUnits)
+    }.getOrNull()
+
+    private fun detectCornerPolylineInternal(
+        raw: List<Point2D>,
+        angleSnapEnabled: Boolean,
+        minPathUnits: Float,
     ): RecognizedShape? {
         if (raw.size < 3) return null
         val deduped = ArrayList<Point2D>(raw.size)
         for (p in raw) {
+            if (!p.x.isFinite() || !p.y.isFinite()) continue
             if (deduped.isEmpty() || PolylineMath.dist(deduped.last(), p) > 1.0f) {
                 deduped.add(p)
             }
         }
         if (deduped.size < 3) return null
         val totalLen = PolylineMath.pathLength(deduped)
-        if (totalLen < minPathUnits) return null
+        if (!totalLen.isFinite() || totalLen < minPathUnits) return null
 
         val pts = PolylineMath.resample(deduped, 6f)
         if (pts.size < 4) return null
@@ -297,6 +306,29 @@ object ShapeToolEngine {
         existingShapes: List<ShapeState>,
         snapToShapes: Boolean = true,
         angleSnap: Boolean = true,
+    ): ShapeBuildResult? = runCatching {
+        if (!start.x.isFinite() || !start.y.isFinite() || !end.x.isFinite() || !end.y.isFinite()) {
+            return@runCatching null
+        }
+        buildGuidedShapeInternal(
+            toolKind = toolKind,
+            start = start,
+            end = end,
+            rawPoints = rawPoints,
+            existingShapes = existingShapes,
+            snapToShapes = snapToShapes,
+            angleSnap = angleSnap,
+        )
+    }.getOrNull()
+
+    private fun buildGuidedShapeInternal(
+        toolKind: ShapeToolKind,
+        start: Point2D,
+        end: Point2D,
+        rawPoints: List<Point2D>,
+        existingShapes: List<ShapeState>,
+        snapToShapes: Boolean,
+        angleSnap: Boolean,
     ): ShapeBuildResult? {
         val snappedStartMatch = if (snapToShapes) findMagneticSnap(start, existingShapes) else null
         val effStart = snappedStartMatch?.snappedPoint ?: start

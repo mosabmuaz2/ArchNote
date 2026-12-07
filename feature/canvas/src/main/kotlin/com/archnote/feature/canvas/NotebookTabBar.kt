@@ -3,7 +3,6 @@ package com.archnote.feature.canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,18 +62,17 @@ fun NotebookTabBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
-    val scrollState = rememberScrollState()
 
     ArchNoteGlassSurface(
-        modifier = modifier.height(38.dp),
+        modifier = modifier
+            .padding(horizontal = 8.dp)
+            .height(38.dp),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
         surfaceColor = colors.surfacePopover,
         elevation = 6.dp,
     ) {
         Row(
-            modifier = Modifier
-                .horizontalScroll(scrollState)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -102,67 +102,79 @@ fun NotebookTabBar(
                 )
             }
 
-            tabsState.tabs.forEach { tab ->
-                val isActive = tab.notebookId == tabsState.activeNotebookId
-                val pillShape = RoundedCornerShape(12.dp)
-                Row(
-                    modifier = Modifier
-                        .height(30.dp)
-                        .widthIn(min = 96.dp, max = 184.dp)
-                        .clip(pillShape)
-                        .background(if (isActive) colors.primaryContainer else colors.surfaceElevated.copy(alpha = 0.65f))
-                        .border(
-                            width = 1.dp,
-                            color = if (isActive) colors.primary.copy(alpha = 0.55f) else colors.outlineHairline,
-                            shape = pillShape,
-                        )
-                        .clickable(
-                            role = Role.Tab,
-                            onClick = { onSelectTab(tab.notebookId) },
-                        )
-                        .padding(start = 10.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
+            // Horizontally scrollable LazyRow with capped tab widths (max 180 dp) so long PDF
+            // filenames never break the tab bar or push Home / `+` buttons off-screen.
+            LazyRow(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                items(
+                    items = tabsState.tabs,
+                    key = { it.notebookId },
+                ) { tab ->
+                    val isActive = tab.notebookId == tabsState.activeNotebookId
+                    val pillShape = RoundedCornerShape(12.dp)
+                    Row(
                         modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(Color(tab.subjectColorArgb)),
-                    )
-                    Text(
-                        text = tab.title.ifBlank { "Untitled" },
-                        style = ArchNoteTypography.labelMedium.copy(
-                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                        ),
-                        color = if (isActive) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .semantics { contentDescription = "Close ${tab.title}" }
+                            .height(30.dp)
+                            .widthIn(min = 96.dp, max = 180.dp)
+                            .clip(pillShape)
+                            .background(if (isActive) colors.primaryContainer else colors.surfaceElevated.copy(alpha = 0.65f))
+                            .border(
+                                width = 1.dp,
+                                color = if (isActive) colors.primary.copy(alpha = 0.55f) else colors.outlineHairline,
+                                shape = pillShape,
+                            )
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                role = Role.Button,
-                                onClick = { onCloseTab(tab.notebookId) },
-                            ),
-                        contentAlignment = Alignment.Center,
+                                role = Role.Tab,
+                                onClick = { onSelectTab(tab.notebookId) },
+                            )
+                            .padding(start = 10.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(
-                            text = "×",
-                            style = ArchNoteTypography.labelLarge,
-                            color = if (isActive) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Color(tab.subjectColorArgb)),
                         )
+                        Text(
+                            text = tab.title.ifBlank { "Untitled" },
+                            style = ArchNoteTypography.labelMedium.copy(
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (isActive) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .semantics { contentDescription = "Close ${tab.title}" }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = { onCloseTab(tab.notebookId) },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "×",
+                                style = ArchNoteTypography.labelLarge,
+                                color = if (isActive) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
 
-            // `+` button to quickly open another existing notebook or create a new one
+            // Pinned `+` button to quickly open another existing notebook or create a new one
             Box(
                 modifier = Modifier
                     .size(30.dp)

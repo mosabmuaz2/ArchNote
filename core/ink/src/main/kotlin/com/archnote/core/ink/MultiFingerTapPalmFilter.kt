@@ -32,7 +32,7 @@ enum class MultiFingerTapAction {
  */
 class MultiFingerTapPalmFilter(
     density: Float,
-    private val stylusCooldownMs: Long = STYLUS_COOLDOWN_MS,
+    @Volatile var stylusCooldownMs: Long = STYLUS_COOLDOWN_MS,
     private val maxStaggerMs: Long = MAX_SIMULTANEOUS_STAGGER_MS,
     private val maxDurationMs: Long = MAX_TAP_DURATION_MS,
     maxTravelDp: Float = MAX_FINGER_TRAVEL_DP,

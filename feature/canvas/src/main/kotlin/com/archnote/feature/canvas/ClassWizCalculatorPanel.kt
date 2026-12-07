@@ -46,6 +46,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.archnote.core.designsystem.ArchNoteGlassSurface
+import android.view.HapticFeedbackConstants
+import androidx.compose.ui.platform.LocalView
 import com.archnote.core.designsystem.ArchNoteIcons
 import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.ArchNoteTypography
@@ -94,11 +96,21 @@ fun ClassWizCalculatorPanel(
     onMinimize: () -> Unit,
     onClose: () -> Unit,
     onHeaderDrag: (Offset) -> Unit = {},
+    hapticFeedbackEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
+    val view = LocalView.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val latestOnHeaderDrag by rememberUpdatedState(onHeaderDrag)
+    val dispatchKey: (ClassWizKey) -> Unit = remember(onKey, hapticFeedbackEnabled, view) {
+        { key ->
+            if (hapticFeedbackEnabled) {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+            onKey(key)
+        }
+    }
 
     // Strict Zero-IME guarantee: immediately hide soft keyboard whenever calculator opens.
     LaunchedEffect(Unit) {
@@ -222,7 +234,7 @@ fun ClassWizCalculatorPanel(
                 canInsert2D = canInsert2D,
                 canInsertResult = canInsertResult,
                 onSendToCalc = onSendConvToCalc,
-                onToggleStoD = { onKey(ClassWizKey.S_TO_D) },
+                onToggleStoD = { dispatchKey(ClassWizKey.S_TO_D) },
                 onInsert2D = onInsert2D,
                 onInsertInkResult = onInsertInkResult,
                 onCopyResult = onCopyResult,
@@ -239,7 +251,7 @@ fun ClassWizCalculatorPanel(
                 showExact = state.showExact,
                 showHistory = state.showHistory,
                 compactNumpadOnly = state.mode == ClassWizMode.CONV,
-                onKey = onKey,
+                onKey = dispatchKey,
             )
             }
         }

@@ -112,6 +112,8 @@ import com.archnote.core.domain.NotebookRepository
 import com.archnote.core.domain.OpenTabRepository
 import com.archnote.core.domain.PdfRepository
 import com.archnote.core.domain.SearchRepository
+import com.archnote.core.domain.SettingsRepository
+import com.archnote.core.model.AppSettings
 import com.archnote.core.model.GlobalSearchResults
 import com.archnote.core.model.LibrarySortOrder
 import com.archnote.core.model.Notebook
@@ -186,6 +188,7 @@ data class LibraryUiState(
     val completedPdfExportUri: String? = null,
     val statusMessage: String? = null,
     val lastTrashedNotebookId: String? = null,
+    val appSettings: AppSettings = AppSettings(),
 )
 
 @HiltViewModel
@@ -194,6 +197,7 @@ class LibraryViewModel @Inject constructor(
     private val openTabRepository: OpenTabRepository,
     private val pdfRepository: PdfRepository,
     private val searchRepository: SearchRepository,
+    private val settingsRepository: SettingsRepository,
 ) : ViewModel() {
 
     private val _selectedSubjectId = MutableStateFlow<String?>(null)
@@ -234,6 +238,11 @@ class LibraryViewModel @Inject constructor(
         viewModelScope.launch {
             notebookRepository.observeTrashedNotebooks().collectLatest { trashed ->
                 _uiState.update { it.copy(trashedNotebooks = trashed.toImmutableList()) }
+            }
+        }
+        viewModelScope.launch {
+            settingsRepository.settings.collectLatest { appSettings ->
+                _uiState.update { it.copy(appSettings = appSettings) }
             }
         }
     }
@@ -461,6 +470,10 @@ class LibraryViewModel @Inject constructor(
                 lineSpacingMm = request.lineSpacingMm,
                 gridSpacingMm = request.gridSpacingMm,
             )
+            val defaultDir = _uiState.value.appSettings.defaultScrollDirection
+            if (defaultDir != nb.scrollingDirection) {
+                notebookRepository.updateNotebookScrollingDirection(nb.id, defaultDir)
+            }
             onCreated(nb.id)
         }
     }
@@ -1288,7 +1301,11 @@ fun LibraryScreen(
             subjects = state.subjects,
             initialSubjectId = state.selectedSubjectId,
             initialTitle = "",
-            initialTemplate = currentSubject?.defaultTemplate ?: TemplateType.GRID_5MM,
+            initialPaperSize = state.appSettings.defaultPaperSize,
+            initialOrientation = state.appSettings.defaultPaperOrientation,
+            initialTemplate = currentSubject?.defaultTemplate ?: state.appSettings.defaultTemplate,
+            initialLineSpacingMm = state.appSettings.defaultLineSpacingMm,
+            initialGridSpacingMm = state.appSettings.defaultGridSpacingMm,
             onDismiss = { showCreateNotebookSheet = false },
             onConfirmCreate = { req ->
                 showCreateNotebookSheet = false
@@ -1478,6 +1495,7 @@ fun LibraryScreen(
             onConfirmImport = { request ->
                 viewModel.confirmPdfImport(request, onImported = onOpenNotebook)
             },
+            initialMarginMode = state.appSettings.defaultPdfMarginExpansion,
         )
     }
 

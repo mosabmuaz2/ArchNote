@@ -35,8 +35,9 @@ object ForceTriangleDiagramGeometry {
      * while preserving the exact quadrant signs of `Fx` and `Fy`.
      */
     fun computeForceDimensions(angleRad: Double): DiagramDimensions {
-        val ux = cos(angleRad).toFloat()
-        val uy = -sin(angleRad).toFloat() // world Y points down
+        val safeAngle = if (angleRad.isFinite()) angleRad else 0.0
+        val ux = cos(safeAngle).toFloat()
+        val uy = -sin(safeAngle).toFloat() // world Y points down
         val hasX = abs(ux) > 1e-4f
         val hasY = abs(uy) > 1e-4f
         return when {
@@ -98,8 +99,11 @@ object ForceTriangleDiagramGeometry {
     )
 
     private fun localVertices(scale: Float, params: StampParams): LocalVertices {
-        val w = (params.diagramWidthUnits ?: DEFAULT_WIDTH_UNITS).coerceIn(0f, 4000f) * scale
-        val h = (params.diagramHeightUnits ?: (DEFAULT_WIDTH_UNITS * 0.72f)).coerceIn(0f, 4000f) * scale
+        val safeScale = if (scale.isFinite()) scale.coerceIn(0.1f, 10f) else 1f
+        val rawW = params.diagramWidthUnits?.takeIf { it.isFinite() } ?: DEFAULT_WIDTH_UNITS
+        val rawH = params.diagramHeightUnits?.takeIf { it.isFinite() } ?: (DEFAULT_WIDTH_UNITS * 0.72f)
+        val w = rawW.coerceIn(0f, 4000f) * safeScale
+        val h = rawH.coerceIn(0f, 4000f) * safeScale
         val sx = if ((params.diagramSignX ?: 1f) >= 0f) 1f else -1f
         val sy = if ((params.diagramSignY ?: -1f) >= 0f) 1f else -1f
         val dx = w * sx
@@ -111,12 +115,13 @@ object ForceTriangleDiagramGeometry {
     }
 
     fun buildForcePolylines(scale: Float, params: StampParams): List<StampPolyline> {
-        val v = localVertices(scale, params)
+        val safeScale = if (scale.isFinite()) scale.coerceIn(0.1f, 10f) else 1f
+        val v = localVertices(safeScale, params)
         val out = ArrayList<StampPolyline>(10)
         val hypLen = hypot(v.dx.toDouble(), v.dy.toDouble()).toFloat()
         val hasX = abs(v.dx) >= 20f
         val hasY = abs(v.dy) >= 20f
-        val arrowHeadMain = (min(hypLen * 0.14f, 42f * scale)).coerceIn(16f, 70f)
+        val arrowHeadMain = (min(hypLen * 0.14f, 42f * safeScale)).coerceIn(16f, 70f)
         val arrowHeadComp = (arrowHeadMain * 0.76f).coerceIn(14f, 54f)
 
         // Dashed horizontal Fx component + solid arrowhead
@@ -157,15 +162,16 @@ object ForceTriangleDiagramGeometry {
 
         // Right-angle mark at corner & α angle arc at origin when both components exist
         if (hasX && hasY) {
-            addRightAngleMark(out, v.corner, v.origin, v.tip, scale)
-            addAngleArc(out, v.origin, v.corner, v.tip, scale)
+            addRightAngleMark(out, v.corner, v.origin, v.tip, safeScale)
+            addAngleArc(out, v.origin, v.corner, v.tip, safeScale)
         }
 
         return out
     }
 
     fun buildRightTrianglePolylines(scale: Float, params: StampParams): List<StampPolyline> {
-        val v = localVertices(scale, params)
+        val safeScale = if (scale.isFinite()) scale.coerceIn(0.1f, 10f) else 1f
+        val v = localVertices(safeScale, params)
         val out = ArrayList<StampPolyline>(6)
 
         // Closed right triangle outline
@@ -178,9 +184,9 @@ object ForceTriangleDiagramGeometry {
         )
 
         if (abs(v.dx) >= 24f && abs(v.dy) >= 24f) {
-            addRightAngleMark(out, v.corner, v.origin, v.tip, scale)
-            addAngleArc(out, v.origin, v.corner, v.tip, scale)
-            addAngleArc(out, v.tip, v.corner, v.origin, scale)
+            addRightAngleMark(out, v.corner, v.origin, v.tip, safeScale)
+            addAngleArc(out, v.origin, v.corner, v.tip, safeScale)
+            addAngleArc(out, v.tip, v.corner, v.origin, safeScale)
         }
 
         return out
@@ -390,17 +396,20 @@ object ForceTriangleDiagramGeometry {
         headLen: Float,
         widthMultiplier: Float,
     ) {
+        if (!start.x.isFinite() || !start.y.isFinite() || !tip.x.isFinite() || !tip.y.isFinite() || !headLen.isFinite() || headLen <= 0f) return
         val dx = start.x - tip.x
         val dy = start.y - tip.y
         val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-        if (len < 6f) return
+        if (!len.isFinite() || len < 6f) return
+        val safeHeadLen = headLen.coerceAtMost(len * 0.85f)
         val ux = dx / len
         val uy = dy / len
         val wingRad = Math.toRadians(27.0)
         val c = cos(wingRad).toFloat()
         val s = sin(wingRad).toFloat()
-        val p1 = Point2D(tip.x + (ux * c - uy * s) * headLen, tip.y + (ux * s + uy * c) * headLen)
-        val p2 = Point2D(tip.x + (ux * c + uy * s) * headLen, tip.y + (-ux * s + uy * c) * headLen)
+        val p1 = Point2D(tip.x + (ux * c - uy * s) * safeHeadLen, tip.y + (ux * s + uy * c) * safeHeadLen)
+        val p2 = Point2D(tip.x + (ux * c + uy * s) * safeHeadLen, tip.y + (-ux * s + uy * c) * safeHeadLen)
+        if (!p1.x.isFinite() || !p1.y.isFinite() || !p2.x.isFinite() || !p2.y.isFinite()) return
         out.add(
             StampPolyline(
                 points = listOf(p1, tip, p2),

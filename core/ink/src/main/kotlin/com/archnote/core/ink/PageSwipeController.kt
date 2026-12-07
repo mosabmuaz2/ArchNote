@@ -52,7 +52,7 @@ data class PageSwipeVisualState(
 class PageSwipeController(
     density: Float,
     private val touchSlopPx: Float = 18f,
-    private val stylusCooldownMs: Long = ArchNoteMotion.STYLUS_GRACE_WINDOW_MS,
+    @Volatile var stylusCooldownMs: Long = ArchNoteMotion.STYLUS_GRACE_WINDOW_MS,
     private val maxPalmTouchMajorMm: Float = MAX_PALM_TOUCH_MAJOR_MM,
 ) {
     private val safeDensity = density.coerceAtLeast(0.5f)

@@ -354,6 +354,10 @@ fun DrawingSurface(
     twoFingerPanInEditMode: Boolean = true,
     isWritingLockActive: Boolean = false,
     allowTwoFingerPanInWritingLock: Boolean = false,
+    holdToShapeDelayMs: Int = 400,
+    palmCooldownMs: Int = 500,
+    stylusHoverPreviewEnabled: Boolean = true,
+    invertPdfInDarkMode: Boolean = true,
     pageIndex: Int = 0,
     pageCount: Int = 1,
     onSwipePreviousPage: () -> Unit = {},
@@ -506,19 +510,28 @@ fun DrawingSurface(
     val verticalPullAddProgress = remember { mutableStateOf(0f) }
     var verticalPullOverscrollPx = remember { mutableStateOf(0f) }
 
-    // High-frequency eraser cursor state read ONLY in draw scope (never triggers recomposition)
+    // High-frequency eraser & stylus hover cursor states read ONLY in draw scope (never trigger recomposition)
     val eraserCursorScreen = remember { mutableStateOf<Offset?>(null) }
+    val stylusHoverCursorScreen = remember { mutableStateOf<Offset?>(null) }
+    val latestStylusHoverPreviewEnabled by rememberUpdatedState(stylusHoverPreviewEnabled)
 
     val xdpi = remember(context) { context.resources.displayMetrics.xdpi.takeIf { it > 0f } ?: 264f }
-    // Hold-to-snap dwell radius: 1.2 mm movement threshold, deliberate >= 480 ms pause
+    // Hold-to-snap dwell radius: 1.2 mm movement threshold, user-configurable hold delay (350..800 ms)
     val routerState = remember(xdpi, density.density) {
         val radiusPx = (1.2f * xdpi / 25.4f).coerceIn(3f * density.density, 8f * density.density)
         InputRouterState(
             xdpi = xdpi,
+            stylusGraceWindowMs = palmCooldownMs.toLong().coerceIn(300L, 2_000L),
             holdRadiusPx = radiusPx,
-            holdMs = InputRouterState.HOLD_TO_SNAP_MS,
+            holdMs = holdToShapeDelayMs.toLong().coerceIn(350L, 800L),
             density = density.density,
         )
+    }
+    LaunchedEffect(holdToShapeDelayMs) {
+        routerState.updateHoldToShapeDelayMs(holdToShapeDelayMs.toLong())
+    }
+    LaunchedEffect(palmCooldownMs) {
+        routerState.updatePalmCooldownMs(palmCooldownMs.toLong())
     }
     val view = LocalView.current
 
@@ -1007,8 +1020,8 @@ fun DrawingSurface(
                 val slideHPx = pdfSlideHeightUnits * scale
                 val drawSlideWPx = drawSlideWUnits * scale
                 val drawSlideHPx = drawSlideHUnits * scale
-                val activeSlideBg = if (paperType == PaperType.SMART_DARK) paperPalette.background else Color.White
-                val activePdfPaint = if (paperType == PaperType.SMART_DARK) pdfDarkInvertPaint else pdfBitmapPaint
+                val activeSlideBg = if (paperType == PaperType.SMART_DARK && invertPdfInDarkMode) paperPalette.background else Color.White
+                val activePdfPaint = if (paperType == PaperType.SMART_DARK && invertPdfInDarkMode) pdfDarkInvertPaint else pdfBitmapPaint
                 drawRect(
                     color = activeSlideBg,
                     topLeft = Offset(activePageLeftPx, activePageTopPx),
@@ -1812,30 +1825,39 @@ fun DrawingSurface(
                     snapPreview.shape.arrowHeadUnits,
                 )
                 snapPath.reset()
+                var addedVerts = 0
                 for (i in verts.indices) {
-                    val s = activeTx.worldToScreenOffset(verts[i].x, verts[i].y)
-                    if (i == 0) snapPath.moveTo(s.x, s.y) else snapPath.lineTo(s.x, s.y)
+                    val v = verts[i]
+                    if (!v.x.isFinite() || !v.y.isFinite()) continue
+                    val s = activeTx.worldToScreenOffset(v.x, v.y)
+                    if (!s.x.isFinite() || !s.y.isFinite()) continue
+                    if (addedVerts == 0) snapPath.moveTo(s.x, s.y) else snapPath.lineTo(s.x, s.y)
+                    addedVerts++
                 }
-                if (latestShapeFillEnabled && ShapeGeometry.isClosed(snapPreview.shape.kind) && verts.size >= 3) {
+                if (addedVerts >= 2) {
+                    if (latestShapeFillEnabled && ShapeGeometry.isClosed(snapPreview.shape.kind) && addedVerts >= 3) {
+                        drawPath(
+                            path = snapPath,
+                            color = activeStrokeColor.copy(alpha = ShapeToolEngine.FILL_ALPHA_FRACTION),
+                        )
+                    }
                     drawPath(
                         path = snapPath,
-                        color = activeStrokeColor.copy(alpha = ShapeToolEngine.FILL_ALPHA_FRACTION),
+                        color = archColors.snapGuide,
+                        style = ComposeStrokeStyle(
+                            width = 2f * density.density,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                        ),
                     )
                 }
-                drawPath(
-                    path = snapPath,
-                    color = archColors.snapGuide,
-                    style = ComposeStrokeStyle(
-                        width = 2f * density.density,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round,
-                    ),
-                )
                 // Magnetic snap highlight rings at snapped neighbor vertices/edges
                 if (snapPreview.snapIndicators.isNotEmpty()) {
                     val ringRadius = 11f * density.density
                     snapPreview.snapIndicators.forEach { anchorPt ->
+                        if (!anchorPt.x.isFinite() || !anchorPt.y.isFinite()) return@forEach
                         val scr = activeTx.worldToScreenOffset(anchorPt.x, anchorPt.y)
+                        if (!scr.x.isFinite() || !scr.y.isFinite()) return@forEach
                         drawCircle(
                             color = archColors.primary.copy(alpha = 0.24f),
                             radius = ringRadius * 1.35f,
@@ -1850,43 +1872,71 @@ fun DrawingSurface(
                     }
                 }
                 val badge = snapPreview.badge
-                if (badge != null) {
-                    val a = activeTx.worldToScreenOffset(snapPreview.shape.points[0].x, snapPreview.shape.points[0].y)
-                    val b = activeTx.worldToScreenOffset(snapPreview.shape.points[1].x, snapPreview.shape.points[1].y)
-                    val textW = badgePaint.measureText(badge)
-                    val padH = 8f * density.density
-                    val pillW = textW + 2f * padH
-                    val pillH = 24f * density.density
-                    val midY = (a.y + b.y) * 0.5f
-                    val badgePos = placeBadgeRectAvoidingExclusions(
-                        preferredLeft = (a.x + b.x) * 0.5f - pillW * 0.5f,
-                        preferredTop = midY - pillH - 14f * density.density,
-                        badgeW = pillW,
-                        badgeH = pillH,
-                        altBelowTop = midY + 14f * density.density,
-                        viewportW = size.width,
-                        viewportH = size.height,
-                        exclusions = latestGetExclusionRects(),
-                        marginPx = 8f * density.density,
-                    )
-                    drawRoundRect(
-                        color = archColors.snapGuide.copy(alpha = 0.9f),
-                        topLeft = badgePos,
-                        size = Size(pillW, pillH),
-                        cornerRadius = CornerRadius(pillH / 2f),
-                    )
-                    nativeCanvas.drawText(badge, badgePos.x + padH, badgePos.y + pillH / 2f + badgePaint.textSize * 0.35f, badgePaint)
+                if (badge != null && snapPreview.shape.points.size >= 2) {
+                    val p0 = snapPreview.shape.points[0]
+                    val p1 = snapPreview.shape.points[1]
+                    if (p0.x.isFinite() && p0.y.isFinite() && p1.x.isFinite() && p1.y.isFinite()) {
+                        val a = activeTx.worldToScreenOffset(p0.x, p0.y)
+                        val b = activeTx.worldToScreenOffset(p1.x, p1.y)
+                        if (a.x.isFinite() && a.y.isFinite() && b.x.isFinite() && b.y.isFinite()) {
+                            val textW = badgePaint.measureText(badge)
+                            val padH = 8f * density.density
+                            val pillW = textW + 2f * padH
+                            val pillH = 24f * density.density
+                            val midY = (a.y + b.y) * 0.5f
+                            val badgePos = placeBadgeRectAvoidingExclusions(
+                                preferredLeft = (a.x + b.x) * 0.5f - pillW * 0.5f,
+                                preferredTop = midY - pillH - 14f * density.density,
+                                badgeW = pillW,
+                                badgeH = pillH,
+                                altBelowTop = midY + 14f * density.density,
+                                viewportW = size.width,
+                                viewportH = size.height,
+                                exclusions = latestGetExclusionRects(),
+                                marginPx = 8f * density.density,
+                            )
+                            drawRoundRect(
+                                color = archColors.snapGuide.copy(alpha = 0.9f),
+                                topLeft = badgePos,
+                                size = Size(pillW, pillH),
+                                cornerRadius = CornerRadius(pillH / 2f),
+                            )
+                            nativeCanvas.drawText(badge, badgePos.x + padH, badgePos.y + pillH / 2f + badgePaint.textSize * 0.35f, badgePaint)
+                        }
+                    }
                 }
             }
 
             val eraserCenter = eraserCursorScreen.value
-            if (eraserCenter != null) {
+            if (eraserCenter != null && eraserCenter.x.isFinite() && eraserCenter.y.isFinite()) {
                 val screenRadius = (eraserRadiusUnits * scale).coerceAtLeast(8f * density.density)
                 drawCircle(
                     color = archColors.onSurfaceVariant,
                     radius = screenRadius,
                     center = eraserCenter,
                     style = ComposeStrokeStyle(width = 1.25f * density.density),
+                )
+            }
+
+            val hoverPos = stylusHoverCursorScreen.value
+            if (latestStylusHoverPreviewEnabled &&
+                hoverPos != null &&
+                hoverPos.x.isFinite() &&
+                hoverPos.y.isFinite() &&
+                eraserCenter == null
+            ) {
+                val previewRadius = (activeStrokeWidthUnits * scale * 0.5f)
+                    .coerceIn(3f * density.density, 18f * density.density)
+                drawCircle(
+                    color = activeStrokeColor.copy(alpha = 0.22f),
+                    radius = previewRadius,
+                    center = hoverPos,
+                )
+                drawCircle(
+                    color = archColors.primary.copy(alpha = 0.80f),
+                    radius = previewRadius.coerceAtLeast(4f * density.density),
+                    center = hoverPos,
+                    style = ComposeStrokeStyle(width = 1.2f * density.density),
                 )
             }
         }
@@ -2298,6 +2348,7 @@ fun DrawingSurface(
                         onInkOrEraseDown = { latestOnInkOrEraseDown() },
                         onStylusDown = { latestOnStylusDown() },
                         onStylusWritingStart = { latestOnStylusWritingStart() },
+                        onStylusHoverPosition = { stylusHoverCursorScreen.value = it },
                         onTextToolTap = { pos -> latestOnTextToolTap(activePageTransform().screenToWorld(pos.x, pos.y)) },
                         onEraseStart = { pos ->
                             eraserCursorScreen.value = pos
@@ -2591,7 +2642,7 @@ fun DrawingSurface(
                         onCommitSnappedShape = { snapped ->
                             snapPreviewState.value = null
                             val rev = latestRevision
-                            val display = latestOnShapeSnapped(snapped)
+                            val display = runCatching { latestOnShapeSnapped(snapped) }.getOrNull()
                             if (display != null) {
                                 pendingStrokes = pendingStrokes + PendingWetStroke(display, InkLayer.INK, rev)
                             }
@@ -3157,12 +3208,16 @@ fun drawDashedPolylineNative(
     dashPaint: AndroidPaint,
     cache: HashMap<Long, AndroidDashPathEffect>,
 ) {
-    if (pts.size < 2) return
+    if (pts.size < 2 || !strokeWidthUnits.isFinite()) return
     dashPath.reset()
-    dashPath.moveTo(pts[0].x, pts[0].y)
-    for (i in 1 until pts.size) {
-        dashPath.lineTo(pts[i].x, pts[i].y)
+    var added = 0
+    for (i in pts.indices) {
+        val p = pts[i]
+        if (!p.x.isFinite() || !p.y.isFinite()) continue
+        if (added == 0) dashPath.moveTo(p.x, p.y) else dashPath.lineTo(p.x, p.y)
+        added++
     }
+    if (added < 2) return
     val w = strokeWidthUnits.coerceAtLeast(1.0f)
     val key = (lineStyle.ordinal.toLong() shl 32) or (w * 100f).toLong()
     val effect = cache.getOrPut(key) {
@@ -3185,10 +3240,14 @@ fun drawShapeFillNative(
     val pts = item.polygon
     if (pts.size < 3) return
     path.reset()
-    path.moveTo(pts[0].x, pts[0].y)
-    for (i in 1 until pts.size) {
-        path.lineTo(pts[i].x, pts[i].y)
+    var added = 0
+    for (i in pts.indices) {
+        val p = pts[i]
+        if (!p.x.isFinite() || !p.y.isFinite()) continue
+        if (added == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+        added++
     }
+    if (added < 3) return
     path.close()
     paint.color = item.fillDisplayArgb
     nativeCanvas.drawPath(path, paint)

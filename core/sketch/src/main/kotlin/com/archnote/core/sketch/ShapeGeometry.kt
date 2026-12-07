@@ -23,7 +23,12 @@ object ShapeGeometry {
     private const val ELLIPSE_SEGMENTS = 160
     private const val ARROW_WING_DEG = 28.0
 
-    fun defaultArrowHead(shaftLength: Float): Float = (shaftLength * 0.18f).coerceIn(60f, 250f)
+    fun defaultArrowHead(shaftLength: Float): Float {
+        if (!shaftLength.isFinite() || shaftLength <= 0f) return 18f
+        val maxHead = (shaftLength * 0.55f).coerceAtLeast(1f)
+        val raw = (shaftLength * 0.18f).coerceIn(18f.coerceAtMost(maxHead), 250f.coerceAtLeast(18f))
+        return raw.coerceAtMost(maxHead).coerceAtLeast(1f)
+    }
 
     fun rectangleCorners(center: Point2D, ux: Float, uy: Float, w: Float, h: Float): List<Point2D> {
         val vx = -uy
@@ -35,44 +40,66 @@ object ShapeGeometry {
         return listOf(corner(-1f, -1f), corner(1f, -1f), corner(1f, 1f), corner(-1f, 1f))
     }
 
+    private fun isFinite(pt: Point2D): Boolean = pt.x.isFinite() && pt.y.isFinite()
+
     /** Continuous polyline tracing the whole shape (closed shapes return to the start). */
-    fun polyline(kind: ShapeKind, p: List<Point2D>, arrowHeadUnits: Float? = null): List<Point2D> = when (kind) {
-        ShapeKind.LINE -> listOf(p[0], p[1])
-        ShapeKind.ARROW -> {
-            val start = p[0]
-            val tip = p[1]
-            val len = hypot((tip.x - start.x).toDouble(), (tip.y - start.y).toDouble()).toFloat()
-            val head = arrowHeadUnits ?: defaultArrowHead(len)
-            if (len < 1e-3f) {
-                listOf(start, tip)
-            } else {
-                val bx = (start.x - tip.x) / len
-                val by = (start.y - tip.y) / len
-                val wing = Math.toRadians(ARROW_WING_DEG)
-                val c = cos(wing).toFloat()
-                val s = sin(wing).toFloat()
-                val l = Point2D(tip.x + (bx * c - by * s) * head, tip.y + (bx * s + by * c) * head)
-                val r = Point2D(tip.x + (bx * c + by * s) * head, tip.y + (-bx * s + by * c) * head)
-                listOf(start, tip, l, tip, r)
+    fun polyline(kind: ShapeKind, p: List<Point2D>, arrowHeadUnits: Float? = null): List<Point2D> {
+        val finite = p.filter(::isFinite)
+        if (finite.isEmpty()) return emptyList()
+        return when (kind) {
+            ShapeKind.LINE -> {
+                if (finite.size < 2) listOf(finite[0]) else listOf(finite[0], finite[1])
             }
-        }
-        ShapeKind.CIRCLE, ShapeKind.ELLIPSE -> {
-            val c = p[0]
-            val ax = p[1].x - c.x
-            val ay = p[1].y - c.y
-            val bx = p[2].x - c.x
-            val by = p[2].y - c.y
-            List(ELLIPSE_SEGMENTS + 1) { i ->
-                val t = 2.0 * Math.PI * i / ELLIPSE_SEGMENTS
-                val ct = cos(t).toFloat()
-                val st = sin(t).toFloat()
-                Point2D(c.x + ax * ct + bx * st, c.y + ay * ct + by * st)
+            ShapeKind.ARROW -> {
+                if (finite.size < 2) return listOf(finite[0])
+                val start = finite[0]
+                val tip = finite[1]
+                val len = hypot((tip.x - start.x).toDouble(), (tip.y - start.y).toDouble()).toFloat()
+                if (!len.isFinite() || len < 1e-3f) {
+                    listOf(start)
+                } else {
+                    val requestedHead = arrowHeadUnits?.takeIf { it.isFinite() && it > 0f }
+                        ?: defaultArrowHead(len)
+                    val head = requestedHead.coerceAtMost(len * 0.85f).coerceAtLeast(0.5f)
+                    val bx = (start.x - tip.x) / len
+                    val by = (start.y - tip.y) / len
+                    val wing = Math.toRadians(ARROW_WING_DEG)
+                    val c = cos(wing).toFloat()
+                    val s = sin(wing).toFloat()
+                    val l = Point2D(tip.x + (bx * c - by * s) * head, tip.y + (bx * s + by * c) * head)
+                    val r = Point2D(tip.x + (bx * c + by * s) * head, tip.y + (-bx * s + by * c) * head)
+                    if (!isFinite(l) || !isFinite(r)) {
+                        listOf(start, tip)
+                    } else {
+                        listOf(start, tip, l, tip, r)
+                    }
+                }
             }
+            ShapeKind.CIRCLE, ShapeKind.ELLIPSE -> {
+                if (finite.size < 3) return finite
+                val c = finite[0]
+                val ax = finite[1].x - c.x
+                val ay = finite[1].y - c.y
+                val bx = finite[2].x - c.x
+                val by = finite[2].y - c.y
+                List(ELLIPSE_SEGMENTS + 1) { i ->
+                    val t = 2.0 * Math.PI * i / ELLIPSE_SEGMENTS
+                    val ct = cos(t).toFloat()
+                    val st = sin(t).toFloat()
+                    Point2D(c.x + ax * ct + bx * st, c.y + ay * ct + by * st)
+                }.filter(::isFinite)
+            }
+            ShapeKind.TRIANGLE -> {
+                if (finite.size < 3) finite else listOf(finite[0], finite[1], finite[2], finite[0])
+            }
+            ShapeKind.RECTANGLE -> {
+                if (finite.size < 4) finite else listOf(finite[0], finite[1], finite[2], finite[3], finite[0])
+            }
+            ShapeKind.DIAMOND -> {
+                if (finite.size < 4) finite else listOf(finite[0], finite[1], finite[2], finite[3], finite[0])
+            }
+            ShapeKind.POLYLINE -> finite
         }
-        ShapeKind.TRIANGLE -> listOf(p[0], p[1], p[2], p[0])
-        ShapeKind.RECTANGLE -> listOf(p[0], p[1], p[2], p[3], p[0])
-        ShapeKind.DIAMOND -> listOf(p[0], p[1], p[2], p[3], p[0])
-        ShapeKind.POLYLINE -> p
     }
 
     fun isClosed(kind: ShapeKind): Boolean = when (kind) {
@@ -94,15 +121,19 @@ object ShapeGeometry {
 
     fun rotationDeg(kind: ShapeKind, p: List<Point2D>): Float = when (kind) {
         ShapeKind.TRIANGLE, ShapeKind.DIAMOND, ShapeKind.POLYLINE -> 0f
-        else -> if (p.size >= 2) {
-            Math.toDegrees(atan2((p[1].y - p[0].y).toDouble(), (p[1].x - p[0].x).toDouble())).toFloat()
+        else -> if (p.size >= 2 && isFinite(p[0]) && isFinite(p[1])) {
+            val deg = Math.toDegrees(atan2((p[1].y - p[0].y).toDouble(), (p[1].x - p[0].x).toDouble())).toFloat()
+            if (deg.isFinite()) deg else 0f
         } else {
             0f
         }
     }
 
     fun distanceToOutline(kind: ShapeKind, p: List<Point2D>, at: Point2D, arrowHeadUnits: Float? = null): Float {
+        if (!isFinite(at)) return Float.MAX_VALUE
         val line = polyline(kind, p, arrowHeadUnits)
+        if (line.isEmpty()) return Float.MAX_VALUE
+        if (line.size == 1) return PolylineMath.dist(at, line[0])
         var best = Float.MAX_VALUE
         for (i in 1 until line.size) {
             best = min(best, PolylineMath.distancePointToSegment(at, line[i - 1], line[i]))
@@ -128,22 +159,25 @@ object ShapeEditor {
 
     fun handles(state: ShapeState): List<Point2D> = state.points
 
-    fun translate(state: ShapeState, dx: Float, dy: Float): ShapeState =
-        state.copy(points = state.points.map { Point2D(it.x + dx, it.y + dy) })
+    fun translate(state: ShapeState, dx: Float, dy: Float): ShapeState {
+        if (!dx.isFinite() || !dy.isFinite()) return state
+        return state.copy(points = state.points.map { Point2D(it.x + dx, it.y + dy) })
+    }
 
     fun dragHandle(state: ShapeState, index: Int, to: Point2D, snap: Boolean = true): ShapeState {
-        if (index !in state.points.indices) return state
+        if (index !in state.points.indices || !to.x.isFinite() || !to.y.isFinite()) return state
         val p = state.points
         return when (state.kind) {
             ShapeKind.LINE, ShapeKind.ARROW -> {
+                if (p.size < 2) return state
                 val other = p[1 - index]
                 val np = if (snap) ShapeRecognizer.snapEndpoint(other, to, 2f) else to
                 state.copy(points = if (index == 0) listOf(np, other) else listOf(other, np))
             }
             ShapeKind.TRIANGLE, ShapeKind.DIAMOND, ShapeKind.POLYLINE ->
                 state.copy(points = p.toMutableList().also { it[index] = to })
-            ShapeKind.RECTANGLE -> state.copy(points = dragRectCorner(p, index, to))
-            ShapeKind.CIRCLE, ShapeKind.ELLIPSE -> dragEllipse(state, index, to)
+            ShapeKind.RECTANGLE -> if (p.size < 4) state else state.copy(points = dragRectCorner(p, index, to))
+            ShapeKind.CIRCLE, ShapeKind.ELLIPSE -> if (p.size < 3) state else dragEllipse(state, index, to)
         }
     }
 

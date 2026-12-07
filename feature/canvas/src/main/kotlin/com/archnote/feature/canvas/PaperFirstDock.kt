@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
@@ -1082,144 +1083,169 @@ fun EditorTopBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
-    ArchNoteGlassSurface(
-        modifier = modifier.height(ArchNoteSpacing.topBarHeight),
-        shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
-        surfaceColor = colors.surfacePopover,
-        elevation = 10.dp,
+    BoxWithConstraints(
+        modifier = modifier.padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        val budget = TopBarLayoutBudget.compute(
+            availableWidthDp = maxWidth.value,
+            isCompact = isCompact,
+        )
+        ArchNoteGlassSurface(
+            modifier = Modifier
+                .widthIn(max = maxWidth)
+                .height(ArchNoteSpacing.topBarHeight),
+            shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
+            surfaceColor = colors.surfacePopover,
+            elevation = 10.dp,
         ) {
-            TopBarIconButton(
-                icon = ArchNoteIcons.Back,
-                contentDesc = "Back to Library",
-                enabled = true,
-                onClick = onBack,
-            )
-
-            if (!isCompact) {
-                Text(
-                    text = state.notebookTitle.ifBlank { "ArchNote" },
-                    style = ArchNoteTypography.labelLarge,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                )
-            }
-
-            TopBarDivider()
-
-            // Fixed non-shifting page indicator badge (tap to jump / page overview)
-            Box(
-                modifier = Modifier
-                    .widthIn(min = 58.dp)
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.surface.copy(alpha = 0.55f))
-                    .border(1.dp, colors.outlineHairline, RoundedCornerShape(12.dp))
-                    .semantics { contentDescription = "Page ${state.pageIndex + 1} of ${state.pageCount}" }
-                    .clickable(
-                        role = Role.Button,
-                        onClick = onPageIndicatorClick,
-                    )
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text(
-                    text = "${state.pageIndex + 1} / ${state.pageCount}",
-                    style = ArchNoteTypography.labelMedium,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
+                TopBarIconButton(
+                    icon = ArchNoteIcons.Back,
+                    contentDesc = "Back to Library",
+                    enabled = true,
+                    onClick = onBack,
+                )
+
+                if (budget.showTitle) {
+                    Text(
+                        text = state.notebookTitle.ifBlank { "ArchNote" },
+                        style = ArchNoteTypography.labelLarge,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(
+                                min = budget.titleMinWidthDp.dp,
+                                max = budget.titleMaxWidthDp.dp,
+                            )
+                            .padding(horizontal = 6.dp),
+                    )
+                }
+
+                TopBarDivider()
+
+                // Fixed non-shifting page indicator badge (tap to jump / page overview)
+                Box(
+                    modifier = Modifier
+                        .widthIn(min = 58.dp)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surface.copy(alpha = 0.55f))
+                        .border(1.dp, colors.outlineHairline, RoundedCornerShape(12.dp))
+                        .semantics { contentDescription = "Page ${state.pageIndex + 1} of ${state.pageCount}" }
+                        .clickable(
+                            role = Role.Button,
+                            onClick = onPageIndicatorClick,
+                        )
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "${state.pageIndex + 1} / ${state.pageCount}",
+                        style = ArchNoteTypography.labelMedium,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                if (budget.showPageGridButton) {
+                    TopBarIconButton(
+                        icon = ArchNoteIcons.PageGrid,
+                        contentDesc = "Manage pages",
+                        enabled = true,
+                        onClick = onOpenPageManager,
+                    )
+                }
+                TopBarIconButton(
+                    icon = ArchNoteIcons.Add,
+                    contentDesc = "Add page",
+                    enabled = true,
+                    onClick = onAddPage,
+                )
+
+                TopBarDivider()
+
+                TopBarIconButton(
+                    icon = ArchNoteIcons.Undo,
+                    contentDesc = "Undo",
+                    enabled = state.canUndo,
+                    onClick = onUndo,
+                )
+                TopBarIconButton(
+                    icon = ArchNoteIcons.Redo,
+                    contentDesc = "Redo",
+                    enabled = state.canRedo,
+                    onClick = onRedo,
+                )
+                if (budget.showPasteButton) {
+                    TopBarIconButton(
+                        icon = ArchNoteIcons.Paste,
+                        contentDesc = "Paste from clipboard",
+                        enabled = true,
+                        tintOverride = if (state.hasInternalClipboard) colors.primary else null,
+                        onClick = onPaste,
+                    )
+                }
+
+                TopBarDivider()
+
+                TopBarIconButton(
+                    icon = ArchNoteIcons.PaperSettings,
+                    contentDesc = "Paper and template",
+                    enabled = true,
+                    onClick = onPaperClick,
+                )
+                if (budget.showExportButton) {
+                    TopBarIconButton(
+                        icon = ArchNoteIcons.Download,
+                        contentDesc = "Export PDF",
+                        enabled = true,
+                        onClick = onExportPdf,
+                    )
+                }
+                TopBarIconButton(
+                    icon = ArchNoteIcons.Search,
+                    contentDesc = "Search in document",
+                    enabled = true,
+                    tintOverride = if (state.isDocumentSearchVisible) colors.primary else null,
+                    onClick = onToggleDocumentSearch,
+                )
+                if (budget.showBookmarkButton) {
+                    TopBarIconButton(
+                        icon = if (state.isCurrentPageBookmarked) ArchNoteIcons.BookmarkFilled else ArchNoteIcons.BookmarkOutline,
+                        contentDesc = "Bookmarks and Outline",
+                        enabled = true,
+                        tintOverride = if (state.isCurrentPageBookmarked) colors.primary else null,
+                        onClick = onOpenBookmarksOutline,
+                    )
+                }
+                TopBarIconButton(
+                    icon = ArchNoteIcons.Lock,
+                    contentDesc = "Writing Lock (Paper & Stylus Only)",
+                    enabled = true,
+                    tintOverride = if (state.isWritingLockActive) colors.primary else null,
+                    onClick = onToggleWritingLock,
+                )
+                TopBarIconButton(
+                    icon = ArchNoteIcons.MoreHoriz,
+                    contentDesc = "More document and page actions",
+                    enabled = true,
+                    tintOverride = if (state.isReadOnlyMode) colors.primary else null,
+                    onClick = onMoreMenuClick,
+                )
+                TopBarIconButton(
+                    icon = ArchNoteIcons.Settings,
+                    contentDesc = "Settings",
+                    enabled = true,
+                    onClick = onOpenSettings,
                 )
             }
-            TopBarIconButton(
-                icon = ArchNoteIcons.PageGrid,
-                contentDesc = "Manage pages",
-                enabled = true,
-                onClick = onOpenPageManager,
-            )
-            TopBarIconButton(
-                icon = ArchNoteIcons.Add,
-                contentDesc = "Add page",
-                enabled = true,
-                onClick = onAddPage,
-            )
-
-            TopBarDivider()
-
-            TopBarIconButton(
-                icon = ArchNoteIcons.Undo,
-                contentDesc = "Undo",
-                enabled = state.canUndo,
-                onClick = onUndo,
-            )
-            TopBarIconButton(
-                icon = ArchNoteIcons.Redo,
-                contentDesc = "Redo",
-                enabled = state.canRedo,
-                onClick = onRedo,
-            )
-            TopBarIconButton(
-                icon = ArchNoteIcons.Paste,
-                contentDesc = "Paste from clipboard",
-                enabled = true,
-                tintOverride = if (state.hasInternalClipboard) colors.primary else null,
-                onClick = onPaste,
-            )
-
-            TopBarDivider()
-
-            TopBarIconButton(
-                icon = ArchNoteIcons.PaperSettings,
-                contentDesc = "Paper and template",
-                enabled = true,
-                onClick = onPaperClick,
-            )
-            TopBarIconButton(
-                icon = ArchNoteIcons.Download,
-                contentDesc = "Export PDF",
-                enabled = true,
-                onClick = onExportPdf,
-            )
-            TopBarIconButton(
-                icon = ArchNoteIcons.Search,
-                contentDesc = "Search in document",
-                enabled = true,
-                tintOverride = if (state.isDocumentSearchVisible) colors.primary else null,
-                onClick = onToggleDocumentSearch,
-            )
-            TopBarIconButton(
-                icon = if (state.isCurrentPageBookmarked) ArchNoteIcons.BookmarkFilled else ArchNoteIcons.BookmarkOutline,
-                contentDesc = "Bookmarks and Outline",
-                enabled = true,
-                tintOverride = if (state.isCurrentPageBookmarked) colors.primary else null,
-                onClick = onOpenBookmarksOutline,
-            )
-            TopBarIconButton(
-                icon = ArchNoteIcons.Lock,
-                contentDesc = "Writing Lock (Paper & Stylus Only)",
-                enabled = true,
-                tintOverride = if (state.isWritingLockActive) colors.primary else null,
-                onClick = onToggleWritingLock,
-            )
-            TopBarIconButton(
-                icon = ArchNoteIcons.MoreHoriz,
-                contentDesc = "More document and page actions",
-                enabled = true,
-                tintOverride = if (state.isReadOnlyMode) colors.primary else null,
-                onClick = onMoreMenuClick,
-            )
-            TopBarIconButton(
-                icon = ArchNoteIcons.Settings,
-                contentDesc = "Settings",
-                enabled = true,
-                onClick = onOpenSettings,
-            )
         }
     }
 }

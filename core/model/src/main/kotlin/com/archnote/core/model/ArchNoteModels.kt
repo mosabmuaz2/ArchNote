@@ -427,6 +427,12 @@ data class PersistedOpenTab(
     val lastZoom: Float = 1.0f,
 )
 
+enum class AppThemeMode(val displayName: String) {
+    SYSTEM("System"),
+    DARK("Dark"),
+    LIGHT("Light"),
+}
+
 data class AppSettings(
     val handedness: Handedness = Handedness.RIGHT,
     val dockAnchor: DockAnchor = DockAnchor.BOTTOM,
@@ -437,6 +443,9 @@ data class AppSettings(
     val strokeStabilization: Int = 35,
     val scribbleToEraseEnabled: Boolean = true,
     val holdToShapeEnabled: Boolean = true,
+    val holdToShapeDelayMs: Int = 400,
+    val stylusHoverPreviewEnabled: Boolean = true,
+    val palmCooldownMs: Int = 500,
     val multiFingerTapUndoRedoEnabled: Boolean = true,
     val twoFingerPanInEditMode: Boolean = true,
     val allowTwoFingerPanInWritingLock: Boolean = false,
@@ -444,7 +453,19 @@ data class AppSettings(
     val autoMathSolverEnabled: Boolean = true,
     val mathAngleMode: MathAngleMode = MathAngleMode.DEG,
     val mathAnswerInsertMode: MathAnswerInsertMode = MathAnswerInsertMode.INSERT_AUTOMATICALLY,
+    val mathPreferExactOutput: Boolean = true,
+    val mathDecimalPlaces: Int = 4,
+    val calculatorHapticFeedbackEnabled: Boolean = true,
     val triangleLabelOutputMode: TriangleLabelOutputMode = TriangleLabelOutputMode.ON_TRIANGLE,
+    val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val invertPdfInDarkMode: Boolean = true,
+    val defaultPaperSize: PaperSize = PaperSize.A4,
+    val defaultPaperOrientation: PaperOrientation = PaperOrientation.PORTRAIT,
+    val defaultTemplate: TemplateType = TemplateType.GRID_5MM,
+    val defaultLineSpacingMm: Float = PaperSpacingConfig.DEFAULT_RULED_MM,
+    val defaultGridSpacingMm: Float = PaperSpacingConfig.DEFAULT_GRID_MM,
+    val defaultScrollDirection: ScrollingDirection = ScrollingDirection.HORIZONTAL,
+    val defaultPdfMarginExpansion: PdfMarginExpansionMode = PdfMarginExpansionMode.ORIGINAL,
     val lastBackupAtEpochMs: Long = 0L,
     val pinnedLaserToDock: Boolean = false,
     val pinnedShapesToDock: Boolean = false,

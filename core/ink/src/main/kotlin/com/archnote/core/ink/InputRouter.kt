@@ -62,11 +62,14 @@ enum class PointerRoute {
 class InputRouterState(
     private val xdpi: Float,
     private val touchSlopPx: Float = 18f,
-    private val stylusGraceWindowMs: Long = ArchNoteMotion.STYLUS_GRACE_WINDOW_MS,
+    stylusGraceWindowMs: Long = ArchNoteMotion.STYLUS_GRACE_WINDOW_MS,
     holdRadiusPx: Float = 18f,
     holdMs: Long = HOLD_TO_SNAP_MS,
     density: Float = xdpi / 160f,
 ) {
+    @Volatile
+    private var stylusGraceWindowMs: Long = stylusGraceWindowMs
+
     val multiFingerFilter: MultiFingerTapPalmFilter = MultiFingerTapPalmFilter(
         density = density,
         stylusCooldownMs = stylusGraceWindowMs,
@@ -79,6 +82,17 @@ class InputRouterState(
     // Hold-to-snap (PROJECT_SPEC Phase 2): never consumes events; observes the pen path while ink falls through.
     private val minHoldScreenDiagPx = MIN_HOLD_SCREEN_DIAG_DP * density
     private val holdTracker = HoldDwellTracker(holdRadiusPx, holdMs)
+
+    fun updateHoldToShapeDelayMs(delayMs: Long) {
+        holdTracker.holdMs = delayMs.coerceIn(350L, 800L)
+    }
+
+    fun updatePalmCooldownMs(cooldownMs: Long) {
+        val safe = cooldownMs.coerceIn(300L, 2_000L)
+        stylusGraceWindowMs = safe
+        multiFingerFilter.stylusCooldownMs = safe
+        pageSwipeController.stylusCooldownMs = safe
+    }
     private val shapeRecognizer = ShapeRecognizer()
     private val holdPoints = ArrayList<Point2D>()
     private var holdScreenMinX = Float.POSITIVE_INFINITY
@@ -122,12 +136,22 @@ class InputRouterState(
             (holdScreenMaxY - holdScreenMinY).toDouble(),
         ).toFloat()
         if (!screenDiag.isFinite() || screenDiag < minHoldScreenDiagPx) return
-        val rawShape = shapeRecognizer.recognize(holdPoints) ?: return
-        val result = if (callbacks.isSnapToShapesEnabled()) {
-            ShapeToolEngine.snapShapeToNeighbors(rawShape, callbacks.getExistingShapesForSnap())
-        } else {
-            com.archnote.core.sketch.ShapeBuildResult(rawShape)
-        }
+        // Fail-safe boundary: any unexpected geometry edge case leaves the raw wet ink stroke intact.
+        val result = runCatching {
+            val rawShape = shapeRecognizer.recognize(holdPoints) ?: return@runCatching null
+            val snapped = if (callbacks.isSnapToShapesEnabled()) {
+                ShapeToolEngine.snapShapeToNeighbors(rawShape, callbacks.getExistingShapesForSnap())
+            } else {
+                com.archnote.core.sketch.ShapeBuildResult(rawShape)
+            }
+            val pts = snapped.shape.points
+            if (!ShapeGeometry.isValidPointCount(snapped.shape.kind, pts.size) ||
+                pts.any { !it.x.isFinite() || !it.y.isFinite() }
+            ) {
+                return@runCatching null
+            }
+            snapped
+        }.getOrNull() ?: return
         snapShape = result.shape
         suppressNextFinishedWetStroke = true
         callbacks.onCancelWetStroke()
@@ -137,20 +161,22 @@ class InputRouterState(
 
     private fun badgeFor(shape: RecognizedShape): String? = when (shape.kind) {
         com.archnote.core.model.ShapeKind.LINE, com.archnote.core.model.ShapeKind.ARROW ->
-            ShapeGeometry.lineBadge(shape.points[0], shape.points[1])
+            if (shape.points.size >= 2) ShapeGeometry.lineBadge(shape.points[0], shape.points[1]) else null
         else -> null
     }
 
     private fun adjustSnappedEndpoint(world: Point2D, callbacks: Callbacks) {
+        if (!world.x.isFinite() || !world.y.isFinite()) return
         val shape = snapShape ?: return
         if (shape.kind != com.archnote.core.model.ShapeKind.LINE &&
             shape.kind != com.archnote.core.model.ShapeKind.ARROW
         ) {
             return
         }
+        if (shape.points.size < 2) return
         val start = shape.points[0]
         val end = ShapeRecognizer.snapEndpoint(start, world)
-        if (end == shape.points[1]) return
+        if (!end.x.isFinite() || !end.y.isFinite() || end == shape.points[1]) return
         val updated = shape.copy(points = listOf(start, end))
         snapShape = updated
         callbacks.onSnapPreview(SnapPreview(updated, badgeFor(updated)))
@@ -427,6 +453,8 @@ class InputRouterState(
         val onStylusDown: () -> Unit,
         /** Invoked STRICTLY on genuine [PointerType.Stylus] writing strokes (never on Touch/palm). */
         val onStylusWritingStart: () -> Unit = {},
+        /** Invoked on stylus hover enter/move (screen position) and exit/down (`null`) for hover cursor overlay. */
+        val onStylusHoverPosition: (Offset?) -> Unit = {},
         val onTextToolTap: (Offset) -> Unit = {},
         val onEraseStart: (Offset) -> Unit,
         val onEraseMove: (Offset) -> Unit,
@@ -513,23 +541,27 @@ class InputRouterState(
         // Layer 1 Palm Rejection: track stylus hover enter/move/exit so touch pan/zoom,
         // page-turn swipes, and multi-finger Undo/Redo are strictly locked out while stylus hovers.
         val hoverAction = motionEvent?.actionMasked
-        val hasStylusHoverChange = event.changes.any {
+        val hoverChange = event.changes.firstOrNull {
             !it.pressed && !it.previousPressed && (it.type == PointerType.Stylus || it.type == PointerType.Eraser)
         }
+        val hasStylusHoverChange = hoverChange != null
         when {
             hoverAction == MotionEvent.ACTION_HOVER_ENTER ||
                 (event.type == PointerEventType.Enter && hasStylusHoverChange) -> {
                 onStylusHoverEnter(nowMs)
+                callbacks.onStylusHoverPosition(hoverChange?.position)
                 cancelActiveTouchNavigation()
             }
             hoverAction == MotionEvent.ACTION_HOVER_MOVE ||
                 (event.type == PointerEventType.Move && hasStylusHoverChange) -> {
                 onStylusHoverMove(nowMs)
+                callbacks.onStylusHoverPosition(hoverChange?.position)
                 cancelActiveTouchNavigation()
             }
             hoverAction == MotionEvent.ACTION_HOVER_EXIT ||
                 (event.type == PointerEventType.Exit && hasStylusHoverChange) -> {
                 onStylusHoverExit(nowMs)
+                callbacks.onStylusHoverPosition(null)
             }
         }
 
@@ -551,6 +583,7 @@ class InputRouterState(
             }
 
             if (isNewDown && (change.type == PointerType.Stylus || change.type == PointerType.Eraser)) {
+                callbacks.onStylusHoverPosition(null)
                 multiFingerFilter.onStylusDown(change.id, nowMs)
                 pageSwipeController.onStylusDown(change.id, nowMs)
                 callbacks.onPageSwipeVisualUpdate(PageSwipeVisualState())
@@ -819,15 +852,17 @@ class InputRouterState(
                             if (shapeDrawRawPoints.size < MAX_HOLD_POINTS) {
                                 shapeDrawRawPoints.add(w)
                             }
-                            val result = ShapeToolEngine.buildGuidedShape(
-                                toolKind = callbacks.getShapeToolKind(),
-                                start = start,
-                                end = w,
-                                rawPoints = shapeDrawRawPoints,
-                                existingShapes = callbacks.getExistingShapesForSnap(),
-                                snapToShapes = callbacks.isSnapToShapesEnabled(),
-                                angleSnap = true,
-                            )
+                            val result = runCatching {
+                                ShapeToolEngine.buildGuidedShape(
+                                    toolKind = callbacks.getShapeToolKind(),
+                                    start = start,
+                                    end = w,
+                                    rawPoints = shapeDrawRawPoints,
+                                    existingShapes = callbacks.getExistingShapesForSnap(),
+                                    snapToShapes = callbacks.isSnapToShapesEnabled(),
+                                    angleSnap = true,
+                                )
+                            }.getOrNull()
                             shapeDrawPreview = result
                             callbacks.onSnapPreview(
                                 result?.let { SnapPreview(it.shape, badgeFor(it.shape), it.snapIndicators) },
@@ -837,15 +872,17 @@ class InputRouterState(
                     if (isUp) {
                         val finalRes = shapeDrawPreview ?: shapeDrawStartWorld?.let { start ->
                             val w = callbacks.screenToWorld(change.position)
-                            ShapeToolEngine.buildGuidedShape(
-                                toolKind = callbacks.getShapeToolKind(),
-                                start = start,
-                                end = w,
-                                rawPoints = shapeDrawRawPoints,
-                                existingShapes = callbacks.getExistingShapesForSnap(),
-                                snapToShapes = callbacks.isSnapToShapesEnabled(),
-                                angleSnap = true,
-                            )
+                            runCatching {
+                                ShapeToolEngine.buildGuidedShape(
+                                    toolKind = callbacks.getShapeToolKind(),
+                                    start = start,
+                                    end = w,
+                                    rawPoints = shapeDrawRawPoints,
+                                    existingShapes = callbacks.getExistingShapesForSnap(),
+                                    snapToShapes = callbacks.isSnapToShapesEnabled(),
+                                    angleSnap = true,
+                                )
+                            }.getOrNull()
                         }
                         callbacks.onSnapPreview(null)
                         if (finalRes != null) {

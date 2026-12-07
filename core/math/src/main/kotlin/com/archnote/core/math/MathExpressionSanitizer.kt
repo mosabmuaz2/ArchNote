@@ -290,13 +290,17 @@ object MathExpressionSanitizer {
      * Formats [value] cleanly up to 4 decimal places, stripping trailing `.0` and floating-point noise
      * (e.g. `6.0` -> `"6"`, `0.5000000000000001` -> `"0.5"`, `103.9230484` -> `"103.923"`).
      */
-    fun formatResult(value: Double): String? {
+    @Volatile
+    var defaultDecimalPlaces: Int = 4
+
+    fun formatResult(value: Double, decimalPlaces: Int = defaultDecimalPlaces): String? {
         if (!value.isFinite()) return null
         if (abs(value) < 1e-12) return "0"
+        val scale = decimalPlaces.coerceIn(1, 8)
 
         val absVal = abs(value)
         if (absVal < 1e-4 || absVal >= 1e9) {
-            val rawSci = String.format(Locale.ROOT, "%.4e", value)
+            val rawSci = String.format(Locale.ROOT, "%.${scale}e", value)
             val parts = rawSci.split('e', 'E')
             if (parts.size == 2) {
                 val mantissa = parts[0].trimEnd('0').trimEnd('.')
@@ -309,7 +313,7 @@ object MathExpressionSanitizer {
         }
 
         val bd = BigDecimal.valueOf(value)
-            .setScale(4, RoundingMode.HALF_UP)
+            .setScale(scale, RoundingMode.HALF_UP)
             .stripTrailingZeros()
         val plain = bd.toPlainString()
         return if (plain == "-0") "0" else plain

@@ -691,10 +691,17 @@ class EditorViewModel @Inject constructor(
     private fun observeSettings() {
         viewModelScope.launch {
             settingsRepository.settings.collectLatest { appSettings ->
+                com.archnote.core.math.MathExpressionSanitizer.defaultDecimalPlaces = appSettings.mathDecimalPlaces
                 _chromeState.update {
                     it.copy(
                         settings = appSettings,
                         eraserSize = appSettings.eraserSize,
+                    )
+                }
+                _classWizState.update { cw ->
+                    cw.copy(
+                        angleMode = appSettings.mathAngleMode,
+                        showExact = appSettings.mathPreferExactOutput,
                     )
                 }
                 refreshEffectivePaper()
@@ -892,6 +899,10 @@ class EditorViewModel @Inject constructor(
                 lineSpacingMm = request.lineSpacingMm,
                 gridSpacingMm = request.gridSpacingMm,
             )
+            val defaultDir = _chromeState.value.settings.defaultScrollDirection
+            if (defaultDir != created.scrollingDirection) {
+                notebookRepository.updateNotebookScrollingDirection(created.id, defaultDir)
+            }
             switchToNotebookInternal(created.id, saveCurrentFirst = true)
         }
     }
@@ -3693,18 +3704,23 @@ class EditorViewModel @Inject constructor(
      * Hold-to-snap commit: the freehand wet stroke is discarded and an editable [VectorShape] is
      * stored instead (single history step). Returns the display stroke for the wet->dry handoff.
      */
-    fun onShapeSnapped(recognized: RecognizedShape): Stroke? {
-        val page = activePage ?: return null
+    fun onShapeSnapped(recognized: RecognizedShape): Stroke? = runCatching {
+        val page = activePage ?: return@runCatching null
+        if (!ShapeGeometry.isValidPointCount(recognized.kind, recognized.points.size) ||
+            recognized.points.any { !it.x.isFinite() || !it.y.isFinite() }
+        ) {
+            return@runCatching null
+        }
+        val safeArrowHead = recognized.arrowHeadUnits?.takeIf { it.isFinite() && it > 0f }
+        val poly = ShapeGeometry.polyline(recognized.kind, recognized.points, safeArrowHead)
+        if (poly.isEmpty()) return@runCatching null
         val state = _chromeState.value
-        val slot = state.activePenSlot ?: state.penSlots.firstOrNull() ?: return null
+        val slot = state.activePenSlot ?: state.penSlots.firstOrNull() ?: return@runCatching null
         val now = clock.nowMillis()
         val z = nextZIndex++
         val lineStyle = slot.effectiveLineStyle()
         val brush = brushRegistry.createBrush(slot.brushKind, lineStyle, slot.colorArgb, slot.sizeUnits).second
-        val render = GeometryStrokeFactory.createPolylineStroke(
-            ShapeGeometry.polyline(recognized.kind, recognized.points, recognized.arrowHeadUnits),
-            brush,
-        )
+        val render = GeometryStrokeFactory.createPolylineStroke(poly, brush)
         val fillArgb = if (state.shapeFillEnabled && ShapeGeometry.isClosed(recognized.kind)) {
             ShapeToolEngine.computeFillArgb(slot.colorArgb)
         } else {
@@ -3722,20 +3738,20 @@ class EditorViewModel @Inject constructor(
             sizeUnits = slot.sizeUnits,
             lineStyle = lineStyle,
             fillArgb = fillArgb,
-            arrowHeadUnits = recognized.arrowHeadUnits,
+            arrowHeadUnits = safeArrowHead,
             render = render,
             updatedAt = now,
         )
         val previous = history.current
         commitMutation(page.id, previous, previous.copy(shapes = previous.shapes.add(shape)))
-        return displayInkMapper.mapStroke(
+        displayInkMapper.mapStroke(
             strokeId = shape.id,
             stroke = render,
             trueColorArgb = shape.trueColorArgb,
             paper = state.effectivePaper,
             layer = InkLayer.INK,
         )
-    }
+    }.getOrNull()
 
     // --- Geometry-based Stroke Eraser ---
 
@@ -5846,34 +5862,42 @@ class EditorViewModel @Inject constructor(
             )
         }
 
-        val addedShapes = shifted.shapes.map { csh ->
-            val pts = csh.controlPoints.map { Point2D(it.x, it.y) }
-            val brush = brushRegistry.createBrush(csh.brushKind, csh.lineStyle, csh.trueColorArgb, csh.sizeUnits).second
-            val render = GeometryStrokeFactory.createPolylineStroke(
-                ShapeGeometry.polyline(csh.kind, pts, csh.arrowHeadUnits),
-                brush,
-            )
-            val box = strokeBox(render, ImmutableBox.fromCenterAndDimensions(ImmutableVec(0f, 0f), 1f, 1f))
-            val id = allocId()
-            val z = zMap[csh.zOrder] ?: (nextZIndex++)
-            createdIds.add(id)
-            createdRects.add(Rect2D(box.xMin, box.yMin, box.xMax, box.yMax))
-            VectorShape(
-                id = id,
-                zIndex = z,
-                bounds = box,
-                kind = csh.kind,
-                controlPoints = pts,
-                rotationDeg = csh.rotationDeg,
-                brushKind = csh.brushKind,
-                trueColorArgb = csh.trueColorArgb,
-                sizeUnits = csh.sizeUnits,
-                lineStyle = csh.lineStyle,
-                fillArgb = csh.fillArgb,
-                arrowHeadUnits = csh.arrowHeadUnits,
-                render = render,
-                updatedAt = now,
-            )
+        val addedShapes = shifted.shapes.mapNotNull { csh ->
+            runCatching {
+                val pts = csh.controlPoints.map { Point2D(it.x, it.y) }
+                if (!ShapeGeometry.isValidPointCount(csh.kind, pts.size) ||
+                    pts.any { !it.x.isFinite() || !it.y.isFinite() }
+                ) {
+                    return@runCatching null
+                }
+                val safeArrowHead = csh.arrowHeadUnits?.takeIf { it.isFinite() && it > 0f }
+                val brush = brushRegistry.createBrush(csh.brushKind, csh.lineStyle, csh.trueColorArgb, csh.sizeUnits).second
+                val render = GeometryStrokeFactory.createPolylineStroke(
+                    ShapeGeometry.polyline(csh.kind, pts, safeArrowHead),
+                    brush,
+                )
+                val box = strokeBox(render, ImmutableBox.fromCenterAndDimensions(ImmutableVec(0f, 0f), 1f, 1f))
+                val id = allocId()
+                val z = zMap[csh.zOrder] ?: (nextZIndex++)
+                createdIds.add(id)
+                createdRects.add(Rect2D(box.xMin, box.yMin, box.xMax, box.yMax))
+                VectorShape(
+                    id = id,
+                    zIndex = z,
+                    bounds = box,
+                    kind = csh.kind,
+                    controlPoints = pts,
+                    rotationDeg = csh.rotationDeg,
+                    brushKind = csh.brushKind,
+                    trueColorArgb = csh.trueColorArgb,
+                    sizeUnits = csh.sizeUnits,
+                    lineStyle = csh.lineStyle,
+                    fillArgb = csh.fillArgb,
+                    arrowHeadUnits = safeArrowHead,
+                    render = render,
+                    updatedAt = now,
+                )
+            }.getOrNull()
         }
 
         val addedStamps = shifted.stamps.map { cst ->
@@ -6059,22 +6083,29 @@ class EditorViewModel @Inject constructor(
         points: List<Point2D>,
         now: Long,
         colorArgb: Int = shape.trueColorArgb,
-    ): VectorShape {
+    ): VectorShape = runCatching {
+        if (!ShapeGeometry.isValidPointCount(kind, points.size) ||
+            points.any { !it.x.isFinite() || !it.y.isFinite() }
+        ) {
+            return@runCatching shape
+        }
+        val safeArrowHead = shape.arrowHeadUnits?.takeIf { it.isFinite() && it > 0f }
         val brush = brushRegistry.createBrush(shape.brushKind, shape.lineStyle, colorArgb, shape.sizeUnits).second
         val render = GeometryStrokeFactory.createPolylineStroke(
-            ShapeGeometry.polyline(kind, points, shape.arrowHeadUnits),
+            ShapeGeometry.polyline(kind, points, safeArrowHead),
             brush,
         )
-        return shape.copy(
+        shape.copy(
             kind = kind,
             controlPoints = points,
             rotationDeg = ShapeGeometry.rotationDeg(kind, points),
             trueColorArgb = colorArgb,
+            arrowHeadUnits = safeArrowHead,
             render = render,
             bounds = strokeBox(render, shape.bounds),
             updatedAt = now,
         )
-    }
+    }.getOrDefault(shape)
 
     private fun translateShape(shape: VectorShape, dx: Float, dy: Float): VectorShape {
         val moved = GeometryStrokeFactory.translateStroke(shape.render, dx, dy)

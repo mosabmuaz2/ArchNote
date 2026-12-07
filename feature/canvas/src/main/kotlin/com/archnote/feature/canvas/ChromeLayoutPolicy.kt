@@ -378,3 +378,99 @@ object ChromeLayoutPolicy {
         } ?: baseCandidates.first()
     }
 }
+
+/**
+ * Pure, JVM-testable overflow-proof width budget for [EditorTopBar].
+ *
+ * Guarantees that arbitrarily long PDF filenames (120+ characters) NEVER push essential right-hand
+ * toolbar icons (`Page Grid`, `+`, `Undo/Redo`, `Paper`, `Export`, `Search`, `Bookmark`, `Lock`,
+ * `More ⋯`, `Settings`) off-screen or crush them.
+ */
+@Immutable
+data class TopBarLayoutBudget(
+    val showTitle: Boolean,
+    val titleMinWidthDp: Float,
+    val titleMaxWidthDp: Float,
+    val showPasteButton: Boolean,
+    val showExportButton: Boolean,
+    val showPageGridButton: Boolean,
+    val showBookmarkButton: Boolean,
+    val reservedActionsWidthDp: Float,
+) {
+    companion object {
+        const val MIN_TITLE_WIDTH_DP: Float = 60f
+        const val MAX_TITLE_WIDTH_DP: Float = 180f
+        const val ICON_SLOT_DP: Float = 44f     // 42 dp target + 2 dp gap
+        const val DIVIDER_SLOT_DP: Float = 11f  // 1 dp rule + 8 dp padding + 2 dp gap
+        const val PAGE_BADGE_DP: Float = 68f
+        const val BAR_PADDING_DP: Float = 16f
+
+        fun compute(
+            availableWidthDp: Float,
+            isCompact: Boolean = false,
+        ): TopBarLayoutBudget {
+            val safeWidth = availableWidthDp.coerceAtLeast(320f)
+            // Core always-visible controls: Back + PageBadge + Add + Undo + Redo + Paper + Search + Lock + More + Settings
+            val coreWidth = BAR_PADDING_DP + PAGE_BADGE_DP + (3f * DIVIDER_SLOT_DP) + (9f * ICON_SLOT_DP)
+            val allIconsWidth = coreWidth + (4f * ICON_SLOT_DP)
+
+            if (!isCompact && safeWidth >= allIconsWidth + MIN_TITLE_WIDTH_DP) {
+                val maxTitle = (safeWidth - allIconsWidth).coerceIn(MIN_TITLE_WIDTH_DP, MAX_TITLE_WIDTH_DP)
+                return TopBarLayoutBudget(
+                    showTitle = true,
+                    titleMinWidthDp = MIN_TITLE_WIDTH_DP,
+                    titleMaxWidthDp = maxTitle,
+                    showPasteButton = true,
+                    showExportButton = true,
+                    showPageGridButton = true,
+                    showBookmarkButton = true,
+                    reservedActionsWidthDp = allIconsWidth,
+                )
+            }
+            if (safeWidth >= allIconsWidth) {
+                return TopBarLayoutBudget(
+                    showTitle = false,
+                    titleMinWidthDp = 0f,
+                    titleMaxWidthDp = 0f,
+                    showPasteButton = true,
+                    showExportButton = true,
+                    showPageGridButton = true,
+                    showBookmarkButton = true,
+                    reservedActionsWidthDp = allIconsWidth,
+                )
+            }
+            // Narrow split-screen fallback: shed secondary icons cleanly into More ⋯ while keeping zero clipping.
+            var used = coreWidth
+            var showBookmark = false
+            var showPageGrid = false
+            var showExport = false
+            var showPaste = false
+            if (used + ICON_SLOT_DP <= safeWidth) {
+                showBookmark = true
+                used += ICON_SLOT_DP
+            }
+            if (used + ICON_SLOT_DP <= safeWidth) {
+                showPageGrid = true
+                used += ICON_SLOT_DP
+            }
+            if (used + ICON_SLOT_DP <= safeWidth) {
+                showExport = true
+                used += ICON_SLOT_DP
+            }
+            if (used + ICON_SLOT_DP <= safeWidth) {
+                showPaste = true
+                used += ICON_SLOT_DP
+            }
+            return TopBarLayoutBudget(
+                showTitle = false,
+                titleMinWidthDp = 0f,
+                titleMaxWidthDp = 0f,
+                showPasteButton = showPaste,
+                showExportButton = showExport,
+                showPageGridButton = showPageGrid,
+                showBookmarkButton = showBookmark,
+                reservedActionsWidthDp = used,
+            )
+        }
+    }
+}

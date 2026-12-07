@@ -89,6 +89,7 @@ fun EditorMoreMenuPopover(
     onAddPageToOutline: () -> Unit,
     onChangeTemplate: () -> Unit,
     onManagePages: () -> Unit = {},
+    onExportPdf: () -> Unit = {},
     onPrintAllPages: () -> Unit = {},
     onPrintCurrentPage: () -> Unit = {},
     onGoToPage: () -> Unit,
@@ -264,6 +265,12 @@ fun EditorMoreMenuPopover(
                 label = "Manage Pages",
                 trailingText = "$pageCount",
                 onClick = onManagePages,
+            )
+
+            MoreMenuActionRow(
+                icon = ArchNoteIcons.Download,
+                label = "Export PDF",
+                onClick = onExportPdf,
             )
 
             MoreMenuActionRow(

@@ -8,6 +8,7 @@ import com.archnote.core.common.MainDispatcher
 import com.archnote.core.common.SystemClock
 import com.archnote.core.domain.AppClipboardStore
 import com.archnote.core.domain.BackupRepository
+import com.archnote.core.domain.CacheMaintenanceRepository
 import com.archnote.core.domain.MediaRepository
 import com.archnote.core.domain.NotebookRepository
 import com.archnote.core.domain.OpenTabRepository
@@ -78,6 +79,10 @@ abstract class DataBindingsModule {
     @Binds
     @Singleton
     abstract fun bindSearchRepository(impl: SearchIndexEngine): SearchRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindCacheMaintenanceRepository(impl: CacheMaintenanceRepositoryImpl): CacheMaintenanceRepository
 }
 
 @Module

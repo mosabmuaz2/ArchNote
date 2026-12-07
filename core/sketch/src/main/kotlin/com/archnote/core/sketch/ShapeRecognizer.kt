@@ -30,7 +30,7 @@ data class RecognizedShape(
  */
 class HoldDwellTracker(
     private val radiusPx: Float,
-    private val holdMs: Long = 400L,
+    @Volatile var holdMs: Long = 400L,
 ) {
     private var anchorX = 0f
     private var anchorY = 0f
@@ -40,6 +40,7 @@ class HoldDwellTracker(
         private set
 
     fun start(x: Float, y: Float, timeMs: Long) {
+        if (!x.isFinite() || !y.isFinite()) return
         anchorX = x
         anchorY = y
         anchorTimeMs = timeMs
@@ -48,7 +49,7 @@ class HoldDwellTracker(
     }
 
     fun move(x: Float, y: Float, timeMs: Long) {
-        if (!active || fired) return
+        if (!active || fired || !x.isFinite() || !y.isFinite()) return
         if (hypot((x - anchorX).toDouble(), (y - anchorY).toDouble()) > radiusPx) {
             anchorX = x
             anchorY = y
@@ -59,7 +60,8 @@ class HoldDwellTracker(
     /** True exactly once, when the dwell condition is first satisfied at [timeMs]. */
     fun poll(timeMs: Long): Boolean {
         if (!active || fired) return false
-        if (timeMs - anchorTimeMs >= holdMs) {
+        val targetMs = holdMs.coerceIn(150L, 2_000L)
+        if (timeMs - anchorTimeMs >= targetMs) {
             fired = true
             return true
         }
@@ -103,14 +105,25 @@ class ShapeRecognizer(
         val sharpCornerIndices: List<Int>,
     )
 
-    fun recognize(raw: List<Point2D>): RecognizedShape? {
+    fun recognize(raw: List<Point2D>): RecognizedShape? = runCatching {
+        recognizeInternal(raw)?.takeIf { shape ->
+            shape.points.isNotEmpty() &&
+                shape.points.all { it.x.isFinite() && it.y.isFinite() } &&
+                (shape.arrowHeadUnits == null || (shape.arrowHeadUnits.isFinite() && shape.arrowHeadUnits > 0f))
+        }
+    }.getOrNull()
+
+    private fun recognizeInternal(raw: List<Point2D>): RecognizedShape? {
         val deduped = ArrayList<Point2D>(raw.size)
-        for (p in raw) if (deduped.isEmpty() || PolylineMath.dist(deduped.last(), p) > 0.5f) deduped.add(p)
+        for (p in raw) {
+            if (!p.x.isFinite() || !p.y.isFinite()) continue
+            if (deduped.isEmpty() || PolylineMath.dist(deduped.last(), p) > 0.5f) deduped.add(p)
+        }
         if (deduped.size < 4) return null
         val pathLen = PolylineMath.pathLength(deduped)
-        if (pathLen < minPathUnits) return null
+        if (!pathLen.isFinite() || pathLen < minPathUnits) return null
         val rawDiag = PolylineMath.boundsDiagonal(deduped)
-        if (rawDiag < minDiagonalUnits) return null
+        if (!rawDiag.isFinite() || rawDiag < minDiagonalUnits) return null
 
         val resampleStep = (pathLen / 64f).coerceIn(2.5f, 6f)
         val pts = PolylineMath.resample(deduped, resampleStep)
@@ -436,11 +449,13 @@ class ShapeRecognizer(
         var maxDist = 0f
         val minK = (pts.size * 0.30f).toInt().coerceAtLeast(2)
         val maxK = (pts.size * 0.94f).toInt().coerceAtMost(pts.lastIndex - 1)
-        for (i in minK..maxK) {
-            val d = PolylineMath.dist(start, pts[i])
-            if (d > maxDist) {
-                maxDist = d
-                kMax = i
+        if (minK <= maxK) {
+            for (i in minK..maxK) {
+                val d = PolylineMath.dist(start, pts[i])
+                if (d > maxDist) {
+                    maxDist = d
+                    kMax = i
+                }
             }
         }
 
@@ -499,8 +514,10 @@ class ShapeRecognizer(
             if (l != null && r != null && leftD >= 0.06f * shaft && rightD >= 0.06f * shaft) {
                 val angL = PolylineMath.angleBetweenDeg(backX, backY, l.x - tip.x, l.y - tip.y)
                 val angR = PolylineMath.angleBetweenDeg(backX, backY, r.x - tip.x, r.y - tip.y)
-                if (angL in 10f..78f && angR in 10f..78f) {
-                    val head = ((leftD + rightD) * 0.5f).coerceIn(50f, 0.40f * shaft)
+                if (angL.isFinite() && angR.isFinite() && angL in 10f..78f && angR in 10f..78f) {
+                    val maxHead = (0.40f * shaft).coerceAtLeast(18f)
+                    val minHead = min(50f, maxHead)
+                    val head = ((leftD + rightD) * 0.5f).coerceIn(minHead, maxHead)
                     return RecognizedShape(ShapeKind.ARROW, listOf(start, snapEndpoint(start, tip)), head)
                 }
             }
@@ -515,8 +532,10 @@ class ShapeRecognizer(
                 val (barb, barbD) = singleBarb
                 val ang = PolylineMath.angleBetweenDeg(backX, backY, barb.x - tip.x, barb.y - tip.y)
                 val tailLen = PolylineMath.pathLength(pts.subList(k, pts.size))
-                if (ang in 12f..62f && barbD <= 0.45f * shaft && tailLen <= 0.75f * shaft) {
-                    val head = barbD.coerceIn(50f, 0.35f * shaft)
+                if (ang.isFinite() && ang in 12f..62f && barbD <= 0.45f * shaft && tailLen <= 0.75f * shaft) {
+                    val maxHead = (0.35f * shaft).coerceAtLeast(18f)
+                    val minHead = min(50f, maxHead)
+                    val head = barbD.coerceIn(minHead, maxHead)
                     return RecognizedShape(ShapeKind.ARROW, listOf(start, snapEndpoint(start, tip)), head)
                 }
             }
@@ -551,6 +570,7 @@ class ShapeRecognizer(
         val b = v[(bestIdx + 2) % 3]
         val lenA = PolylineMath.dist(c, a)
         val lenB = PolylineMath.dist(c, b)
+        if (lenA < 1e-3f || lenB < 1e-3f || !lenA.isFinite() || !lenB.isFinite()) return null
         var ux = (a.x - c.x) / lenA
         var uy = (a.y - c.y) / lenA
         // Optional rigid rotation so the leg becomes axis-aligned.
@@ -715,7 +735,9 @@ class ShapeRecognizer(
 
         /** Math-convention angle (degrees, y up) in [0, 360) of the vector start→end in screen/world coords (y down). */
         fun displayAngleDeg(start: Point2D, end: Point2D): Float {
+            if (!PolylineMath.isFinite(start) || !PolylineMath.isFinite(end)) return 0f
             val a = Math.toDegrees(atan2((start.y - end.y).toDouble(), (end.x - start.x).toDouble())).toFloat()
+            if (!a.isFinite()) return 0f
             return if (a < 0f) a + 360f else a
         }
 
@@ -724,20 +746,26 @@ class ShapeRecognizer(
          * (0/15/30/45/60/90 and mirrored quadrants) when within [windowDeg]; length is preserved.
          */
         fun snapEndpoint(anchor: Point2D, end: Point2D, windowDeg: Float = SOFT_SNAP_WINDOW_DEG): Point2D {
+            if (!PolylineMath.isFinite(anchor) || !PolylineMath.isFinite(end)) return end
             val dx = end.x - anchor.x
             val dy = end.y - anchor.y
             val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-            if (len < 1e-3f) return end
+            if (!len.isFinite() || len < 1e-3f) return end
             val angle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+            if (!angle.isFinite()) return end
             val nearest = round(angle / SNAP_STEP_DEG) * SNAP_STEP_DEG
             if (abs(angle - nearest) > windowDeg) return end
             val r = Math.toRadians(nearest.toDouble())
-            return Point2D(anchor.x + cos(r).toFloat() * len, anchor.y + sin(r).toFloat() * len)
+            val nx = anchor.x + cos(r).toFloat() * len
+            val ny = anchor.y + sin(r).toFloat() * len
+            return if (nx.isFinite() && ny.isFinite()) Point2D(nx, ny) else end
         }
 
         /** Whether the segment is currently soft-snapped to a 15° step (within 0.05°). */
         fun isSnapped(anchor: Point2D, end: Point2D): Boolean {
+            if (!PolylineMath.isFinite(anchor) || !PolylineMath.isFinite(end)) return false
             val angle = Math.toDegrees(atan2((end.y - anchor.y).toDouble(), (end.x - anchor.x).toDouble())).toFloat()
+            if (!angle.isFinite()) return false
             return abs(angle - round(angle / SNAP_STEP_DEG) * SNAP_STEP_DEG) < 0.05f
         }
 

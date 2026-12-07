@@ -69,11 +69,17 @@ object SketchGeometry {
 
     /**
      * Samples a straight segment every [stepUnits] (default 5.0 units = 0.5 mm per PROJECT_SPEC §4.10).
+     * Guards against non-finite endpoints, invalid step sizes, and degenerate zero-length segments.
      */
     fun sampleLineSegment(start: Point2D, end: Point2D, stepUnits: Float = 5f): List<Point2D> {
+        if (!start.x.isFinite() || !start.y.isFinite() || !end.x.isFinite() || !end.y.isFinite()) {
+            return emptyList()
+        }
+        val safeStep = if (stepUnits.isFinite() && stepUnits > 1e-2f) stepUnits else 5f
         val dist = hypot((end.x - start.x).toDouble(), (end.y - start.y).toDouble()).toFloat()
-        if (dist <= stepUnits) return listOf(start, end)
-        val count = (dist / stepUnits).toInt().coerceAtLeast(1)
+        if (!dist.isFinite() || dist < 1e-3f) return listOf(start)
+        if (dist <= safeStep) return listOf(start, end)
+        val count = (dist / safeStep).toInt().coerceIn(1, 4096)
         val result = ArrayList<Point2D>(count + 1)
         for (i in 0..count) {
             val t = i.toFloat() / count.toFloat()
@@ -130,7 +136,7 @@ object SketchGeometry {
         points.map { Point2D(it.x + dx, it.y + dy) }
 
     /**
-     * Computes the axis-aligned bounding box of a non-empty list of points.
+     * Computes the axis-aligned bounding box of a non-empty list of finite points.
      */
     fun boundsOf(points: List<Point2D>): Rect2D? {
         if (points.isEmpty()) return null
@@ -138,12 +144,15 @@ object SketchGeometry {
         var minY = Float.POSITIVE_INFINITY
         var maxX = Float.NEGATIVE_INFINITY
         var maxY = Float.NEGATIVE_INFINITY
+        var any = false
         for (p in points) {
+            if (!p.x.isFinite() || !p.y.isFinite()) continue
             if (p.x < minX) minX = p.x
             if (p.y < minY) minY = p.y
             if (p.x > maxX) maxX = p.x
             if (p.y > maxY) maxY = p.y
+            any = true
         }
-        return Rect2D(minX, minY, maxX, maxY)
+        return if (any) Rect2D(minX, minY, maxX, maxY) else null
     }
 }

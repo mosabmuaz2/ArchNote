@@ -63,6 +63,7 @@ fun PdfImportConfigDialog(
     importStatusText: String?,
     onDismiss: () -> Unit,
     onConfirmImport: (PdfImportRequest) -> Unit,
+    initialMarginMode: PdfMarginExpansionMode = PdfMarginExpansionMode.ORIGINAL,
 ) {
     val colors = LocalArchNoteColors.current
     var title by remember(preview.uriString) { mutableStateOf(preview.suggestedTitle) }
@@ -74,7 +75,7 @@ fun PdfImportConfigDialog(
                 ?: SeedIds.SUBJECT_INBOX,
         )
     }
-    var marginMode by remember(preview.uriString) { mutableStateOf(PdfMarginExpansionMode.EXPAND_RIGHT_50) }
+    var marginMode by remember(preview.uriString, initialMarginMode) { mutableStateOf(initialMarginMode) }
     var marginPattern by remember(preview.uriString) { mutableStateOf(PdfMarginPattern.GRID_5MM) }
 
     AlertDialog(

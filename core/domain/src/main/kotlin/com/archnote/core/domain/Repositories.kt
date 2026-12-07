@@ -2,6 +2,7 @@ package com.archnote.core.domain
 
 import android.content.Context
 import com.archnote.core.model.AppSettings
+import com.archnote.core.model.AppThemeMode
 import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.EraserSize
 import com.archnote.core.model.GlobalSearchResults
@@ -184,6 +185,9 @@ interface SettingsRepository {
     suspend fun setStrokeStabilization(percent: Int)
     suspend fun setScribbleToErase(enabled: Boolean)
     suspend fun setHoldToShapeEnabled(enabled: Boolean)
+    suspend fun setHoldToShapeDelayMs(delayMs: Int)
+    suspend fun setStylusHoverPreviewEnabled(enabled: Boolean)
+    suspend fun setPalmCooldownMs(cooldownMs: Int)
     suspend fun setMultiFingerTapUndoRedoEnabled(enabled: Boolean)
     suspend fun setTwoFingerPanInEditMode(enabled: Boolean)
     suspend fun setAllowTwoFingerPanInWritingLock(enabled: Boolean)
@@ -191,12 +195,32 @@ interface SettingsRepository {
     suspend fun setAutoMathSolverEnabled(enabled: Boolean)
     suspend fun setMathAngleMode(mode: MathAngleMode)
     suspend fun setMathAnswerInsertMode(mode: MathAnswerInsertMode)
+    suspend fun setMathPreferExactOutput(preferExact: Boolean)
+    suspend fun setMathDecimalPlaces(places: Int)
+    suspend fun setCalculatorHapticFeedbackEnabled(enabled: Boolean)
     suspend fun setTriangleLabelOutputMode(mode: TriangleLabelOutputMode)
+    suspend fun setAppThemeMode(mode: AppThemeMode)
+    suspend fun setInvertPdfInDarkMode(enabled: Boolean)
+    suspend fun setDefaultPaperSize(size: PaperSize)
+    suspend fun setDefaultPaperOrientation(orientation: PaperOrientation)
+    suspend fun setDefaultTemplate(template: TemplateType)
+    suspend fun setDefaultLineSpacingMm(spacingMm: Float)
+    suspend fun setDefaultGridSpacingMm(spacingMm: Float)
+    suspend fun setDefaultScrollDirection(direction: ScrollingDirection)
+    suspend fun setDefaultPdfMarginExpansion(mode: PdfMarginExpansionMode)
     suspend fun setLastBackupAtEpochMs(epochMs: Long)
     suspend fun setPinnedLaserToDock(pinned: Boolean)
     suspend fun setPinnedShapesToDock(pinned: Boolean)
     suspend fun setAlignObjectsEnabled(enabled: Boolean)
     suspend fun setToolbarCustomization(customization: ToolbarCustomization)
+}
+
+/**
+ * Safe cache maintenance for PDF render tiles and temporary thumbnails (never deletes user notes).
+ */
+interface CacheMaintenanceRepository {
+    suspend fun computeCacheSizeBytes(): Long
+    suspend fun clearRenderedCaches(): Long
 }
 
 interface OpenTabRepository {

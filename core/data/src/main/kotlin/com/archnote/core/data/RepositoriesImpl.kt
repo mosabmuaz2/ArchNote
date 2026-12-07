@@ -1,10 +1,12 @@
 package com.archnote.core.data
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -29,6 +31,7 @@ import com.archnote.core.database.entity.OutlineEntryEntity
 import com.archnote.core.database.entity.PageEntity
 import com.archnote.core.database.entity.PenSlotEntity
 import com.archnote.core.database.entity.SubjectEntity
+import com.archnote.core.domain.CacheMaintenanceRepository
 import com.archnote.core.domain.InkStroke
 import com.archnote.core.domain.NotebookRepository
 import com.archnote.core.domain.OpenTabRepository
@@ -38,8 +41,10 @@ import com.archnote.core.domain.PageRepository
 import com.archnote.core.domain.PenSlotRepository
 import com.archnote.core.domain.SettingsRepository
 import com.archnote.core.ink.BrushRegistry
+import com.archnote.core.ink.PdfPageRenderer
 import com.archnote.core.ink.StrokeCodec
 import com.archnote.core.model.AppSettings
+import com.archnote.core.model.AppThemeMode
 import com.archnote.core.model.BrushKind
 import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.EraserSize
@@ -48,6 +53,8 @@ import com.archnote.core.model.Handedness
 import com.archnote.core.model.InkLayer
 import com.archnote.core.model.LineStyle
 import com.archnote.core.model.MathAngleMode
+import com.archnote.core.model.PdfMarginExpansionMode
+import com.archnote.core.model.ScrollingDirection
 import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.TriangleLabelOutputMode
 import com.archnote.core.model.Notebook
@@ -840,7 +847,22 @@ class SettingsRepositoryImpl @Inject constructor(
         val PINNED_SHAPES_TO_DOCK = booleanPreferencesKey("pinned_shapes_to_dock")
         val ALIGN_OBJECTS_ENABLED = booleanPreferencesKey("align_objects_enabled")
         val HOLD_TO_SHAPE_ENABLED = booleanPreferencesKey("hold_to_shape_enabled")
+        val HOLD_TO_SHAPE_DELAY_MS = intPreferencesKey("hold_to_shape_delay_ms")
+        val STYLUS_HOVER_PREVIEW_ENABLED = booleanPreferencesKey("stylus_hover_preview_enabled")
+        val PALM_COOLDOWN_MS = intPreferencesKey("palm_cooldown_ms")
         val AUTO_HIDE_TOP_BAR_ON_STYLUS = booleanPreferencesKey("auto_hide_top_bar_on_stylus")
+        val MATH_PREFER_EXACT_OUTPUT = booleanPreferencesKey("math_prefer_exact_output")
+        val MATH_DECIMAL_PLACES = intPreferencesKey("math_decimal_places")
+        val CALCULATOR_HAPTIC_FEEDBACK = booleanPreferencesKey("calculator_haptic_feedback")
+        val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val INVERT_PDF_IN_DARK_MODE = booleanPreferencesKey("invert_pdf_in_dark_mode")
+        val DEFAULT_PAPER_SIZE = stringPreferencesKey("default_paper_size")
+        val DEFAULT_PAPER_ORIENTATION = stringPreferencesKey("default_paper_orientation")
+        val DEFAULT_TEMPLATE = stringPreferencesKey("default_template")
+        val DEFAULT_LINE_SPACING_MM = floatPreferencesKey("default_line_spacing_mm")
+        val DEFAULT_GRID_SPACING_MM = floatPreferencesKey("default_grid_spacing_mm")
+        val DEFAULT_SCROLL_DIRECTION = stringPreferencesKey("default_scroll_direction")
+        val DEFAULT_PDF_MARGIN_EXPANSION = stringPreferencesKey("default_pdf_margin_expansion")
         val TOOLBAR_CUSTOMIZATION_JSON = stringPreferencesKey("toolbar_customization_json")
     }
 
@@ -855,6 +877,9 @@ class SettingsRepositoryImpl @Inject constructor(
             strokeStabilization = (prefs[Keys.STROKE_STABILIZATION] ?: 35).coerceIn(0, 100),
             scribbleToEraseEnabled = prefs[Keys.SCRIBBLE_TO_ERASE] ?: true,
             holdToShapeEnabled = prefs[Keys.HOLD_TO_SHAPE_ENABLED] ?: true,
+            holdToShapeDelayMs = (prefs[Keys.HOLD_TO_SHAPE_DELAY_MS] ?: 400).coerceIn(350, 800),
+            stylusHoverPreviewEnabled = prefs[Keys.STYLUS_HOVER_PREVIEW_ENABLED] ?: true,
+            palmCooldownMs = (prefs[Keys.PALM_COOLDOWN_MS] ?: 500).let { if (it in setOf(500, 800, 1200)) it else 500 },
             multiFingerTapUndoRedoEnabled = prefs[Keys.MULTI_FINGER_TAP_UNDO_REDO] ?: true,
             twoFingerPanInEditMode = prefs[Keys.TWO_FINGER_PAN_IN_EDIT_MODE] ?: true,
             allowTwoFingerPanInWritingLock = prefs[Keys.ALLOW_TWO_FINGER_PAN_IN_WRITING_LOCK] ?: false,
@@ -865,9 +890,26 @@ class SettingsRepositoryImpl @Inject constructor(
                 prefs[Keys.MATH_ANSWER_INSERT_MODE],
                 MathAnswerInsertMode.INSERT_AUTOMATICALLY,
             ),
+            mathPreferExactOutput = prefs[Keys.MATH_PREFER_EXACT_OUTPUT] ?: true,
+            mathDecimalPlaces = (prefs[Keys.MATH_DECIMAL_PLACES] ?: 4).coerceIn(1, 8),
+            calculatorHapticFeedbackEnabled = prefs[Keys.CALCULATOR_HAPTIC_FEEDBACK] ?: true,
             triangleLabelOutputMode = enumOrDefault(
                 prefs[Keys.TRIANGLE_LABEL_OUTPUT_MODE],
                 TriangleLabelOutputMode.ON_TRIANGLE,
+            ),
+            appThemeMode = enumOrDefault(prefs[Keys.APP_THEME_MODE], AppThemeMode.SYSTEM),
+            invertPdfInDarkMode = prefs[Keys.INVERT_PDF_IN_DARK_MODE] ?: true,
+            defaultPaperSize = enumOrDefault(prefs[Keys.DEFAULT_PAPER_SIZE], PaperSize.A4),
+            defaultPaperOrientation = enumOrDefault(prefs[Keys.DEFAULT_PAPER_ORIENTATION], PaperOrientation.PORTRAIT),
+            defaultTemplate = enumOrDefault(prefs[Keys.DEFAULT_TEMPLATE], TemplateType.GRID_5MM),
+            defaultLineSpacingMm = (prefs[Keys.DEFAULT_LINE_SPACING_MM] ?: PaperSpacingConfig.DEFAULT_RULED_MM)
+                .coerceIn(PaperSpacingConfig.MIN_RULED_MM, PaperSpacingConfig.MAX_RULED_MM),
+            defaultGridSpacingMm = (prefs[Keys.DEFAULT_GRID_SPACING_MM] ?: PaperSpacingConfig.DEFAULT_GRID_MM)
+                .coerceIn(PaperSpacingConfig.MIN_GRID_MM, PaperSpacingConfig.MAX_GRID_MM),
+            defaultScrollDirection = enumOrDefault(prefs[Keys.DEFAULT_SCROLL_DIRECTION], ScrollingDirection.HORIZONTAL),
+            defaultPdfMarginExpansion = enumOrDefault(
+                prefs[Keys.DEFAULT_PDF_MARGIN_EXPANSION],
+                PdfMarginExpansionMode.ORIGINAL,
             ),
             lastBackupAtEpochMs = prefs[Keys.LAST_BACKUP_AT_EPOCH_MS] ?: 0L,
             pinnedLaserToDock = prefs[Keys.PINNED_LASER_TO_DOCK] ?: false,
@@ -913,6 +955,19 @@ class SettingsRepositoryImpl @Inject constructor(
         context.archNoteDataStore.edit { it[Keys.HOLD_TO_SHAPE_ENABLED] = enabled }
     }
 
+    override suspend fun setHoldToShapeDelayMs(delayMs: Int) {
+        context.archNoteDataStore.edit { it[Keys.HOLD_TO_SHAPE_DELAY_MS] = delayMs.coerceIn(350, 800) }
+    }
+
+    override suspend fun setStylusHoverPreviewEnabled(enabled: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.STYLUS_HOVER_PREVIEW_ENABLED] = enabled }
+    }
+
+    override suspend fun setPalmCooldownMs(cooldownMs: Int) {
+        val safe = if (cooldownMs in setOf(500, 800, 1200)) cooldownMs else 500
+        context.archNoteDataStore.edit { it[Keys.PALM_COOLDOWN_MS] = safe }
+    }
+
     override suspend fun setMultiFingerTapUndoRedoEnabled(enabled: Boolean) {
         context.archNoteDataStore.edit { it[Keys.MULTI_FINGER_TAP_UNDO_REDO] = enabled }
     }
@@ -941,8 +996,66 @@ class SettingsRepositoryImpl @Inject constructor(
         context.archNoteDataStore.edit { it[Keys.MATH_ANSWER_INSERT_MODE] = mode.name }
     }
 
+    override suspend fun setMathPreferExactOutput(preferExact: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.MATH_PREFER_EXACT_OUTPUT] = preferExact }
+    }
+
+    override suspend fun setMathDecimalPlaces(places: Int) {
+        context.archNoteDataStore.edit { it[Keys.MATH_DECIMAL_PLACES] = places.coerceIn(1, 8) }
+    }
+
+    override suspend fun setCalculatorHapticFeedbackEnabled(enabled: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.CALCULATOR_HAPTIC_FEEDBACK] = enabled }
+    }
+
     override suspend fun setTriangleLabelOutputMode(mode: TriangleLabelOutputMode) {
         context.archNoteDataStore.edit { it[Keys.TRIANGLE_LABEL_OUTPUT_MODE] = mode.name }
+    }
+
+    override suspend fun setAppThemeMode(mode: AppThemeMode) {
+        context.archNoteDataStore.edit { it[Keys.APP_THEME_MODE] = mode.name }
+    }
+
+    override suspend fun setInvertPdfInDarkMode(enabled: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.INVERT_PDF_IN_DARK_MODE] = enabled }
+    }
+
+    override suspend fun setDefaultPaperSize(size: PaperSize) {
+        context.archNoteDataStore.edit { it[Keys.DEFAULT_PAPER_SIZE] = size.name }
+    }
+
+    override suspend fun setDefaultPaperOrientation(orientation: PaperOrientation) {
+        context.archNoteDataStore.edit { it[Keys.DEFAULT_PAPER_ORIENTATION] = orientation.name }
+    }
+
+    override suspend fun setDefaultTemplate(template: TemplateType) {
+        context.archNoteDataStore.edit { it[Keys.DEFAULT_TEMPLATE] = template.name }
+    }
+
+    override suspend fun setDefaultLineSpacingMm(spacingMm: Float) {
+        context.archNoteDataStore.edit {
+            it[Keys.DEFAULT_LINE_SPACING_MM] = spacingMm.coerceIn(
+                PaperSpacingConfig.MIN_RULED_MM,
+                PaperSpacingConfig.MAX_RULED_MM,
+            )
+        }
+    }
+
+    override suspend fun setDefaultGridSpacingMm(spacingMm: Float) {
+        context.archNoteDataStore.edit {
+            it[Keys.DEFAULT_GRID_SPACING_MM] = spacingMm.coerceIn(
+                PaperSpacingConfig.MIN_GRID_MM,
+                PaperSpacingConfig.MAX_GRID_MM,
+            )
+        }
+    }
+
+    override suspend fun setDefaultScrollDirection(direction: ScrollingDirection) {
+        context.archNoteDataStore.edit { it[Keys.DEFAULT_SCROLL_DIRECTION] = direction.name }
+    }
+
+    override suspend fun setDefaultPdfMarginExpansion(mode: PdfMarginExpansionMode) {
+        context.archNoteDataStore.edit { it[Keys.DEFAULT_PDF_MARGIN_EXPANSION] = mode.name }
     }
 
     override suspend fun setLastBackupAtEpochMs(epochMs: Long) {
@@ -965,6 +1078,38 @@ class SettingsRepositoryImpl @Inject constructor(
         context.archNoteDataStore.edit {
             it[Keys.TOOLBAR_CUSTOMIZATION_JSON] = ToolbarCustomization.toJson(customization)
         }
+    }
+}
+
+@Singleton
+class CacheMaintenanceRepositoryImpl @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val pdfPageRenderer: PdfPageRenderer,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+) : CacheMaintenanceRepository {
+
+    override suspend fun computeCacheSizeBytes(): Long = withContext(ioDispatcher) {
+        directorySizeBytes(context.cacheDir)
+    }
+
+    override suspend fun clearRenderedCaches(): Long = withContext(ioDispatcher) {
+        // Safely clears ONLY ephemeral cacheDir (PDF tiles, rendered thumbnails, temp files).
+        // Never touches Room database, user media, or imported PDFs in filesDir.
+        pdfPageRenderer.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        context.cacheDir.listFiles()?.forEach { child ->
+            runCatching { child.deleteRecursively() }
+        }
+        directorySizeBytes(context.cacheDir)
+    }
+
+    private fun directorySizeBytes(dir: java.io.File?): Long {
+        if (dir == null || !dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        var total = 0L
+        dir.listFiles()?.forEach { child ->
+            total += if (child.isDirectory) directorySizeBytes(child) else child.length()
+        }
+        return total
     }
 }
 

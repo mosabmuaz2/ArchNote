@@ -746,6 +746,7 @@ fun EditorScreen(
             importStatusText = chromeStateForOverlay.pdfImportStatusText,
             onDismiss = viewModel::dismissPdfImportDialog,
             onConfirmImport = viewModel::confirmPdfImport,
+            initialMarginMode = chromeStateForOverlay.settings.defaultPdfMarginExpansion,
         )
     }
     chromeStateForOverlay.pdfExportProgress?.let { progress ->
@@ -930,6 +931,10 @@ private fun EditorCanvasLayer(
         twoFingerPanInEditMode = chromeState.settings.twoFingerPanInEditMode,
         isWritingLockActive = chromeState.isWritingLockActive,
         allowTwoFingerPanInWritingLock = chromeState.settings.allowTwoFingerPanInWritingLock,
+        holdToShapeDelayMs = chromeState.settings.holdToShapeDelayMs,
+        palmCooldownMs = chromeState.settings.palmCooldownMs,
+        stylusHoverPreviewEnabled = chromeState.settings.stylusHoverPreviewEnabled,
+        invertPdfInDarkMode = chromeState.settings.invertPdfInDarkMode,
         pageIndex = chromeState.pageIndex,
         pageCount = chromeState.pageCount,
         onSwipePreviousPage = { viewModel.goToPage(viewModel.chromeState.value.pageIndex - 1) },
@@ -2139,6 +2144,11 @@ private fun EditorChromeOverlay(
                                 chromeHolder.dismissSurface()
                                 onOpenPageManagerGrid()
                             },
+                            onExportPdf = {
+                                chromeHolder.onChromeInteraction()
+                                chromeHolder.dismissSurface()
+                                onExportPdf()
+                            },
                             onPrintAllPages = {
                                 chromeHolder.onChromeInteraction()
                                 chromeHolder.dismissSurface()
@@ -2699,9 +2709,11 @@ private fun EditorChromeOverlay(
                 subjects = allSubjects,
                 initialSubjectId = state.activeNotebook?.subjectId,
                 initialPaperType = state.effectivePaper,
-                initialPaperSize = state.currentPaperSize,
-                initialOrientation = state.currentPaperOrientation,
-                initialTemplate = state.template,
+                initialPaperSize = state.settings.defaultPaperSize,
+                initialOrientation = state.settings.defaultPaperOrientation,
+                initialTemplate = state.settings.defaultTemplate,
+                initialLineSpacingMm = state.settings.defaultLineSpacingMm,
+                initialGridSpacingMm = state.settings.defaultGridSpacingMm,
                 onDismiss = { showCreateNotebookSheet = false },
                 onConfirmCreate = { req ->
                     showCreateNotebookSheet = false
@@ -2840,6 +2852,7 @@ private fun EditorChromeOverlay(
                     state = classWizState,
                     canInsert2D = canInsert2D,
                     canInsertResult = quickResText != null,
+                    hapticFeedbackEnabled = state.settings.calculatorHapticFeedbackEnabled,
                     onSelectMode = { mode ->
                         chromeHolder.onChromeInteraction()
                         viewModel.onClassWizSelectMode(mode)

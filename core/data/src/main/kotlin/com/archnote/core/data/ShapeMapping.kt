@@ -50,38 +50,44 @@ internal object ShapeMapping {
         updatedAt = s.updatedAt,
     )
 
-    fun toDomain(e: ShapeEntity, brushRegistry: BrushRegistry): VectorShape? {
-        val kind = runCatching { ShapeKind.valueOf(e.kind) }.getOrNull() ?: return null
+    fun toDomain(e: ShapeEntity, brushRegistry: BrushRegistry): VectorShape? = runCatching {
+        val kind = runCatching { ShapeKind.valueOf(e.kind) }.getOrNull() ?: return@runCatching null
         val points = decodePoints(e.controlPoints)
-        if (!ShapeGeometry.isValidPointCount(kind, points.size)) return null
+        if (!ShapeGeometry.isValidPointCount(kind, points.size)) return@runCatching null
+        if (points.any { !it.x.isFinite() || !it.y.isFinite() }) return@runCatching null
+        val safeArrowHead = e.arrowHeadUnits?.takeIf { it.isFinite() && it > 0f }
         val brushKind = runCatching { BrushKind.valueOf(e.brushKind) }.getOrDefault(BrushKind.FINELINER)
         val lineStyle = runCatching { LineStyle.valueOf(e.lineStyle) }.getOrDefault(LineStyle.SOLID)
-        val brush = brushRegistry.createBrush(brushKind, lineStyle, e.colorArgb, e.sizeUnits).second
-        val render = GeometryStrokeFactory.createPolylineStroke(
-            ShapeGeometry.polyline(kind, points, e.arrowHeadUnits),
-            brush,
-        )
+        val safeSize = if (e.sizeUnits.isFinite() && e.sizeUnits > 0f) e.sizeUnits else 5f
+        val brush = brushRegistry.createBrush(brushKind, lineStyle, e.colorArgb, safeSize).second
+        val poly = ShapeGeometry.polyline(kind, points, safeArrowHead)
+        if (poly.isEmpty()) return@runCatching null
+        val render = GeometryStrokeFactory.createPolylineStroke(poly, brush)
         val raw = render.shape.computeBoundingBox()
-        val box = if (raw != null) {
+        val box = if (raw != null && raw.xMin.isFinite() && raw.yMin.isFinite() && raw.xMax.isFinite() && raw.yMax.isFinite()) {
             ImmutableBox.fromTwoPoints(ImmutableVec(raw.xMin, raw.yMin), ImmutableVec(raw.xMax, raw.yMax))
         } else {
-            ImmutableBox.fromTwoPoints(ImmutableVec(e.bboxLeft, e.bboxTop), ImmutableVec(e.bboxRight, e.bboxBottom))
+            val l = if (e.bboxLeft.isFinite()) e.bboxLeft else 0f
+            val t = if (e.bboxTop.isFinite()) e.bboxTop else 0f
+            val r = if (e.bboxRight.isFinite()) e.bboxRight else l + 1f
+            val b = if (e.bboxBottom.isFinite()) e.bboxBottom else t + 1f
+            ImmutableBox.fromTwoPoints(ImmutableVec(l, t), ImmutableVec(r, b))
         }
-        return VectorShape(
+        VectorShape(
             id = e.id,
             zIndex = e.zIndex,
             bounds = box,
             kind = kind,
             controlPoints = points,
-            rotationDeg = e.rotationDeg,
+            rotationDeg = if (e.rotationDeg.isFinite()) e.rotationDeg else 0f,
             brushKind = brushKind,
             trueColorArgb = e.colorArgb,
-            sizeUnits = e.sizeUnits,
+            sizeUnits = safeSize,
             lineStyle = lineStyle,
             fillArgb = e.fillArgb,
-            arrowHeadUnits = e.arrowHeadUnits,
+            arrowHeadUnits = safeArrowHead,
             render = render,
             updatedAt = e.updatedAt,
         )
-    }
+    }.getOrNull()
 }

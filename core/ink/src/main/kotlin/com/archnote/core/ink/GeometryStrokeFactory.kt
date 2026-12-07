@@ -36,23 +36,37 @@ data class TimedStrokePoint(
  * (PROJECT_SPEC §4.10, ADR-09).
  */
 object GeometryStrokeFactory {
+    private fun safePressure(pressure: Float): Float =
+        if (pressure.isFinite()) pressure.coerceIn(0.05f, 1f) else 0.6f
+
     fun createStraightSegmentStroke(
         start: Point2D,
         end: Point2D,
         brush: Brush,
         pressure: Float = 0.6f,
     ): Stroke {
+        val safeP = safePressure(pressure)
         val points = SketchGeometry.sampleLineSegment(start, end, stepUnits = 5f)
         val batch = MutableStrokeInputBatch()
-        points.forEachIndexed { idx, p ->
+        var lastX = Float.NaN
+        var lastY = Float.NaN
+        var lastTimeMs = -4L
+        for (p in points) {
+            if (!p.x.isFinite() || !p.y.isFinite()) continue
+            if (lastX.isFinite() && hypot((p.x - lastX).toDouble(), (p.y - lastY).toDouble()) < 1e-3) {
+                continue
+            }
+            lastTimeMs += 4L
             batch.add(
                 type = InputToolType.STYLUS,
                 x = p.x,
                 y = p.y,
-                elapsedTimeMillis = idx * 4L,
+                elapsedTimeMillis = lastTimeMs,
                 strokeUnitLengthCm = WorldUnits.STROKE_UNIT_LENGTH_CM,
-                pressure = pressure,
+                pressure = safeP,
             )
+            lastX = p.x
+            lastY = p.y
         }
         return Stroke(brush = brush, inputs = batch.toImmutable())
     }
@@ -60,6 +74,8 @@ object GeometryStrokeFactory {
     /**
      * Synthesizes a continuous stroke through [vertices], sampled every [stepUnits] (ADR-09).
      * Used for vector shapes (line, arrow, circle, triangle, rectangle…).
+     * Strictly enforces finite coordinates, deduplicates zero-length consecutive points,
+     * and guarantees strictly increasing `elapsedTimeMillis` so `androidx.ink` never throws.
      */
     fun createPolylineStroke(
         vertices: List<Point2D>,
@@ -67,26 +83,37 @@ object GeometryStrokeFactory {
         pressure: Float = 0.6f,
         stepUnits: Float = 5f,
     ): Stroke {
+        val safeP = safePressure(pressure)
+        val safeStep = if (stepUnits.isFinite() && stepUnits > 0.1f) stepUnits else 5f
+        val finiteVertices = vertices.filter { it.x.isFinite() && it.y.isFinite() }
         val batch = MutableStrokeInputBatch()
-        var idx = 0L
+        var lastX = Float.NaN
+        var lastY = Float.NaN
+        var lastTimeMs = -4L
         fun add(p: Point2D) {
+            if (!p.x.isFinite() || !p.y.isFinite()) return
+            if (lastX.isFinite() && hypot((p.x - lastX).toDouble(), (p.y - lastY).toDouble()) < 1e-3) {
+                return
+            }
+            lastTimeMs += 4L
             batch.add(
                 type = InputToolType.STYLUS,
                 x = p.x,
                 y = p.y,
-                elapsedTimeMillis = idx * 4L,
+                elapsedTimeMillis = lastTimeMs,
                 strokeUnitLengthCm = WorldUnits.STROKE_UNIT_LENGTH_CM,
-                pressure = pressure,
+                pressure = safeP,
             )
-            idx++
+            lastX = p.x
+            lastY = p.y
         }
-        for (i in 1 until vertices.size) {
-            val seg = SketchGeometry.sampleLineSegment(vertices[i - 1], vertices[i], stepUnits)
-            // skip the first point of every segment after the first to avoid duplicate inputs
-            val from = if (i == 1) 0 else 1
-            for (k in from until seg.size) add(seg[k])
+        for (i in 1 until finiteVertices.size) {
+            val seg = SketchGeometry.sampleLineSegment(finiteVertices[i - 1], finiteVertices[i], safeStep)
+            for (k in seg.indices) add(seg[k])
         }
-        if (idx == 0L && vertices.isNotEmpty()) add(vertices.first())
+        if (batch.isEmpty() && finiteVertices.isNotEmpty()) {
+            add(finiteVertices.first())
+        }
         return Stroke(brush = brush, inputs = batch.toImmutable())
     }
 
@@ -102,6 +129,7 @@ object GeometryStrokeFactory {
         val deduped = ArrayList<ProjectedStrokeSample>(samples.size)
         for (i in samples.indices) {
             val s = samples[i]
+            if (!s.x.isFinite() || !s.y.isFinite()) continue
             val prev = deduped.lastOrNull()
             if (prev == null ||
                 i == samples.lastIndex ||
@@ -112,16 +140,24 @@ object GeometryStrokeFactory {
         }
         val batch = MutableStrokeInputBatch()
         var lastTimeMs = -1L
+        var lastAddedX = Float.NaN
+        var lastAddedY = Float.NaN
         fun addSample(x: Float, y: Float, pressure: Float, desiredTimeMs: Long) {
-            val t = maxOf(desiredTimeMs, lastTimeMs + 1L)
+            if (!x.isFinite() || !y.isFinite()) return
+            if (lastAddedX.isFinite() && hypot((x - lastAddedX).toDouble(), (y - lastAddedY).toDouble()) < 1e-3) {
+                return
+            }
+            val t = maxOf(desiredTimeMs.coerceAtLeast(0L), lastTimeMs + 1L)
             lastTimeMs = t
+            lastAddedX = x
+            lastAddedY = y
             batch.add(
                 type = InputToolType.STYLUS,
                 x = x,
                 y = y,
                 elapsedTimeMillis = t,
                 strokeUnitLengthCm = WorldUnits.STROKE_UNIT_LENGTH_CM,
-                pressure = pressure.coerceIn(0.05f, 1f),
+                pressure = safePressure(pressure),
             )
         }
         if (deduped.size == 1) {
