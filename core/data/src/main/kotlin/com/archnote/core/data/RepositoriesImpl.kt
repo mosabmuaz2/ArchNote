@@ -826,6 +826,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val ERASER_SIZE = stringPreferencesKey("eraser_size")
         val SCRIBBLE_TO_ERASE = booleanPreferencesKey("scribble_to_erase")
         val MULTI_FINGER_TAP_UNDO_REDO = booleanPreferencesKey("multi_finger_tap_undo_redo_enabled")
+        val TWO_FINGER_PAN_IN_EDIT_MODE = booleanPreferencesKey("two_finger_pan_in_edit_mode")
         val ALLOW_TWO_FINGER_PAN_IN_WRITING_LOCK = booleanPreferencesKey("allow_two_finger_pan_in_writing_lock")
         val PRESSURE_SENSITIVITY = stringPreferencesKey("pressure_sensitivity")
         val STROKE_STABILIZATION = intPreferencesKey("stroke_stabilization")
@@ -853,6 +854,7 @@ class SettingsRepositoryImpl @Inject constructor(
             strokeStabilization = (prefs[Keys.STROKE_STABILIZATION] ?: 35).coerceIn(0, 100),
             scribbleToEraseEnabled = prefs[Keys.SCRIBBLE_TO_ERASE] ?: true,
             multiFingerTapUndoRedoEnabled = prefs[Keys.MULTI_FINGER_TAP_UNDO_REDO] ?: true,
+            twoFingerPanInEditMode = prefs[Keys.TWO_FINGER_PAN_IN_EDIT_MODE] ?: true,
             allowTwoFingerPanInWritingLock = prefs[Keys.ALLOW_TWO_FINGER_PAN_IN_WRITING_LOCK] ?: false,
             autoHideTopBarOnStylus = prefs[Keys.AUTO_HIDE_TOP_BAR_ON_STYLUS] ?: true,
             autoMathSolverEnabled = prefs[Keys.AUTO_MATH_SOLVER_ENABLED] ?: true,
@@ -907,6 +909,10 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setMultiFingerTapUndoRedoEnabled(enabled: Boolean) {
         context.archNoteDataStore.edit { it[Keys.MULTI_FINGER_TAP_UNDO_REDO] = enabled }
+    }
+
+    override suspend fun setTwoFingerPanInEditMode(enabled: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.TWO_FINGER_PAN_IN_EDIT_MODE] = enabled }
     }
 
     override suspend fun setAllowTwoFingerPanInWritingLock(enabled: Boolean) {

@@ -388,7 +388,7 @@ data class VerticalStackLayout(
 
     companion object {
         const val DEFAULT_PAGE_GAP_UNITS: Float = 80f // 8 mm crisp visual separation
-        const val DEFAULT_OVERSCAN_PAGES: Int = 1
+        const val DEFAULT_OVERSCAN_PAGES: Int = 2
 
         fun build(
             pages: List<VerticalPageSpec>,

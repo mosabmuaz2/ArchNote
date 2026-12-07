@@ -57,7 +57,7 @@ object ArchNoteMotion {
     const val POPOVER_EXIT_STYLUS_MS = 80
     const val POPOVER_EXIT_NORMAL_MS = 110
     const val ERASE_FADE_MS = 150
-    const val STYLUS_GRACE_WINDOW_MS = 500L
+    const val STYLUS_GRACE_WINDOW_MS = 1200L
     const val HIGHLIGHTER_HOLD_MS = 350L
 
     fun <T> dockRetreat(reducedMotion: Boolean = false): FiniteAnimationSpec<T> =

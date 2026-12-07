@@ -437,6 +437,7 @@ data class AppSettings(
     val strokeStabilization: Int = 35,
     val scribbleToEraseEnabled: Boolean = true,
     val multiFingerTapUndoRedoEnabled: Boolean = true,
+    val twoFingerPanInEditMode: Boolean = true,
     val allowTwoFingerPanInWritingLock: Boolean = false,
     val autoHideTopBarOnStylus: Boolean = true,
     val autoMathSolverEnabled: Boolean = true,

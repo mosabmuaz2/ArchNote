@@ -117,6 +117,15 @@ data class PageViewportTransform(
     }
 
     /**
+     * Exact mathematical inverse of [populateWorldToScreenMatrix] mapping screen pixels -> page world
+     * coordinates (`0.1 mm` units): `wx = (sx - pageLeftPx) / scale`, `wy = (sy - pageTopPx) / scale`.
+     * Computed in full `Float` precision with zero rounding truncation.
+     */
+    fun populateScreenToWorldMatrix(out: AndroidMatrix) {
+        populateScreenToWorld(out, scale, pageLeftPx, pageTopPx)
+    }
+
+    /**
      * Populates [out] with the affine transform mapping world coordinates translated by
      * `(dxWorld, dyWorld)` -> screen pixels (used during live Lasso drag).
      */
@@ -126,11 +135,25 @@ data class PageViewportTransform(
     }
 
     /**
+     * Single-source-of-truth Compose [ComposeMatrix] mapping page world coordinates -> screen pixels:
+     * `sx = wx * scale + pageLeftPx`, `sy = wy * scale + pageTopPx`.
+     */
+    fun toWorldToScreenComposeMatrix(): ComposeMatrix =
+        buildWorldToScreenComposeMatrix(scale, pageLeftPx, pageTopPx)
+
+    /**
+     * Exact mathematical inverse of [toWorldToScreenComposeMatrix] mapping screen pixels -> page
+     * world coordinates (`wx = (sx - pageLeftPx) / scale`, `wy = (sy - pageTopPx) / scale`).
+     */
+    fun toScreenToWorldComposeMatrix(): ComposeMatrix =
+        buildPointerEventToWorldComposeMatrix(scale, pageLeftPx, pageTopPx)
+
+    /**
      * Exact algebraic inverse of [populateWorldToScreenMatrix] for `InProgressStrokes`:
      * `wx = (sx - pageLeftPx) / scale`, `wy = (sy - pageTopPx) / scale`.
      */
     fun toPointerEventToWorldComposeMatrix(): ComposeMatrix =
-        buildPointerEventToWorldComposeMatrix(scale, pageLeftPx, pageTopPx)
+        toScreenToWorldComposeMatrix()
 
     companion object {
         const val MIN_SCALE: Float = 1e-4f
@@ -194,6 +217,32 @@ data class PageViewportTransform(
             out.reset()
             out.postScale(safeScale, safeScale)
             out.postTranslate(pageLeftPx, pageTopPx)
+        }
+
+        fun populateScreenToWorld(
+            out: AndroidMatrix,
+            scale: Float,
+            pageLeftPx: Float,
+            pageTopPx: Float,
+        ) {
+            val invS = 1f / scale.coerceAtLeast(MIN_SCALE)
+            out.reset()
+            out.postTranslate(-pageLeftPx, -pageTopPx)
+            out.postScale(invS, invS)
+        }
+
+        fun buildWorldToScreenComposeMatrix(
+            scale: Float,
+            pageLeftPx: Float,
+            pageTopPx: Float,
+        ): ComposeMatrix {
+            val safeScale = scale.coerceAtLeast(MIN_SCALE)
+            val m = ComposeMatrix()
+            m.values[ComposeMatrix.ScaleX] = safeScale
+            m.values[ComposeMatrix.ScaleY] = safeScale
+            m.values[ComposeMatrix.TranslateX] = pageLeftPx
+            m.values[ComposeMatrix.TranslateY] = pageTopPx
+            return m
         }
 
         fun buildPointerEventToWorldComposeMatrix(
@@ -261,6 +310,9 @@ class CameraState(
         private set
 
     var isGesturing by mutableStateOf(false)
+        private set
+
+    var isAnimating by mutableStateOf(false)
         private set
 
     var isZoomLocked by mutableStateOf(false)
@@ -498,7 +550,19 @@ class CameraState(
         }
     }
 
+    fun beginAnimation() {
+        isAnimating = true
+    }
+
+    fun endAnimation() {
+        if (isAnimating) {
+            isAnimating = false
+        }
+        settledVersion++
+    }
+
     fun markSettled() {
+        isAnimating = false
         settledVersion++
     }
 

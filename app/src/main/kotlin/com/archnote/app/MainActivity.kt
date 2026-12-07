@@ -37,6 +37,8 @@ class ArchNoteApplication : Application() {
         if (::pdfPageRenderer.isInitialized) {
             pdfPageRenderer.trimMemory(level)
         }
+        // Only evicts unpinned off-screen bitmaps; active/visible page bitmaps remain strongly pinned
+        // and bitmap.recycle() is NEVER called so inserted images never vanish mid-session.
         if (::imageBitmapCache.isInitialized) {
             imageBitmapCache.trimMemory(level)
         }
@@ -48,8 +50,9 @@ class ArchNoteApplication : Application() {
         if (::pdfPageRenderer.isInitialized) {
             pdfPageRenderer.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
         }
+        // Preserve strongly pinned active-page bitmaps even under low-memory pressure.
         if (::imageBitmapCache.isInitialized) {
-            imageBitmapCache.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+            imageBitmapCache.trimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
         }
     }
 }

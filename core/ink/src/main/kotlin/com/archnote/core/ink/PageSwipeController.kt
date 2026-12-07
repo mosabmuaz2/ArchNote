@@ -1,11 +1,14 @@
 package com.archnote.core.ink
 
+import androidx.compose.animation.core.calculateTargetValue
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerType
 import com.archnote.core.designsystem.ArchNoteMotion
 import kotlin.math.abs
+import kotlin.math.hypot
 
 enum class PageSwipeAction {
     NONE,
@@ -378,11 +381,138 @@ class PageSwipeController(
         const val FIRST_PAGE_RESISTANCE = 0.22f
         const val ADD_PAGE_RESISTANCE = 0.45f
         const val ZOOMED_OVERSCROLL_RESISTANCE = 0.35f
-        const val MAX_PALM_TOUCH_MAJOR_MM = 15f
+        const val MAX_PALM_TOUCH_MAJOR_MM = WritingLockPolicy.PALM_CANCEL_TOUCH_MAJOR_MM
 
         fun isZoomedIn(zoom: Float, fitZoom: Float): Boolean {
             val base = fitZoom.coerceAtLeast(0.1f)
             return zoom > base * FIT_ZOOM_TOLERANCE
         }
+    }
+}
+
+/**
+ * Exact viewport pan bounds matching [PageViewportTransform.clampPan] for bounded flywheel fling decay.
+ *
+ * In ArchNote's viewport space, scrolling DOWN a vertical multi-page stack moves `panY` from
+ * `maxPanY` (top of Page 0) down toward `minPanY` (bottom of last page), so positive `scrollY`
+ * equals `maxPanY - panY` in `[0 .. maxScrollY]`.
+ */
+@Immutable
+data class ScrollPanBounds(
+    val minPanX: Float,
+    val maxPanX: Float,
+    val minPanY: Float,
+    val maxPanY: Float,
+) {
+    val maxScrollY: Float
+        get() = (maxPanY - minPanY).coerceAtLeast(0f)
+
+    fun panYToScrollY(panY: Float): Float = (maxPanY - panY).coerceIn(0f, maxScrollY)
+
+    fun scrollYToPanY(scrollY: Float): Float = (maxPanY - scrollY.coerceIn(0f, maxScrollY)).coerceIn(minPanY, maxPanY)
+
+    fun scrollFraction(panY: Float): Float =
+        if (maxScrollY <= 1e-3f) 0f else (panYToScrollY(panY) / maxScrollY).coerceIn(0f, 1f)
+}
+
+/**
+ * Pure, JVM-testable flywheel fling inertia physics (`frictionMultiplier = 0.65f`) shared between
+ * `DrawingSurface`'s 60/120 Hz `Animatable.animateDecay` and unit verification.
+ */
+object ScrollFlingPhysics {
+    const val DEFAULT_FRICTION_MULTIPLIER: Float = 0.65f
+    const val MIN_FLING_VELOCITY_PX_PER_SEC: Float = 120f
+    const val MAX_FLING_VELOCITY_PX_PER_SEC: Float = 16_000f
+
+    fun computePanBounds(
+        scale: Float,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        contentWidthUnits: Float,
+        contentHeightUnits: Float,
+        horizontalEdgePaddingPx: Float = PageViewportTransform.DEFAULT_ZOOMED_EDGE_PADDING_PX,
+        topMarginPx: Float = PageViewportTransform.DEFAULT_TOP_MARGIN_PX,
+        bottomMarginPx: Float = PageViewportTransform.DEFAULT_BOTTOM_MARGIN_PX,
+    ): ScrollPanBounds {
+        if (viewportWidth <= 0f || viewportHeight <= 0f) {
+            return ScrollPanBounds(0f, 0f, 0f, 0f)
+        }
+        val safeScale = scale.coerceAtLeast(PageViewportTransform.MIN_SCALE)
+        val contentScreenW = contentWidthUnits * safeScale
+        val contentScreenH = contentHeightUnits * safeScale
+
+        val (minX, maxX) = if (contentScreenW <= viewportWidth) {
+            val centered = (viewportWidth - contentScreenW) * 0.5f
+            centered to centered
+        } else {
+            val padX = horizontalEdgePaddingPx.coerceIn(0f, viewportWidth * 0.08f)
+            (viewportWidth - contentScreenW - padX) to padX
+        }
+
+        val effTop = topMarginPx.coerceAtMost(viewportHeight * 0.14f)
+        val effBottom = bottomMarginPx.coerceAtMost(viewportHeight * 0.18f)
+        val (minY, maxY) = if (contentScreenH + effTop + effBottom <= viewportHeight) {
+            val centeredY = ((viewportHeight - contentScreenH) * 0.5f).coerceAtLeast(effTop)
+            effTop to centeredY
+        } else {
+            (viewportHeight - contentScreenH - effBottom) to effTop
+        }
+
+        return ScrollPanBounds(
+            minPanX = minX,
+            maxPanX = maxX,
+            minPanY = minY,
+            maxPanY = maxY,
+        )
+    }
+
+    fun clampVelocity(velocity: Offset, allowHorizontal: Boolean): Offset {
+        val vx = if (allowHorizontal) {
+            velocity.x.coerceIn(-MAX_FLING_VELOCITY_PX_PER_SEC, MAX_FLING_VELOCITY_PX_PER_SEC)
+        } else {
+            0f
+        }
+        val vy = velocity.y.coerceIn(-MAX_FLING_VELOCITY_PX_PER_SEC, MAX_FLING_VELOCITY_PX_PER_SEC)
+        return Offset(vx, vy)
+    }
+
+    fun shouldFling(velocity: Offset): Boolean =
+        hypot(velocity.x.toDouble(), velocity.y.toDouble()) >= MIN_FLING_VELOCITY_PX_PER_SEC
+
+    /**
+     * Computes the final resting scroll offset in `[0 .. maxScrollY]` for a positive-downward
+     * vertical scroll fling with [initialVelocityY] (px/s) using responsive low-friction exponential
+     * decay (`frictionMultiplier = 0.65f`).
+     */
+    fun decayScrollOffset(
+        initialScrollY: Float,
+        initialVelocityY: Float,
+        maxScrollY: Float,
+        frictionMultiplier: Float = DEFAULT_FRICTION_MULTIPLIER,
+    ): Float {
+        val clampedMax = maxScrollY.coerceAtLeast(0f)
+        val start = initialScrollY.coerceIn(0f, clampedMax)
+        val clampedVel = initialVelocityY.coerceIn(-MAX_FLING_VELOCITY_PX_PER_SEC, MAX_FLING_VELOCITY_PX_PER_SEC)
+        val decay = exponentialDecay<Float>(frictionMultiplier = frictionMultiplier)
+        return decay.calculateTargetValue(start, clampedVel).coerceIn(0f, clampedMax)
+    }
+
+    /**
+     * Computes the final resting `panY` in `[minPanY .. maxPanY]` for a finger fling with
+     * [initialVelocityYPxPerSec].
+     */
+    fun decayPanY(
+        initialPanY: Float,
+        initialVelocityYPxPerSec: Float,
+        minPanY: Float,
+        maxPanY: Float,
+        frictionMultiplier: Float = DEFAULT_FRICTION_MULTIPLIER,
+    ): Float {
+        val lo = minOf(minPanY, maxPanY)
+        val hi = maxOf(minPanY, maxPanY)
+        val start = initialPanY.coerceIn(lo, hi)
+        val clampedVel = initialVelocityYPxPerSec.coerceIn(-MAX_FLING_VELOCITY_PX_PER_SEC, MAX_FLING_VELOCITY_PX_PER_SEC)
+        val decay = exponentialDecay<Float>(frictionMultiplier = frictionMultiplier)
+        return decay.calculateTargetValue(start, clampedVel).coerceIn(lo, hi)
     }
 }

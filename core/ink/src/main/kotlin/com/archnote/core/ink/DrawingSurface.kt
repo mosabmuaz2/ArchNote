@@ -37,26 +37,38 @@ import com.archnote.core.designsystem.ArchNoteTypography
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -337,6 +349,8 @@ fun DrawingSurface(
     onThreeFingerTapRedo: () -> Unit,
     isMultiFingerTapUndoRedoEnabled: Boolean = true,
     allowPullToAddPage: Boolean = true,
+    isReadOnlyMode: Boolean = false,
+    twoFingerPanInEditMode: Boolean = true,
     isWritingLockActive: Boolean = false,
     allowTwoFingerPanInWritingLock: Boolean = false,
     pageIndex: Int = 0,
@@ -380,11 +394,33 @@ fun DrawingSurface(
         }
     }
 
-    LaunchedEffect(images, imageBitmapCache) {
-        if (imageBitmapCache != null && images.isNotEmpty()) {
+    LaunchedEffect(images, verticalPageSnapshots, imageBitmapCache) {
+        if (imageBitmapCache != null) {
+            val pinnedKeys = HashSet<String>(images.size + verticalPageSnapshots.size * 2)
+            for (img in images) {
+                pinnedKeys.add(img.mediaSha256)
+            }
+            for (snap in verticalPageSnapshots.values) {
+                for (img in snap.images) {
+                    pinnedKeys.add(img.mediaSha256)
+                }
+            }
+            imageBitmapCache.setPinnedKeys(pinnedKeys)
+        }
+    }
+
+    LaunchedEffect(images, verticalPageSnapshots, imageCacheGen, imageBitmapCache) {
+        if (imageBitmapCache != null) {
             for (img in images) {
                 if (imageBitmapCache.getCached(img.mediaSha256) == null) {
                     imageBitmapCache.loadIfNeeded(img.mediaSha256, img.filePath, Dispatchers.IO)
+                }
+            }
+            for (snap in verticalPageSnapshots.values) {
+                for (img in snap.images) {
+                    if (imageBitmapCache.getCached(img.mediaSha256) == null) {
+                        imageBitmapCache.loadIfNeeded(img.mediaSha256, img.filePath, Dispatchers.IO)
+                    }
                 }
             }
         }
@@ -533,6 +569,8 @@ fun DrawingSurface(
     val latestOnRedo by rememberUpdatedState(onThreeFingerTapRedo)
     val latestMultiFingerUndoRedoEnabled by rememberUpdatedState(isMultiFingerTapUndoRedoEnabled)
     val latestAllowPullToAddPage by rememberUpdatedState(allowPullToAddPage)
+    val latestIsReadOnlyMode by rememberUpdatedState(isReadOnlyMode)
+    val latestTwoFingerPanInEditMode by rememberUpdatedState(twoFingerPanInEditMode)
     val latestIsWritingLockActive by rememberUpdatedState(isWritingLockActive)
     val latestAllowTwoFingerPanInWritingLock by rememberUpdatedState(allowTwoFingerPanInWritingLock)
     val latestPageId by rememberUpdatedState(pageId)
@@ -626,6 +664,8 @@ fun DrawingSurface(
             pdfPageIndex,
             pdfPageRenderer,
             cameraState.settledVersion,
+            cameraState.isGesturing,
+            cameraState.isAnimating,
             pdfSlideWidthUnits,
             pdfSlideHeightUnits,
             viewportWidthPx,
@@ -633,12 +673,16 @@ fun DrawingSurface(
             isVerticalMode,
             pageIndex,
         ) {
+            // Defer high-res zoom-tile rendering until scroll/fling velocity settles (~120 ms idle)
+            // so vertical PDF scrolling stays locked at buttery 60/120 Hz frame rates.
+            if (cameraState.isGesturing || cameraState.isAnimating) return@LaunchedEffect
             if (!pdfAbsolutePath.isNullOrBlank() &&
                 pdfPageIndex != null &&
                 pdfPageRenderer != null &&
                 viewportWidthPx > 0f &&
                 viewportHeightPx > 0f
             ) {
+                delay(PDF_HIGH_DPI_TILE_SETTLE_DELAY_MS)
                 val tx = activePageTransform()
                 val scale = tx.scale
                 val visLeft = (0f - tx.pageLeftPx) / scale
@@ -681,7 +725,9 @@ fun DrawingSurface(
             }
         }
 
-        // Single source of truth pointer-to-world matrix for InProgressStrokes wet ink
+        // Single source of truth pointer-to-world matrix for InProgressStrokes wet ink.
+        // Derived from the EXACT same PageViewportTransform used by CanvasStrokeRenderer.draw(...)
+        // with full Float precision and zero rounding truncation.
         val pointerToWorldPair = remember(
             cameraState.settledVersion,
             cameraState.pxPerUnit,
@@ -691,11 +737,16 @@ fun DrawingSurface(
             verticalStackLayout,
         ) {
             val tx = activePageTransform()
-            tx to tx.toPointerEventToWorldComposeMatrix()
+            tx to tx.toScreenToWorldComposeMatrix()
         }
         val pointerToWorldMatrix = pointerToWorldPair.second
         val latestWetTransform by rememberUpdatedState(pointerToWorldPair.first)
-        val strokeStartWetTransformRef = remember { mutableStateOf<PageViewportTransform?>(null) }
+        // FIFO queue pairing every in-flight wet stroke with the exact transform active at ACTION_DOWN
+        // so rapid multi-stroke handwriting never clobbers an earlier stroke's transform.
+        val inFlightWetTransforms = remember { ArrayDeque<PageViewportTransform>() }
+        SideEffect {
+            ensureWetInkViewIdentityTransform(view)
+        }
 
         // Layers 1..5: Paper, Template, Clipped Behind-Ink Highlighters, Clipped Dry Ink, Overlays
         Canvas(
@@ -717,6 +768,8 @@ fun DrawingSurface(
             if (isVerticalMode && verticalStackLayout != null) {
                 @Suppress("UNUSED_VARIABLE")
                 val pdfRevTickV = pdfPageRenderer?.revision ?: 0L
+                @Suppress("UNUSED_VARIABLE")
+                val imgRevTickV = imageBitmapCache?.revision ?: 0L
                 val visRange = verticalStackLayout.visiblePageRange(size.height, scale, panY)
                 val nativeCanvasV = drawContext.canvas.nativeCanvas
                 for (vIdx in visRange) {
@@ -739,6 +792,16 @@ fun DrawingSurface(
                     val vTemplate = snap?.template ?: templateType
                     val vPdfPath = snap?.pdfAbsolutePath ?: vFrame.pdfAbsolutePath
                     val vPdfIdx = snap?.pdfPageIndex ?: vFrame.pdfPageIndex
+                    val isOnScreen = (vTop + vH * scale) >= -64f && vTop <= size.height + 64f
+                    if (!isOnScreen) {
+                        // Warm-cache nearby PDF pages (visibleFirst - 2 .. visibleLast + 2) off main thread with zero wasted draw calls
+                        if (!vPdfPath.isNullOrBlank() && vPdfIdx != null && pdfPageRenderer != null &&
+                            pdfPageRenderer.getCachedBaseBitmap(vPdfPath, vPdfIdx) == null
+                        ) {
+                            pdfPageRenderer.requestBasePage(vPdfPath, vPdfIdx)
+                        }
+                        continue
+                    }
 
                     if (!vPdfPath.isNullOrBlank() && vPdfIdx != null && pdfPageRenderer != null) {
                         @Suppress("UNUSED_VARIABLE")
@@ -854,8 +917,11 @@ fun DrawingSurface(
                                 clipRect(cL, cT, cR, cB)
                                 if (snap.images.isNotEmpty() && imageBitmapCache != null) {
                                     snap.images.fastForEach { img ->
-                                        imageBitmapCache.getCached(img.mediaSha256)?.let { bmp ->
+                                        val bmp = imageBitmapCache.getCached(img.mediaSha256)
+                                        if (bmp != null) {
                                             drawPlacedImageNative(this, bmp, img, worldToScreenMatrix, imageClipPath, imageDestRect, imagePaint)
+                                        } else {
+                                            imageBitmapCache.requestReload(img.mediaSha256, img.filePath)
                                         }
                                     }
                                 }
@@ -1031,9 +1097,11 @@ fun DrawingSurface(
             val highlightPaint = if (paperType == PaperType.SMART_DARK) highlightDarkPaint else highlightLightPaint
 
             if (clipRight > clipLeft && clipBottom > clipTop) {
-                // Touch imageCacheGen in draw scope so Canvas invalidates immediately when async bitmap decode completes
+                // Touch imageCacheGen + Compose revision in draw scope so Canvas invalidates immediately when async decode completes
                 @Suppress("UNUSED_VARIABLE")
                 val cacheTick = imageCacheGen
+                @Suppress("UNUSED_VARIABLE")
+                val imgRevTick = imageBitmapCache?.revision ?: 0L
                 val minHighlightOrInkZ = strokes.minOfOrNull { it.zIndex } ?: Long.MAX_VALUE
 
                 // Layer 2b: Background Images (zIndex <= minStrokeZ — behind highlighters & ink)
@@ -1046,7 +1114,8 @@ fun DrawingSurface(
                                 val dx = if (isSel) lassoDragOffsetWorld.x else 0f
                                 val dy = if (isSel) lassoDragOffsetWorld.y else 0f
                                 if (isSel || (img.maxX >= cullMinX && img.minX <= cullMaxX && img.maxY >= cullMinY && img.minY <= cullMaxY)) {
-                                    imageBitmapCache.getCached(img.mediaSha256)?.let { bmp ->
+                                    val bmp = imageBitmapCache.getCached(img.mediaSha256)
+                                    if (bmp != null) {
                                         drawPlacedImageNative(
                                             nativeCanvas = this,
                                             bitmap = bmp,
@@ -1056,6 +1125,8 @@ fun DrawingSurface(
                                             destRect = imageDestRect,
                                             paint = imagePaint,
                                         )
+                                    } else {
+                                        imageBitmapCache.requestReload(img.mediaSha256, img.filePath)
                                     }
                                 }
                             }
@@ -1162,7 +1233,8 @@ fun DrawingSurface(
                             val img = fgImages[fgIdx++]
                             val isSel = img.id in selectedStrokeIds
                             if (isSel || (img.maxX >= cullMinX && img.minX <= cullMaxX && img.maxY >= cullMinY && img.minY <= cullMaxY)) {
-                                imageBitmapCache?.getCached(img.mediaSha256)?.let { bmp ->
+                                val bmp = imageBitmapCache?.getCached(img.mediaSha256)
+                                if (bmp != null) {
                                     drawPlacedImageNative(
                                         nativeCanvas = this,
                                         bitmap = bmp,
@@ -1172,6 +1244,8 @@ fun DrawingSurface(
                                         destRect = imageDestRect,
                                         paint = imagePaint,
                                     )
+                                } else {
+                                    imageBitmapCache?.requestReload(img.mediaSha256, img.filePath)
                                 }
                             }
                         }
@@ -1870,9 +1944,8 @@ fun DrawingSurface(
                     } else {
                         finished
                     }
-                    // Resolve target page and exact page-local world transform (zero double-offset / zero clip-out)
-                    val wetTx = strokeStartWetTransformRef.value ?: latestWetTransform
-                    strokeStartWetTransformRef.value = null
+                    // Resolve target page and exact page-local world transform (zero double-offset / zero wet-to-dry shift)
+                    val wetTx = inFlightWetTransforms.removeFirstOrNull() ?: latestWetTransform
                     val vLayout = latestVerticalLayout
                     val resolvedTarget = if (latestScrollingDirection == ScrollingDirection.VERTICAL &&
                         vLayout != null &&
@@ -2091,7 +2164,14 @@ fun DrawingSurface(
                             laserPointerState.onUp(latestLaserMode)
                         },
                         onStylusDownAt = { pos ->
-                            strokeStartWetTransformRef.value = latestWetTransform
+                            // Guarantee zero horizontal translation offset between dry Canvas and wet InProgressStrokes
+                            if (pageSwipeVisualState.value.offsetXPx != 0f) {
+                                pageSwipeVisualState.value = PageSwipeVisualState()
+                            }
+                            if (swipeSlideAnim.value != 0f) {
+                                swipeSlideJob?.cancel()
+                                swipeSlideJob = settleScope.launch { swipeSlideAnim.snapTo(0f) }
+                            }
                             val vLayout = latestVerticalLayout
                             if (latestScrollingDirection == ScrollingDirection.VERTICAL && vLayout != null) {
                                 val hit = vLayout.hitTestScreenPoint(
@@ -2107,9 +2187,14 @@ fun DrawingSurface(
                                 }
                             }
                         },
+                        onStylusInkDown = {
+                            inFlightWetTransforms.addLast(latestWetTransform)
+                        },
                         isHorizontalSwipeEnabled = {
                             latestScrollingDirection == ScrollingDirection.HORIZONTAL
                         },
+                        isReadOnlyMode = { latestIsReadOnlyMode },
+                        isTwoFingerPanInEditMode = { latestTwoFingerPanInEditMode },
                         screenToWorld = { offset -> activePageTransform().screenToWorld(offset.x, offset.y) },
                         isPointInChromeOverlay = { pos -> latestIsPointInChromeOverlay(pos) },
                         hitTestSelectionHandle = { pos -> hitExternalHandle(pos) != ActiveExternalHandle.NONE },
@@ -2229,8 +2314,11 @@ fun DrawingSurface(
                         },
                         onLassoUp = { latestOnLassoUp() },
                         onPanZoomStart = {
-                            settleJob?.cancel()
-                            settleJob = null
+                            if (settleJob != null) {
+                                settleJob?.cancel()
+                                settleJob = null
+                                cameraState.endAnimation()
+                            }
                             cameraState.beginGesture()
                         },
                         onPanZoom = { prevCentroid, newCentroid, zoomFactor ->
@@ -2274,7 +2362,11 @@ fun DrawingSurface(
                         },
                         onPanZoomEnd = {
                             cameraState.endGesture()
+                        },
+                        onPanZoomEndWithVelocity = { flingVelocity ->
                             val vp = latestViewportSize
+                            val vpW = vp.width.toFloat()
+                            val vpH = vp.height.toFloat()
                             val vLayout = latestVerticalLayout
                             val isVert = latestScrollingDirection == ScrollingDirection.VERTICAL && vLayout != null
                             if (isVert && latestAllowPullToAddPage && !latestIsWritingLockActive && verticalPullAddProgress.value >= 1.0f) {
@@ -2291,23 +2383,65 @@ fun DrawingSurface(
                             val contentW = if (isVert) vLayout!!.maxWidthUnits else latestPageW
                             val contentH = if (isVert) vLayout!!.totalHeightUnits else latestPageH
                             val target = cameraState.computeSettleTarget(
-                                viewportWidth = vp.width.toFloat(),
-                                viewportHeight = vp.height.toFloat(),
+                                viewportWidth = vpW,
+                                viewportHeight = vpH,
                                 pageWidthUnits = contentW,
                                 pageHeightUnits = contentH,
                             )
+                            val bounds = ScrollFlingPhysics.computePanBounds(
+                                scale = cameraState.worldToScreenScale,
+                                viewportWidth = vpW,
+                                viewportHeight = vpH,
+                                contentWidthUnits = contentW,
+                                contentHeightUnits = contentH,
+                            )
+                            val clampedVel = ScrollFlingPhysics.clampVelocity(
+                                velocity = flingVelocity,
+                                allowHorizontal = bounds.maxPanX > bounds.minPanX + 1f,
+                            )
+                            val shouldLaunchFling = target == null && ScrollFlingPhysics.shouldFling(clampedVel)
                             if (target != null) {
                                 settleJob?.cancel()
                                 val start = Offset(cameraState.panX, cameraState.panY)
                                 settleJob = settleScope.launch {
-                                    val anim = Animatable(start, Offset.VectorConverter)
-                                    anim.animateTo(
-                                        targetValue = target,
-                                        animationSpec = com.archnote.core.designsystem.ArchNoteMotion.zoomSettle(),
-                                    ) {
-                                        cameraState.setPanForAnimation(value.x, value.y)
+                                    try {
+                                        cameraState.beginAnimation()
+                                        val anim = Animatable(start, Offset.VectorConverter)
+                                        anim.animateTo(
+                                            targetValue = target,
+                                            animationSpec = com.archnote.core.designsystem.ArchNoteMotion.zoomSettle(),
+                                        ) {
+                                            cameraState.setPanForAnimation(value.x, value.y)
+                                        }
+                                    } finally {
+                                        cameraState.endAnimation()
                                     }
-                                    cameraState.markSettled()
+                                }
+                            } else if (shouldLaunchFling) {
+                                settleJob?.cancel()
+                                val start = Offset(
+                                    cameraState.panX.coerceIn(bounds.minPanX, bounds.maxPanX),
+                                    cameraState.panY.coerceIn(bounds.minPanY, bounds.maxPanY),
+                                )
+                                settleJob = settleScope.launch {
+                                    try {
+                                        cameraState.beginAnimation()
+                                        val anim = Animatable(start, Offset.VectorConverter)
+                                        anim.updateBounds(
+                                            lowerBound = Offset(bounds.minPanX, bounds.minPanY),
+                                            upperBound = Offset(bounds.maxPanX, bounds.maxPanY),
+                                        )
+                                        anim.animateDecay(
+                                            initialVelocity = clampedVel,
+                                            animationSpec = exponentialDecay(
+                                                frictionMultiplier = ScrollFlingPhysics.DEFAULT_FRICTION_MULTIPLIER,
+                                            ),
+                                        ) {
+                                            cameraState.setPanForAnimation(value.x, value.y)
+                                        }
+                                    } finally {
+                                        cameraState.endAnimation()
+                                    }
                                 }
                             }
                         },
@@ -2338,8 +2472,11 @@ fun DrawingSurface(
                         isWritingLockActive = { latestIsWritingLockActive },
                         isTwoFingerPanAllowedInWritingLock = { latestAllowTwoFingerPanInWritingLock },
                         onCancelPanZoomVelocity = {
-                            settleJob?.cancel()
-                            settleJob = null
+                            if (settleJob != null) {
+                                settleJob?.cancel()
+                                settleJob = null
+                                cameraState.endAnimation()
+                            }
                             verticalPullOverscrollPx.value = 0f
                             verticalPullAddProgress.value = 0f
                         },
@@ -2439,6 +2576,7 @@ fun DrawingSurface(
                             }
                         },
                         onCancelWetStroke = {
+                            inFlightWetTransforms.clear()
                             cancelActiveWetStrokes(view)
                         },
                         onCommitSnappedShape = { snapped ->
@@ -2527,6 +2665,32 @@ fun DrawingSurface(
             }
         }
 
+        // Fast-Scroll Edge Scrubber in Vertical Mode (auto-fades after 1.5s idle, shows "Page X / N" pill while dragging)
+        if (isVerticalMode && verticalStackLayout != null && pageCount > 1 && !isWritingLockActive && viewportHeightPx > 0f) {
+            VerticalFastScrollScrubber(
+                verticalStackLayout = verticalStackLayout,
+                cameraState = cameraState,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                pageCount = pageCount,
+                xdpi = xdpi,
+                onScrubStart = {
+                    if (settleJob != null) {
+                        settleJob?.cancel()
+                        settleJob = null
+                    }
+                    cameraState.beginAnimation()
+                },
+                onScrubEnd = {
+                    cameraState.endAnimation()
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .padding(top = 76.dp, bottom = 96.dp, end = 6.dp),
+            )
+        }
+
         // Sleek edge swipe / overscroll pill indicator ("+ Release for new page", "‹ Previous", "Next ›")
         val swipeVisual = pageSwipeVisualState.value
         val showEdgePill = swipeVisual.direction == PageSwipeDirection.TO_ADD_PAGE ||
@@ -2582,6 +2746,223 @@ fun <T> dispatchFinishedWetStrokes(
 } else {
     onStrokesFinished(strokes)
 }
+
+@OptIn(ExperimentalCustomShapeWorkflowApi::class)
+private fun ensureWetInkViewIdentityTransform(view: View) {
+    when (view) {
+        is InProgressShapesView<*, *, *> -> {
+            if (!view.motionEventToViewTransform.isIdentity) {
+                view.motionEventToViewTransform = AndroidMatrix()
+            }
+        }
+        is InProgressStrokesView -> {
+            if (!view.motionEventToViewTransform.isIdentity) {
+                view.motionEventToViewTransform = AndroidMatrix()
+            }
+        }
+        is ViewGroup -> {
+            for (i in 0 until view.childCount) {
+                ensureWetInkViewIdentityTransform(view.getChildAt(i))
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerticalFastScrollScrubber(
+    verticalStackLayout: VerticalStackLayout,
+    cameraState: CameraState,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    pageCount: Int,
+    xdpi: Float,
+    onScrubStart: () -> Unit,
+    onScrubEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val archColors = LocalArchNoteColors.current
+    val density = LocalDensity.current
+    val scrubberAlpha = remember { Animatable(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var livePageNumber by remember { mutableStateOf(1) }
+    var lastPanY by remember { mutableFloatStateOf(cameraState.panY) }
+    val latestOnStart by rememberUpdatedState(onScrubStart)
+    val latestOnEnd by rememberUpdatedState(onScrubEnd)
+    val latestLayout by rememberUpdatedState(verticalStackLayout)
+    val latestVpW by rememberUpdatedState(viewportWidthPx)
+    val latestVpH by rememberUpdatedState(viewportHeightPx)
+
+    // Auto-reveal on scroll/drag and auto-fade out cleanly after 1.5 s idle
+    LaunchedEffect(cameraState, isDragging) {
+        if (isDragging) {
+            scrubberAlpha.animateTo(1f, tween(durationMillis = 120))
+            return@LaunchedEffect
+        }
+        snapshotFlow { cameraState.panY }
+            .collect { currentPanY ->
+                if (kotlin.math.abs(currentPanY - lastPanY) > 1.5f) {
+                    lastPanY = currentPanY
+                    val dom = latestLayout.dominantPageIndex(
+                        viewportHeightPx = latestVpH,
+                        scale = cameraState.worldToScreenScale,
+                        panY = currentPanY,
+                    )
+                    livePageNumber = (dom + 1).coerceIn(1, pageCount)
+                    scrubberAlpha.snapTo(1f)
+                }
+            }
+    }
+
+    LaunchedEffect(lastPanY, isDragging) {
+        if (!isDragging && scrubberAlpha.value > 0f) {
+            delay(SCRUBBER_IDLE_FADE_MS)
+            scrubberAlpha.animateTo(0f, tween(durationMillis = 260))
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier.width(148.dp),
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        val trackHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val thumbHeightDp = 44.dp
+        val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
+        val usableTrackPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+
+        // Compute normalized scroll fraction in [0..1] (read in draw/offset phases for zero jank)
+        fun currentFraction(): Float {
+            val bounds = ScrollFlingPhysics.computePanBounds(
+                scale = cameraState.worldToScreenScale,
+                viewportWidth = latestVpW,
+                viewportHeight = latestVpH,
+                contentWidthUnits = latestLayout.maxWidthUnits,
+                contentHeightUnits = latestLayout.totalHeightUnits,
+            )
+            return bounds.scrollFraction(cameraState.panY)
+        }
+
+        fun scrubToLocalY(localY: Float) {
+            val bounds = ScrollFlingPhysics.computePanBounds(
+                scale = cameraState.worldToScreenScale,
+                viewportWidth = latestVpW,
+                viewportHeight = latestVpH,
+                contentWidthUnits = latestLayout.maxWidthUnits,
+                contentHeightUnits = latestLayout.totalHeightUnits,
+            )
+            if (bounds.maxScrollY <= 1f) return
+            val frac = ((localY - thumbHeightPx * 0.5f) / usableTrackPx).coerceIn(0f, 1f)
+            val nextPanY = bounds.scrollYToPanY(frac * bounds.maxScrollY)
+            cameraState.setPanForAnimation(cameraState.panX, nextPanY)
+            lastPanY = nextPanY
+            val dom = latestLayout.dominantPageIndex(
+                viewportHeightPx = latestVpH,
+                scale = cameraState.worldToScreenScale,
+                panY = nextPanY,
+            )
+            livePageNumber = (dom + 1).coerceIn(1, pageCount)
+        }
+
+        // Slim 28 dp right-edge hit zone only: leaves left 120 dp completely pass-through for canvas writing
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .width(28.dp)
+                .fillMaxHeight()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val me = currentEvent.motionEvent
+                        if (down.type == androidx.compose.ui.input.pointer.PointerType.Touch && me != null) {
+                            val idx = me.findPointerIndex(down.id.value.toInt()).takeIf { it in 0 until me.pointerCount } ?: 0
+                            val majorMm = WritingLockPolicy.touchMajorPxToMm(me.getTouchMajor(idx), xdpi)
+                            val minorMm = WritingLockPolicy.touchMajorPxToMm(me.getTouchMinor(idx), xdpi)
+                            val isPalm = WritingLockPolicy.isPalmContact(
+                                touchMajorMm = majorMm,
+                                touchMinorMm = minorMm,
+                                isToolTypePalm = me.getToolType(idx) == 5,
+                                isCanceled = false,
+                            )
+                            if (isPalm) return@awaitEachGesture
+                        }
+                        // Only capture when scrubber is visible OR pointer lands directly on the thumb area
+                        val thumbTopPx = currentFraction() * usableTrackPx
+                        val onThumb = down.position.y in (thumbTopPx - 24f)..(thumbTopPx + thumbHeightPx + 24f)
+                        if (scrubberAlpha.value < 0.05f && !onThumb) {
+                            return@awaitEachGesture
+                        }
+                        down.consume()
+                        isDragging = true
+                        latestOnStart()
+                        scrubToLocalY(down.position.y)
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    break
+                                }
+                                change.consume()
+                                scrubToLocalY(change.position.y)
+                            }
+                        } finally {
+                            isDragging = false
+                            latestOnEnd()
+                        }
+                    }
+                },
+        ) {
+            // Slim low-profile thumb pill
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset {
+                        val yPx = (currentFraction() * usableTrackPx).roundToInt()
+                        IntOffset(0, yPx)
+                    }
+                    .graphicsLayer { alpha = if (isDragging) 1f else scrubberAlpha.value }
+                    .width(if (isDragging) 8.dp else 5.dp)
+                    .height(thumbHeightDp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(
+                        if (isDragging) {
+                            archColors.primary
+                        } else {
+                            archColors.onSurfaceVariant.copy(alpha = 0.45f)
+                        },
+                    ),
+            )
+        }
+
+        // Crisp "Page 4 / 24" floating pill shown beside the thumb while scrubbing
+        if (isDragging) {
+            val pillHeightPx = with(density) { 30.dp.toPx() }
+            val thumbCenterY = currentFraction() * usableTrackPx + thumbHeightPx * 0.5f
+            val pillTopY = (thumbCenterY - pillHeightPx * 0.5f).coerceIn(0f, (trackHeightPx - pillHeightPx).coerceAtLeast(0f))
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset {
+                        val xShift = with(density) { (-34).dp.roundToPx() }
+                        IntOffset(xShift, pillTopY.roundToInt())
+                    }
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(archColors.surfacePopover)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = "Page $livePageNumber / $pageCount",
+                    style = ArchNoteTypography.labelMedium,
+                    color = archColors.onSurface,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+private const val PDF_HIGH_DPI_TILE_SETTLE_DELAY_MS = 120L
+private const val SCRUBBER_IDLE_FADE_MS = 1500L
 
 @OptIn(ExperimentalCustomShapeWorkflowApi::class)
 private fun cancelActiveWetStrokes(view: View) {

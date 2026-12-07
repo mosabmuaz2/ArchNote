@@ -407,16 +407,16 @@ class InputRouterPalmRejectionTest {
         assertThat(handleMoves).isEqualTo(1)
         assertThat(handleUps).isEqualTo(1)
 
-        // 2. Finger/Touch drags selection handle after grace window -> also works seamlessly
+        // 2. Finger/Touch drags selection handle after 1200 ms grace window -> also works seamlessly
         val tDown = fakeChange(21L, PointerType.Touch, Offset(398f, 396f), pressed = true, prevPressed = false)
-        router.processInitialPass(PointerEvent(listOf(tDown)), nowMs = 4000L, callbacks = callbacks)
+        router.processInitialPass(PointerEvent(listOf(tDown)), nowMs = 4500L, callbacks = callbacks)
         assertThat(tDown.isConsumed).isTrue()
         assertThat(router.allowNextStylusBrush).isFalse()
 
         val tMove = fakeChange(21L, PointerType.Touch, Offset(460f, 420f), pressed = true, prevPressed = true)
-        router.processInitialPass(PointerEvent(listOf(tMove)), nowMs = 4016L, callbacks = callbacks)
+        router.processInitialPass(PointerEvent(listOf(tMove)), nowMs = 4516L, callbacks = callbacks)
         val tUp = fakeChange(21L, PointerType.Touch, Offset(460f, 420f), pressed = false, prevPressed = true)
-        router.processInitialPass(PointerEvent(listOf(tUp)), nowMs = 4032L, callbacks = callbacks)
+        router.processInitialPass(PointerEvent(listOf(tUp)), nowMs = 4532L, callbacks = callbacks)
         assertThat(handleDowns).isEqualTo(2)
         assertThat(handleMoves).isEqualTo(2)
         assertThat(handleUps).isEqualTo(2)

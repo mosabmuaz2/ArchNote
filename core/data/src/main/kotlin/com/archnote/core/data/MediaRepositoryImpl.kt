@@ -58,6 +58,24 @@ class MediaRepositoryImpl @Inject constructor(
                     )
                 }
             }
+        }.getOrNull() ?: runCatching {
+            // Fallback for exotic screenshot / clipboard content:// URIs where ImageDecoder rejects headers
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                android.graphics.BitmapFactory.decodeStream(stream)?.let { raw ->
+                    val longEdge = maxOf(raw.width, raw.height)
+                    if (longEdge > MAX_IMPORT_EDGE_PX && longEdge > 0) {
+                        val scale = MAX_IMPORT_EDGE_PX.toFloat() / longEdge.toFloat()
+                        Bitmap.createScaledBitmap(
+                            raw,
+                            (raw.width * scale).roundToInt().coerceAtLeast(1),
+                            (raw.height * scale).roundToInt().coerceAtLeast(1),
+                            true,
+                        )
+                    } else {
+                        raw
+                    }
+                }
+            }
         }.getOrNull() ?: return@withContext null
 
         val hasAlpha = decoded.hasAlpha()
@@ -81,13 +99,16 @@ class MediaRepositoryImpl @Inject constructor(
         val destFile = File(context.filesDir, relPath)
         destFile.parentFile?.mkdirs()
 
-        if (!destFile.exists()) {
+        if (!destFile.exists() || destFile.length() <= 0L) {
             val tmp = File(destFile.parentFile, "$sha256.webp.tmp")
             tmp.writeBytes(bytes)
             if (!tmp.renameTo(destFile)) {
                 tmp.copyTo(destFile, overwrite = true)
                 tmp.delete()
             }
+        }
+        if (!destFile.exists() || destFile.length() <= 0L) {
+            return@withContext null
         }
 
         val now = clock.nowMillis()

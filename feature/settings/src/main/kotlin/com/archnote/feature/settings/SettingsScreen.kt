@@ -133,6 +133,10 @@ class SettingsViewModel @Inject constructor(
         settingsRepository.setMultiFingerTapUndoRedoEnabled(enabled)
     }
 
+    fun setTwoFingerPanInEditMode(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setTwoFingerPanInEditMode(enabled)
+    }
+
     fun setAllowTwoFingerPanInWritingLock(enabled: Boolean) = viewModelScope.launch {
         settingsRepository.setAllowTwoFingerPanInWritingLock(enabled)
     }
@@ -362,6 +366,30 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
+                            text = "2-Finger Pan & Zoom in Edit Mode",
+                            style = ArchNoteTypography.bodyLarge,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = "Use 2 fingers to glide and zoom while writing so a resting palm or wrist never shifts the page. Read-Only Mode always allows 1-finger scrolling.",
+                            style = ArchNoteTypography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.size(12.dp))
+                    Switch(
+                        checked = state.twoFingerPanInEditMode,
+                        onCheckedChange = viewModel::setTwoFingerPanInEditMode,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
                             text = "Scribble to erase",
                             style = ArchNoteTypography.bodyLarge,
                             color = colors.onSurface,
@@ -415,7 +443,7 @@ fun SettingsScreen(
                             color = colors.onSurface,
                         )
                         Text(
-                            text = "Keep off for a 100% frozen page in Writing Lock. When on, allows only palm-rejected 2-finger pinch/pan outside stylus hover and 500 ms cooldown.",
+                            text = "Keep off for a 100% frozen page in Writing Lock. When on, allows only palm-rejected 2-finger pinch/pan outside stylus hover and 1200 ms cooldown.",
                             style = ArchNoteTypography.bodyMedium,
                             color = colors.onSurfaceVariant,
                         )

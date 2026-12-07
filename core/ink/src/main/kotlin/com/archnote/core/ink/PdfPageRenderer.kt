@@ -184,8 +184,8 @@ class PdfPageRenderer {
     private val renderMutex = Mutex()
 
     private val maxCacheBytes: Int = min(
-        (Runtime.getRuntime().maxMemory() / 10L).toInt().coerceAtLeast(16 * 1024 * 1024),
-        48 * 1024 * 1024,
+        (Runtime.getRuntime().maxMemory() / 8L).toInt().coerceAtLeast(24 * 1024 * 1024),
+        64 * 1024 * 1024,
     )
 
     private val baseBitmapCache = object : LruCache<String, Bitmap>(maxCacheBytes) {

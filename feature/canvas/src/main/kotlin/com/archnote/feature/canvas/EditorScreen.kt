@@ -925,6 +925,8 @@ private fun EditorCanvasLayer(
         onThreeFingerTapRedo = viewModel::redo,
         isMultiFingerTapUndoRedoEnabled = chromeState.settings.multiFingerTapUndoRedoEnabled,
         allowPullToAddPage = !chromeState.isPdfNotebook,
+        isReadOnlyMode = chromeState.isReadOnlyMode,
+        twoFingerPanInEditMode = chromeState.settings.twoFingerPanInEditMode,
         isWritingLockActive = chromeState.isWritingLockActive,
         allowTwoFingerPanInWritingLock = chromeState.settings.allowTwoFingerPanInWritingLock,
         pageIndex = chromeState.pageIndex,
