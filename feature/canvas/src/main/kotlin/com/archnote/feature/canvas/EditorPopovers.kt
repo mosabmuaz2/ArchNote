@@ -58,6 +58,7 @@ import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.ArchNoteSpacing
 import com.archnote.core.designsystem.ArchNoteTypography
 import com.archnote.core.designsystem.LocalArchNoteColors
+import com.archnote.core.designsystem.ui.motion.tactilePress
 import com.archnote.core.designsystem.PaperPalettes
 import com.archnote.core.designsystem.PaperTemplatePreviewGrid
 import com.archnote.core.ink.AppTextureBitmapStore
@@ -1445,6 +1446,7 @@ private fun PillActionChip(
     Box(
         modifier = Modifier
             .height(32.dp)
+            .tactilePress(scale = 0.93f)
             .clip(RoundedCornerShape(ArchNoteRadius.radiusSm))
             .background(if (selected) colors.primaryContainer else colors.surface.copy(alpha = 0.6f))
             .border(

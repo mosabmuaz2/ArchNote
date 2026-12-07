@@ -1,7 +1,8 @@
 package com.archnote.feature.canvas
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,16 +29,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -51,6 +57,9 @@ import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.ArchNoteSpacing
 import com.archnote.core.designsystem.ArchNoteTypography
 import com.archnote.core.designsystem.LocalArchNoteColors
+import com.archnote.core.designsystem.ui.motion.ArchMotion
+import com.archnote.core.designsystem.ui.motion.LocalArchMotionConfig
+import com.archnote.core.designsystem.ui.motion.tactilePress
 import com.archnote.core.ink.DisplayInkMapper
 import com.archnote.core.model.ActiveTool
 import com.archnote.core.model.BrushKind
@@ -157,6 +166,11 @@ fun FloatingPenDock(
 ) {
     val isVertical = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
     val colors = LocalArchNoteColors.current
+    val motionConfig = LocalArchMotionConfig.current
+    val reducedMotion = motionConfig.isReducedMotion
+    val density = LocalDensity.current
+    val toolBoundsMap = remember(anchor) { mutableStateMapOf<ActiveTool, Rect>() }
+    val activeToolBounds = toolBoundsMap[state.activeTool]
     val dockItemPad = if (isVertical) {
         Modifier.padding(
             start = if (anchor == DockAnchor.RIGHT) 12.dp else 0.dp,
@@ -317,6 +331,9 @@ fun FloatingPenDock(
                                 selected = selected,
                                 anchor = anchor,
                                 onClick = { onPenSlotClick(idx) },
+                                modifier = Modifier.onGloballyPositioned { coords ->
+                                    toolBoundsMap[tool] = coords.boundsInParent()
+                                },
                             )
                         }
                         IllustratedHighlighterButton(
@@ -324,6 +341,9 @@ fun FloatingPenDock(
                             selected = state.activeTool == ActiveTool.HIGHLIGHTER,
                             anchor = anchor,
                             onClick = onHighlighterClick,
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                toolBoundsMap[ActiveTool.HIGHLIGHTER] = coords.boundsInParent()
+                            },
                         )
                     }
                     ToolbarToolId.ERASER -> {
@@ -332,6 +352,9 @@ fun FloatingPenDock(
                             eraserLabel = state.eraserSize.label,
                             anchor = anchor,
                             onClick = onEraserClick,
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                toolBoundsMap[ActiveTool.ERASER] = coords.boundsInParent()
+                            },
                         )
                     }
                     ToolbarToolId.LASSO -> {
@@ -339,6 +362,9 @@ fun FloatingPenDock(
                             selected = state.activeTool == ActiveTool.LASSO,
                             anchor = anchor,
                             onClick = onLassoClick,
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                toolBoundsMap[ActiveTool.LASSO] = coords.boundsInParent()
+                            },
                         )
                     }
                     ToolbarToolId.SHAPES -> {
@@ -496,24 +522,97 @@ fun FloatingPenDock(
             )
         }
 
+        // Gliding Liquid Glass highlight pill that slides smoothly behind the active pen/tool
+        val pillX by animateFloatAsState(
+            targetValue = activeToolBounds?.left ?: 0f,
+            animationSpec = ArchMotion.spatialSnappy(reducedMotion),
+            label = "dockActivePillX",
+        )
+        val pillY by animateFloatAsState(
+            targetValue = activeToolBounds?.top ?: 0f,
+            animationSpec = ArchMotion.spatialSnappy(reducedMotion),
+            label = "dockActivePillY",
+        )
+        val pillAlpha by animateFloatAsState(
+            targetValue = if (activeToolBounds != null) 1f else 0f,
+            animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+            label = "dockActivePillAlpha",
+        )
+        val activeGlowBrush = remember(colors.primary, colors.isDarkChrome) {
+            Brush.verticalGradient(
+                colors = if (colors.isDarkChrome) {
+                    listOf(
+                        colors.primary.copy(alpha = 0.28f),
+                        colors.primary.copy(alpha = 0.12f),
+                    )
+                } else {
+                    listOf(
+                        colors.primary.copy(alpha = 0.20f),
+                        colors.primary.copy(alpha = 0.08f),
+                    )
+                },
+            )
+        }
+        val padOffsetX = with(density) { (if (isVertical) 4.dp else 10.dp).toPx() }
+        val padOffsetY = with(density) { (if (isVertical) 8.dp else 0.dp).toPx() }
+
         if (isVertical) {
-            Column(
-                modifier = Modifier
-                    .wrapContentHeight()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                content()
+            val vertScroll = rememberScrollState()
+            Box(modifier = Modifier.wrapContentHeight()) {
+                if (activeToolBounds != null && pillAlpha > 0.01f) {
+                    val wDp = with(density) { (activeToolBounds.width - 14.dp.toPx()).coerceAtLeast(36.dp.toPx()).toDp() }
+                    val hDp = with(density) { (activeToolBounds.height - 4.dp.toPx()).coerceAtLeast(36.dp.toPx()).toDp() }
+                    val insetX = with(density) { (if (anchor == DockAnchor.RIGHT) 12.dp else 2.dp).toPx() }
+                    Box(
+                        modifier = Modifier
+                            .graphicsLayer {
+                                translationX = padOffsetX + pillX + insetX
+                                translationY = padOffsetY + pillY - vertScroll.value.toFloat() + 2.dp.toPx()
+                                alpha = pillAlpha
+                            }
+                            .size(width = wDp, height = hDp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(activeGlowBrush)
+                            .border(1.dp, colors.primary.copy(alpha = 0.38f), RoundedCornerShape(14.dp)),
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .wrapContentHeight()
+                        .verticalScroll(vertScroll)
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    content()
+                }
             }
         } else {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 0.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                content()
+            Box {
+                if (activeToolBounds != null && pillAlpha > 0.01f) {
+                    val wDp = with(density) { (activeToolBounds.width - 4.dp.toPx()).coerceAtLeast(36.dp.toPx()).toDp() }
+                    val hDp = with(density) { (activeToolBounds.height - 16.dp.toPx()).coerceAtLeast(42.dp.toPx()).toDp() }
+                    val insetTop = with(density) { 14.dp.toPx() }
+                    Box(
+                        modifier = Modifier
+                            .graphicsLayer {
+                                translationX = padOffsetX + pillX + 2.dp.toPx()
+                                translationY = padOffsetY + pillY + insetTop
+                                alpha = pillAlpha
+                            }
+                            .size(width = wDp, height = hDp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(activeGlowBrush)
+                            .border(1.dp, colors.primary.copy(alpha = 0.38f), RoundedCornerShape(14.dp)),
+                    )
+                }
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 0.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    content()
+                }
             }
         }
     }
@@ -583,18 +682,25 @@ private fun QuickColorCluster(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
     val itemsContent: @Composable () -> Unit = {
         swatches.forEach { argb ->
             val selected = argb == activeColorArgb
-            val scale by animateFloatAsState(
-                targetValue = if (selected) 1.14f else 1.0f,
-                animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
-                label = "quickSwatchScale",
+            val swatchDiameter by animateDpAsState(
+                targetValue = if (selected) 25.dp else 19.dp,
+                animationSpec = ArchMotion.spatialSnappy(reducedMotion),
+                label = "quickSwatchDiameter",
+            )
+            val ringAlpha by animateFloatAsState(
+                targetValue = if (selected) 1f else 0f,
+                animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+                label = "quickSwatchRingAlpha",
             )
             val fillColor = if (isHighlighter) Color(argb).copy(alpha = 0.92f) else Color(argb)
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(31.dp)
+                    .tactilePress(scale = 0.91f)
                     .semantics { contentDescription = "Quick ink color" }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -604,26 +710,21 @@ private fun QuickColorCluster(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
+                if (ringAlpha > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .size(swatchDiameter + 4.dp)
+                            .graphicsLayer { alpha = ringAlpha }
+                            .clip(CircleShape)
+                            .border(2.dp, colors.primary, CircleShape),
+                    )
+                }
                 Box(
                     modifier = Modifier
-                        .size(21.dp)
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                        }
-                        .clip(CircleShape)
-                        .then(
-                            if (selected) {
-                                Modifier
-                                    .border(2.dp, colors.primary, CircleShape)
-                                    .padding(2.5.dp)
-                            } else {
-                                Modifier.padding(1.5.dp)
-                            },
-                        )
+                        .size(swatchDiameter)
                         .clip(CircleShape)
                         .background(fillColor)
-                        .border(1.dp, Color(0x40FFFFFF), CircleShape),
+                        .border(1.dp, Color(0x55FFFFFF), CircleShape),
                 )
             }
         }
@@ -655,24 +756,30 @@ private fun IllustratedPenSlotButton(
     selected: Boolean,
     anchor: DockAnchor,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
     val density = LocalDensity.current
-    val popPx = with(density) { 12.dp.toPx() }
-    val popProgress by animateFloatAsState(
-        targetValue = if (selected) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.70f, stiffness = 480f),
-        label = "penSlotPop",
+    val liftDp by animateDpAsState(
+        targetValue = if (selected) {
+            if (reducedMotion) 8.dp else 16.dp
+        } else {
+            0.dp
+        },
+        animationSpec = ArchMotion.spatialSnappy(reducedMotion),
+        label = "penSlotLiftDp",
     )
     val widthMm = slot.sizeUnits / 10f
     val isSide = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(
                 width = if (isSide) 62.dp else 44.dp,
                 height = if (isSide) 44.dp else 66.dp,
             )
+            .tactilePress(scale = 0.94f)
             .semantics {
                 contentDescription = "${slot.brushKind.name} ${"%.2f".format(widthMm)} millimeter" +
                     if (selected) ", selected" else ""
@@ -695,10 +802,11 @@ private fun IllustratedPenSlotButton(
             anchor = anchor,
             isDarkChrome = colors.isDarkChrome,
             modifier = Modifier.graphicsLayer {
+                val liftPx = with(density) { liftDp.toPx() }
                 when (anchor) {
-                    DockAnchor.BOTTOM -> translationY = -popProgress * popPx
-                    DockAnchor.LEFT -> translationX = popProgress * popPx
-                    DockAnchor.RIGHT -> translationX = -popProgress * popPx
+                    DockAnchor.BOTTOM -> translationY = -liftPx
+                    DockAnchor.LEFT -> translationX = liftPx
+                    DockAnchor.RIGHT -> translationX = -liftPx
                 }
             },
         )
@@ -711,23 +819,29 @@ private fun IllustratedHighlighterButton(
     selected: Boolean,
     anchor: DockAnchor,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
     val density = LocalDensity.current
-    val popPx = with(density) { 12.dp.toPx() }
-    val popProgress by animateFloatAsState(
-        targetValue = if (selected) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.70f, stiffness = 480f),
-        label = "highlighterPop",
+    val liftDp by animateDpAsState(
+        targetValue = if (selected) {
+            if (reducedMotion) 8.dp else 16.dp
+        } else {
+            0.dp
+        },
+        animationSpec = ArchMotion.spatialSnappy(reducedMotion),
+        label = "highlighterLiftDp",
     )
     val isSide = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(
                 width = if (isSide) 62.dp else 44.dp,
                 height = if (isSide) 44.dp else 66.dp,
             )
+            .tactilePress(scale = 0.94f)
             .semantics {
                 contentDescription = "Smart Highlighter" + if (selected) ", selected" else ""
             }
@@ -749,10 +863,11 @@ private fun IllustratedHighlighterButton(
             anchor = anchor,
             isDarkChrome = colors.isDarkChrome,
             modifier = Modifier.graphicsLayer {
+                val liftPx = with(density) { liftDp.toPx() }
                 when (anchor) {
-                    DockAnchor.BOTTOM -> translationY = -popProgress * popPx
-                    DockAnchor.LEFT -> translationX = popProgress * popPx
-                    DockAnchor.RIGHT -> translationX = -popProgress * popPx
+                    DockAnchor.BOTTOM -> translationY = -liftPx
+                    DockAnchor.LEFT -> translationX = liftPx
+                    DockAnchor.RIGHT -> translationX = -liftPx
                 }
             },
         )
@@ -765,22 +880,28 @@ private fun IllustratedEraserButton(
     eraserLabel: String,
     anchor: DockAnchor,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
     val density = LocalDensity.current
-    val popPx = with(density) { 12.dp.toPx() }
-    val popProgress by animateFloatAsState(
-        targetValue = if (selected) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.70f, stiffness = 480f),
-        label = "eraserPop",
+    val liftDp by animateDpAsState(
+        targetValue = if (selected) {
+            if (reducedMotion) 8.dp else 16.dp
+        } else {
+            0.dp
+        },
+        animationSpec = ArchMotion.spatialSnappy(reducedMotion),
+        label = "eraserLiftDp",
     )
     val isSide = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(
                 width = if (isSide) 62.dp else 44.dp,
                 height = if (isSide) 44.dp else 66.dp,
             )
+            .tactilePress(scale = 0.94f)
             .semantics {
                 contentDescription = "Stroke eraser, $eraserLabel" + if (selected) ", selected" else ""
             }
@@ -800,10 +921,11 @@ private fun IllustratedEraserButton(
             anchor = anchor,
             selected = selected,
             modifier = Modifier.graphicsLayer {
+                val liftPx = with(density) { liftDp.toPx() }
                 when (anchor) {
-                    DockAnchor.BOTTOM -> translationY = -popProgress * popPx
-                    DockAnchor.LEFT -> translationX = popProgress * popPx
-                    DockAnchor.RIGHT -> translationX = -popProgress * popPx
+                    DockAnchor.BOTTOM -> translationY = -liftPx
+                    DockAnchor.LEFT -> translationX = liftPx
+                    DockAnchor.RIGHT -> translationX = -liftPx
                 }
             },
         )
@@ -815,23 +937,29 @@ private fun IllustratedLassoButton(
     selected: Boolean,
     anchor: DockAnchor,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalArchNoteColors.current
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
     val density = LocalDensity.current
-    val popPx = with(density) { 10.dp.toPx() }
-    val popProgress by animateFloatAsState(
-        targetValue = if (selected) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.70f, stiffness = 480f),
-        label = "lassoPop",
+    val liftDp by animateDpAsState(
+        targetValue = if (selected) {
+            if (reducedMotion) 6.dp else 14.dp
+        } else {
+            0.dp
+        },
+        animationSpec = ArchMotion.spatialSnappy(reducedMotion),
+        label = "lassoLiftDp",
     )
     val isSide = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(
                 width = if (isSide) 62.dp else 44.dp,
                 height = if (isSide) 44.dp else 66.dp,
             )
+            .tactilePress(scale = 0.94f)
             .semantics {
                 contentDescription = "Lasso selection" + if (selected) ", selected" else ""
             }
@@ -852,10 +980,11 @@ private fun IllustratedLassoButton(
             accentColor = colors.primary,
             inactiveColor = colors.onSurface,
             modifier = Modifier.graphicsLayer {
+                val liftPx = with(density) { liftDp.toPx() }
                 when (anchor) {
-                    DockAnchor.BOTTOM -> translationY = -popProgress * popPx
-                    DockAnchor.LEFT -> translationX = popProgress * popPx
-                    DockAnchor.RIGHT -> translationX = -popProgress * popPx
+                    DockAnchor.BOTTOM -> translationY = -liftPx
+                    DockAnchor.LEFT -> translationX = liftPx
+                    DockAnchor.RIGHT -> translationX = -liftPx
                 }
             },
         )
@@ -899,10 +1028,17 @@ private fun DockIconButton(
     showActiveBadge: Boolean = false,
 ) {
     val colors = LocalArchNoteColors.current
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
     val interactionSource = remember { MutableInteractionSource() }
+    val pillBg by animateColorAsState(
+        targetValue = if (selected) colors.primaryContainer else Color.Transparent,
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+        label = "dockIconBg",
+    )
     Box(
         modifier = modifier
             .size(width = 44.dp, height = 54.dp)
+            .tactilePress(scale = 0.93f)
             .semantics { contentDescription = contentDesc }
             .clickable(
                 interactionSource = interactionSource,
@@ -916,7 +1052,7 @@ private fun DockIconButton(
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .background(if (selected) colors.primaryContainer else Color.Transparent)
+                .background(pillBg)
                 .then(
                     if (selected) {
                         Modifier.border(1.2.dp, colors.primary.copy(alpha = 0.55f), CircleShape)
@@ -957,6 +1093,7 @@ private fun PinDockButton(
     Box(
         modifier = modifier
             .size(width = 40.dp, height = 54.dp)
+            .tactilePress(scale = 0.92f)
             .semantics {
                 contentDescription = if (isPinned) "Unpin dock" else "Pin dock"
             }
@@ -1271,10 +1408,17 @@ private fun TopBarIconButton(
     onClick: () -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
     val isHighlighted = tintOverride != null
+    val bgColor by animateColorAsState(
+        targetValue = if (isHighlighted) colors.primaryContainer.copy(alpha = 0.72f) else Color.Transparent,
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+        label = "topBarIconBg",
+    )
     Box(
         modifier = Modifier
             .size(42.dp)
+            .tactilePress(scale = 0.92f, enabled = enabled)
             .semantics { contentDescription = contentDesc }
             .clickable(
                 enabled = enabled,
@@ -1289,7 +1433,7 @@ private fun TopBarIconButton(
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(if (isHighlighted) colors.primaryContainer.copy(alpha = 0.72f) else Color.Transparent),
+                .background(bgColor),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

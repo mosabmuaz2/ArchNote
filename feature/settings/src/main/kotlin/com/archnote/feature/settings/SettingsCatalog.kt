@@ -55,6 +55,7 @@ enum class SettingsItemId {
 
     // 4. Paper, PDF & Appearance
     APP_THEME,
+    LIQUID_GLASS_MOTION,
     SMART_DARK_PAPER,
     DEFAULT_PAPER_SIZE_ORIENTATION,
     DEFAULT_TEMPLATE_SPACING,
@@ -214,6 +215,13 @@ object SettingsCatalog {
             keywords = listOf("theme", "dark", "light", "system", "appearance", "ui", "night"),
         ),
         SettingsItemSpec(
+            id = SettingsItemId.LIQUID_GLASS_MOTION,
+            category = SettingsCategory.PAPER_PDF_APPEARANCE,
+            title = "Liquid Glass & Expressive Animations",
+            summary = "Full layered Liquid Glass chrome & 120Hz spring physics, or Reduced Motion.",
+            keywords = listOf("liquid", "glass", "motion", "animation", "animations", "spring", "reduced", "effects", "appearance"),
+        ),
+        SettingsItemSpec(
             id = SettingsItemId.SMART_DARK_PAPER,
             category = SettingsCategory.PAPER_PDF_APPEARANCE,
             title = "Smart Dark Paper Mode & PDF Dark Inversion",
@@ -269,7 +277,7 @@ object SettingsCatalog {
             category = SettingsCategory.BACKUP_STORAGE_DIAGNOSTICS,
             title = "App Version & Crash Log Diagnostics",
             summary = "Inspect ArchNote version and view or copy the latest local crash stack trace.",
-            keywords = listOf("version", "crash", "log", "diagnostics", "stack", "trace", "copy", "bug", "1.0.6"),
+            keywords = listOf("version", "crash", "log", "diagnostics", "stack", "trace", "copy", "bug", "1.1.0"),
         ),
     )
 

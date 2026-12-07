@@ -45,6 +45,7 @@ import com.archnote.core.ink.PdfPageRenderer
 import com.archnote.core.ink.StrokeCodec
 import com.archnote.core.model.AppSettings
 import com.archnote.core.model.AppThemeMode
+import com.archnote.core.model.MotionAppearanceMode
 import com.archnote.core.model.BrushKind
 import com.archnote.core.model.DockAnchor
 import com.archnote.core.model.EraserSize
@@ -855,6 +856,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val MATH_DECIMAL_PLACES = intPreferencesKey("math_decimal_places")
         val CALCULATOR_HAPTIC_FEEDBACK = booleanPreferencesKey("calculator_haptic_feedback")
         val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val MOTION_APPEARANCE_MODE = stringPreferencesKey("motion_appearance_mode")
         val INVERT_PDF_IN_DARK_MODE = booleanPreferencesKey("invert_pdf_in_dark_mode")
         val DEFAULT_PAPER_SIZE = stringPreferencesKey("default_paper_size")
         val DEFAULT_PAPER_ORIENTATION = stringPreferencesKey("default_paper_orientation")
@@ -898,6 +900,7 @@ class SettingsRepositoryImpl @Inject constructor(
                 TriangleLabelOutputMode.ON_TRIANGLE,
             ),
             appThemeMode = enumOrDefault(prefs[Keys.APP_THEME_MODE], AppThemeMode.SYSTEM),
+            motionAppearanceMode = enumOrDefault(prefs[Keys.MOTION_APPEARANCE_MODE], MotionAppearanceMode.FULL),
             invertPdfInDarkMode = prefs[Keys.INVERT_PDF_IN_DARK_MODE] ?: true,
             defaultPaperSize = enumOrDefault(prefs[Keys.DEFAULT_PAPER_SIZE], PaperSize.A4),
             defaultPaperOrientation = enumOrDefault(prefs[Keys.DEFAULT_PAPER_ORIENTATION], PaperOrientation.PORTRAIT),
@@ -1078,6 +1081,10 @@ class SettingsRepositoryImpl @Inject constructor(
         context.archNoteDataStore.edit {
             it[Keys.TOOLBAR_CUSTOMIZATION_JSON] = ToolbarCustomization.toJson(customization)
         }
+    }
+
+    override suspend fun setMotionAppearanceMode(mode: MotionAppearanceMode) {
+        context.archNoteDataStore.edit { it[Keys.MOTION_APPEARANCE_MODE] = mode.name }
     }
 }
 

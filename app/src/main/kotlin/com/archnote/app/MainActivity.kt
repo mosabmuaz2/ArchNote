@@ -8,6 +8,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -18,6 +22,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.archnote.core.common.CrashLogStore
 import com.archnote.core.designsystem.ArchNoteTheme
+import com.archnote.core.designsystem.ui.motion.ArchMotion
+import com.archnote.core.designsystem.ui.motion.LocalArchMotionConfig
 import com.archnote.core.domain.SettingsRepository
 import com.archnote.core.ink.ImageBitmapCache
 import com.archnote.core.ink.PdfPageRenderer
@@ -43,8 +49,8 @@ class ArchNoteApplication : Application() {
         super.onCreate()
         val versionLabel = runCatching {
             val info = packageManager.getPackageInfo(packageName, 0)
-            info.versionName ?: "1.0.6"
-        }.getOrDefault("1.0.6")
+            info.versionName ?: "1.1.0"
+        }.getOrDefault("1.1.0")
         val deviceInfo = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})"
         CrashLogStore.install(
             filesDir = filesDir,
@@ -117,7 +123,10 @@ class MainActivity : ComponentActivity() {
                 AppThemeMode.DARK -> true
                 AppThemeMode.LIGHT -> false
             }
-            ArchNoteTheme(darkTheme = darkTheme) {
+            ArchNoteTheme(
+                darkTheme = darkTheme,
+                motionAppearanceMode = appSettings.motionAppearanceMode,
+            ) {
                 ArchNoteNavRoot()
             }
         }
@@ -143,9 +152,52 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ArchNoteNavRoot() {
     val navController = rememberNavController()
+    val motionConfig = LocalArchMotionConfig.current
+    val reducedMotion = motionConfig.isReducedMotion
+
     NavHost(
         navController = navController,
         startDestination = LibraryRoute,
+        enterTransition = {
+            if (reducedMotion) {
+                fadeIn(ArchMotion.effectsSmooth(reducedMotion = true))
+            } else {
+                scaleIn(
+                    initialScale = 0.95f,
+                    animationSpec = ArchMotion.spatialExpressive(reducedMotion = false),
+                ) + fadeIn(animationSpec = ArchMotion.effectsSmooth(reducedMotion = false))
+            }
+        },
+        exitTransition = {
+            if (reducedMotion) {
+                fadeOut(ArchMotion.effectsSmooth(reducedMotion = true))
+            } else {
+                scaleOut(
+                    targetScale = 0.98f,
+                    animationSpec = ArchMotion.spatialExpressive(reducedMotion = false),
+                ) + fadeOut(animationSpec = ArchMotion.effectsSmooth(reducedMotion = false))
+            }
+        },
+        popEnterTransition = {
+            if (reducedMotion) {
+                fadeIn(ArchMotion.effectsSmooth(reducedMotion = true))
+            } else {
+                scaleIn(
+                    initialScale = 0.98f,
+                    animationSpec = ArchMotion.spatialExpressive(reducedMotion = false),
+                ) + fadeIn(animationSpec = ArchMotion.effectsSmooth(reducedMotion = false))
+            }
+        },
+        popExitTransition = {
+            if (reducedMotion) {
+                fadeOut(ArchMotion.effectsSmooth(reducedMotion = true))
+            } else {
+                scaleOut(
+                    targetScale = 0.95f,
+                    animationSpec = ArchMotion.spatialExpressive(reducedMotion = false),
+                ) + fadeOut(animationSpec = ArchMotion.effectsSmooth(reducedMotion = false))
+            }
+        },
     ) {
         composable<LibraryRoute> {
             LibraryScreen(

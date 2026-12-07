@@ -3,11 +3,17 @@ package com.archnote.feature.library
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -80,9 +86,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -108,6 +117,9 @@ import com.archnote.core.designsystem.PaperPalettes
 import com.archnote.core.designsystem.PdfExportCompletedDialog
 import com.archnote.core.designsystem.PdfExportProgressDialog
 import com.archnote.core.designsystem.PdfImportConfigDialog
+import com.archnote.core.designsystem.ui.motion.ArchMotion
+import com.archnote.core.designsystem.ui.motion.LocalArchMotionConfig
+import com.archnote.core.designsystem.ui.motion.tactilePress
 import com.archnote.core.domain.NotebookRepository
 import com.archnote.core.domain.OpenTabRepository
 import com.archnote.core.domain.PdfRepository
@@ -825,16 +837,42 @@ fun LibraryScreen(
                         )
                     }
 
-                    Column(
+                    val motionConfig = LocalArchMotionConfig.current
+                    val reducedMotion = motionConfig.isReducedMotion
+                    val density = LocalDensity.current
+                    val slideInPx = with(density) { 12.dp.toPx().toInt() }
+                    val slideOutPx = with(density) { -8.dp.toPx().toInt() }
+
+                    AnimatedContent(
+                        targetState = state.section to state.selectedSubjectId,
+                        transitionSpec = {
+                            if (reducedMotion) {
+                                fadeIn(ArchMotion.effectsSmooth(reducedMotion = true)) togetherWith
+                                    fadeOut(ArchMotion.effectsSmooth(reducedMotion = true))
+                            } else {
+                                (fadeIn(ArchMotion.effectsSmooth(reducedMotion = false)) + slideInVertically(
+                                    animationSpec = ArchMotion.spatialExpressive(reducedMotion = false),
+                                    initialOffsetY = { slideInPx },
+                                )) togetherWith (fadeOut(ArchMotion.effectsSmooth(reducedMotion = false)) + slideOutVertically(
+                                    animationSpec = ArchMotion.spatialSnappy(reducedMotion = false),
+                                    targetOffsetY = { slideOutPx },
+                                ))
+                            }
+                        },
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight()
+                            .fillMaxHeight(),
+                        label = "librarySectionTransition",
+                    ) { (activeSection, activeSubjectId) ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
                             .windowInsetsPadding(
                                 WindowInsets.displayCutout.only(WindowInsetsSides.Right),
                             )
                             .padding(start = 28.dp, end = 28.dp, top = 20.dp),
                     ) {
-                        if (state.section == LibrarySection.TRASH) {
+                        if (activeSection == LibrarySection.TRASH) {
                             TrashSectionContent(
                                 trashedNotebooks = state.trashedNotebooks,
                                 subjectsById = subjectsById,
@@ -865,8 +903,8 @@ fun LibraryScreen(
                                         )
                                     }
                                     LibraryBreadcrumbHeader(
-                                        section = state.section,
-                                        selectedSubjectId = state.selectedSubjectId,
+                                        section = activeSection,
+                                        selectedSubjectId = activeSubjectId,
                                         subjectsById = subjectsById,
                                         onSelectAllNotes = viewModel::selectAllNotes,
                                         onSelectSubject = viewModel::selectSubject,
@@ -883,8 +921,10 @@ fun LibraryScreen(
                                         Row(
                                             modifier = Modifier
                                                 .height(38.dp)
+                                                .tactilePress(scale = 0.94f)
                                                 .clip(RoundedCornerShape(19.dp))
                                                 .background(colors.primary)
+                                                .border(1.dp, Color(0x45FFFFFF), RoundedCornerShape(19.dp))
                                                 .clickable { showNewDropdown = true }
                                                 .padding(horizontal = 16.dp),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -950,6 +990,7 @@ fun LibraryScreen(
                                         Row(
                                             modifier = Modifier
                                                 .height(38.dp)
+                                                .tactilePress(scale = 0.94f)
                                                 .clip(RoundedCornerShape(19.dp))
                                                 .background(colors.surface)
                                                 .border(1.dp, colors.outlineHairline, RoundedCornerShape(19.dp))
@@ -1269,6 +1310,7 @@ fun LibraryScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -1640,14 +1682,26 @@ private fun HeaderIconPill(
     onClick: () -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
+    val bgColor by animateColorAsState(
+        targetValue = if (active) colors.primaryContainer else colors.surface,
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+        label = "headerPillBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (active) colors.primary.copy(alpha = 0.6f) else colors.outlineHairline,
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+        label = "headerPillBorder",
+    )
     Box(
         modifier = Modifier
             .size(38.dp)
+            .tactilePress(scale = 0.92f)
             .clip(CircleShape)
-            .background(if (active) colors.primaryContainer else colors.surface)
+            .background(bgColor)
             .border(
                 width = 1.dp,
-                color = if (active) colors.primary.copy(alpha = 0.6f) else colors.outlineHairline,
+                color = borderColor,
                 shape = CircleShape,
             )
             .clickable(onClick = onClick),
@@ -2341,13 +2395,47 @@ private fun SidebarNavPill(
     onClick: () -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
     val pillShape = RoundedCornerShape(12.dp)
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) {
+            colors.primaryContainer.copy(alpha = if (colors.isDarkChrome) 0.86f else 0.92f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+        label = "sidebarPillBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            if (colors.isDarkChrome) Color(0x3DFFFFFF) else colors.primary.copy(alpha = 0.28f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+        label = "sidebarPillBorder",
+    )
+    val sheenBrush = remember(selected, colors.isDarkChrome) {
+        if (selected) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (colors.isDarkChrome) 0.14f else 0.42f),
+                    Color.Transparent,
+                ),
+            )
+        } else {
+            null
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(40.dp)
+            .tactilePress(scale = 0.96f)
             .clip(pillShape)
-            .background(if (selected) colors.primaryContainer else Color.Transparent)
+            .background(bgColor)
+            .then(if (sheenBrush != null) Modifier.background(sheenBrush) else Modifier)
+            .border(width = 1.dp, color = borderColor, shape = pillShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2396,13 +2484,35 @@ private fun SubjectRow(
     onEditClick: (() -> Unit)? = null,
 ) {
     val colors = LocalArchNoteColors.current
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
+    val rowShape = RoundedCornerShape(11.dp)
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) {
+            colors.primaryContainer.copy(alpha = if (colors.isDarkChrome) 0.84f else 0.92f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+        label = "subjectRowBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            if (colors.isDarkChrome) Color(0x36FFFFFF) else colors.primary.copy(alpha = 0.28f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+        label = "subjectRowBorder",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(38.dp)
             .padding(start = if (indent) 16.dp else 0.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(if (selected) colors.primaryContainer else Color.Transparent)
+            .tactilePress(scale = 0.96f)
+            .clip(rowShape)
+            .background(bgColor)
+            .border(width = 1.dp, color = borderColor, shape = rowShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2459,7 +2569,19 @@ private fun NotebookCoverCard(
     onDeleteClick: () -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
     var menuExpanded by remember { mutableStateOf(false) }
+    val starScale = remember { Animatable(1f) }
+    var lastFavoriteState by remember(notebook.id) { mutableStateOf(notebook.isFavorite) }
+    LaunchedEffect(notebook.isFavorite) {
+        if (notebook.isFavorite != lastFavoriteState) {
+            lastFavoriteState = notebook.isFavorite
+            if (!reducedMotion) {
+                starScale.animateTo(1.28f, ArchMotion.spatialSnappy(reducedMotion = false))
+                starScale.animateTo(1.0f, ArchMotion.spatialSnappy(reducedMotion = false))
+            }
+        }
+    }
     val dateStr = remember(notebook.updatedAt) {
         SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.ENGLISH).format(Date(notebook.updatedAt))
     }
@@ -2473,6 +2595,7 @@ private fun NotebookCoverCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .tactilePress(scale = 0.96f)
             .clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2540,6 +2663,7 @@ private fun NotebookCoverCard(
                         .align(Alignment.TopEnd)
                         .padding(7.dp)
                         .size(30.dp)
+                        .tactilePress(scale = 0.90f)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = if (notebook.isFavorite) 0.34f else 0.22f))
                         .clickable(onClick = onToggleFavorite),
@@ -2549,7 +2673,13 @@ private fun NotebookCoverCard(
                         imageVector = if (notebook.isFavorite) ArchNoteIcons.StarFilled else ArchNoteIcons.StarOutline,
                         contentDescription = if (notebook.isFavorite) "Remove favorite" else "Favorite",
                         tint = if (notebook.isFavorite) Color(0xFFFACC15) else Color.White.copy(alpha = 0.92f),
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier
+                            .size(16.dp)
+                            .graphicsLayer {
+                                val s = starScale.value
+                                scaleX = s
+                                scaleY = s
+                            },
                     )
                 }
             }

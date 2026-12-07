@@ -1,14 +1,18 @@
 package com.archnote.feature.canvas
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -17,10 +21,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -30,6 +36,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.archnote.core.designsystem.ArchNoteIcons
 import com.archnote.core.designsystem.LocalArchNoteColors
+import com.archnote.core.designsystem.ui.motion.ArchMotion
+import com.archnote.core.designsystem.ui.motion.LocalArchMotionConfig
+import com.archnote.core.designsystem.ui.motion.tactilePress
 import com.archnote.core.math.ClassWizKey
 import com.archnote.core.math.ShiftState
 import com.archnote.core.model.MathAngleMode
@@ -446,6 +455,22 @@ private fun KeypadButton(
         else -> colors.onSurface
     }
 
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressGlowAlpha by animateFloatAsState(
+        targetValue = if (isPressed) 1f else 0f,
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+        label = "keyPressGlow",
+    )
+    val glowColor = if (role == KeyVisualRole.EQUALS_PRIMARY) {
+        Color.White.copy(alpha = 0.24f)
+    } else if (colors.isDarkChrome) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        colors.primary.copy(alpha = 0.12f)
+    }
+
     val bg by animateColorAsState(targetBg, animationSpec = tween(140), label = "keyBg")
     val border by animateColorAsState(targetBorder, animationSpec = tween(140), label = "keyBorder")
     val fg by animateColorAsState(targetFg, animationSpec = tween(140), label = "keyFg")
@@ -453,12 +478,25 @@ private fun KeypadButton(
     Box(
         modifier = modifier
             .height(height)
+            .tactilePress(scale = 0.93f, haptic = false)
             .clip(shape)
             .background(bg)
             .border(width = 1.dp, color = border, shape = shape)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
+        if (pressGlowAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = pressGlowAlpha }
+                    .background(glowColor),
+            )
+        }
         if (icon != null) {
             Icon(
                 imageVector = icon,

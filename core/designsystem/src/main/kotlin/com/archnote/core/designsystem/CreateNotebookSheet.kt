@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.archnote.core.designsystem.ui.motion.glassPopoverEnterExit
 import com.archnote.core.model.CoverCategory
 import com.archnote.core.model.NotebookCoverCatalog
 import com.archnote.core.model.NotebookCoverSpec
@@ -129,10 +130,12 @@ fun CreateNotebookSheet(
             modifier = Modifier
                 .padding(20.dp)
                 .widthIn(min = 420.dp, max = 660.dp)
-                .heightIn(max = 720.dp),
+                .heightIn(max = 720.dp)
+                .glassPopoverEnterExit(),
             shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
             surfaceColor = colors.surfacePopover,
             elevation = 18.dp,
+            enableBackdropBlur = true,
         ) {
             Column(
                 modifier = Modifier

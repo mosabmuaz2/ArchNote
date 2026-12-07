@@ -1,14 +1,22 @@
 package com.archnote.feature.canvas
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -36,8 +44,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +63,9 @@ import com.archnote.core.designsystem.ArchNoteIcons
 import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.ArchNoteTypography
 import com.archnote.core.designsystem.LocalArchNoteColors
+import com.archnote.core.designsystem.ui.motion.ArchMotion
+import com.archnote.core.designsystem.ui.motion.LocalArchMotionConfig
+import com.archnote.core.designsystem.ui.motion.tactilePress
 import com.archnote.core.math.ClassWizHistoryItem
 import com.archnote.core.math.ClassWizKey
 import com.archnote.core.math.ClassWizMode
@@ -153,34 +167,71 @@ fun ClassWizCalculatorPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
+                    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
+                    val density = LocalDensity.current
+                    val modes = ClassWizMode.entries
+                    val selectedIdx = modes.indexOf(state.mode).coerceAtLeast(0)
+                    BoxWithConstraints(
                         modifier = Modifier
                             .weight(1f)
+                            .height(36.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(colors.surfaceRecessed)
                             .border(1.dp, colors.outlineHairline, RoundedCornerShape(12.dp))
                             .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        ClassWizMode.entries.forEach { mode ->
-                            val selected = state.mode == mode
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(30.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(if (selected) colors.primary else Color.Transparent)
-                                    .clickable { onSelectMode(mode) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = mode.label,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
+                        val segmentWidth = maxWidth / modes.size.coerceAtLeast(1)
+                        val indicatorOffset by animateDpAsState(
+                            targetValue = segmentWidth * selectedIdx,
+                            animationSpec = ArchMotion.spatialSnappy(reducedMotion),
+                            label = "classWizSegmentOffset",
+                        )
+                        val pillBrush = remember(colors.primary) {
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    colors.primary,
+                                    colors.primary.copy(alpha = 0.88f),
+                                ),
+                            )
+                        }
+                        // Gliding Liquid Glass segmented pill behind the active mode label
+                        Box(
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    translationX = with(density) { indicatorOffset.toPx() }
+                                }
+                                .width(segmentWidth)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(pillBrush)
+                                .border(1.dp, Color(0x40FFFFFF), RoundedCornerShape(9.dp)),
+                        )
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            modes.forEach { mode ->
+                                val selected = state.mode == mode
+                                val textColor by animateColorAsState(
+                                    targetValue = if (selected) colors.onPrimary else colors.onSurfaceVariant,
+                                    animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+                                    label = "classWizTabText",
                                 )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .tactilePress(scale = 0.94f, haptic = false)
+                                        .clickable { onSelectMode(mode) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = textColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                     }
@@ -192,6 +243,7 @@ fun ClassWizCalculatorPanel(
             }
 
             // Scrollable display + action strip + keypad body (prevents bottom key clipping on short viewports)
+            val reducedMotionForBody = LocalArchMotionConfig.current.isReducedMotion
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -199,30 +251,39 @@ fun ClassWizCalculatorPanel(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
 
-            // Active Mode Display Screen (CALC / EQN / TABLE / CONV)
-            when (state.mode) {
-                ClassWizMode.CALC -> CalcScreenSection(
-                    state = state,
-                    onFocusCalcSlot = onFocusCalcSlot,
-                    onLoadHistory = onLoadHistory,
-                )
-                ClassWizMode.EQN -> EqnScreenSection(
-                    state = state,
-                    onSelectSubMode = onSelectEqnSubMode,
-                    onFocusCell = onFocusEqnCell,
-                )
-                ClassWizMode.TABLE -> TableScreenSection(
-                    state = state,
-                    onFocusTableSlot = onFocusTableSlot,
-                    onFocusTableFxSlot = onFocusTableFxSlot,
-                )
-                ClassWizMode.CONV -> ConvScreenSection(
-                    state = state,
-                    onSelectCategory = onSelectConvCategory,
-                    onSelectFromUnit = onSelectConvFromUnit,
-                    onSelectToUnit = onSelectConvToUnit,
-                    onSwapUnits = onSwapConvUnits,
-                )
+            // Active Mode Display Screen (CALC / EQN / TABLE / CONV) with smooth crossfade
+            AnimatedContent(
+                targetState = state.mode,
+                transitionSpec = {
+                    fadeIn(ArchMotion.effectsSmooth(reducedMotionForBody)) togetherWith
+                        fadeOut(ArchMotion.effectsSmooth(reducedMotionForBody))
+                },
+                label = "classWizModeContent",
+            ) { activeMode ->
+                when (activeMode) {
+                    ClassWizMode.CALC -> CalcScreenSection(
+                        state = state,
+                        onFocusCalcSlot = onFocusCalcSlot,
+                        onLoadHistory = onLoadHistory,
+                    )
+                    ClassWizMode.EQN -> EqnScreenSection(
+                        state = state,
+                        onSelectSubMode = onSelectEqnSubMode,
+                        onFocusCell = onFocusEqnCell,
+                    )
+                    ClassWizMode.TABLE -> TableScreenSection(
+                        state = state,
+                        onFocusTableSlot = onFocusTableSlot,
+                        onFocusTableFxSlot = onFocusTableFxSlot,
+                    )
+                    ClassWizMode.CONV -> ConvScreenSection(
+                        state = state,
+                        onSelectCategory = onSelectConvCategory,
+                        onSelectFromUnit = onSelectConvFromUnit,
+                        onSelectToUnit = onSelectConvToUnit,
+                        onSwapUnits = onSwapConvUnits,
+                    )
+                }
             }
 
             // Clean single-row, non-wrapping Action Strip (+ Insert 2D, + Result, S⇔D / → CALC, Copy)
@@ -266,7 +327,7 @@ fun ClassWizMinimizedChip(
 ) {
     val colors = LocalArchNoteColors.current
     ArchNoteGlassSurface(
-        modifier = modifier,
+        modifier = modifier.tactilePress(scale = 0.94f),
         shape = RoundedCornerShape(20.dp),
         surfaceColor = colors.surfacePopover.copy(alpha = 0.96f),
     ) {

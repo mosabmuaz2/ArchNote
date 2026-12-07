@@ -11,6 +11,7 @@ import com.archnote.core.model.InDocumentSearchHit
 import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.MathModelStatus
+import com.archnote.core.model.MotionAppearanceMode
 import com.archnote.core.model.Notebook
 import com.archnote.core.model.NotebookCoverCatalog
 import com.archnote.core.model.OutlineEntry
@@ -200,6 +201,7 @@ interface SettingsRepository {
     suspend fun setCalculatorHapticFeedbackEnabled(enabled: Boolean)
     suspend fun setTriangleLabelOutputMode(mode: TriangleLabelOutputMode)
     suspend fun setAppThemeMode(mode: AppThemeMode)
+    suspend fun setMotionAppearanceMode(mode: MotionAppearanceMode)
     suspend fun setInvertPdfInDarkMode(enabled: Boolean)
     suspend fun setDefaultPaperSize(size: PaperSize)
     suspend fun setDefaultPaperOrientation(orientation: PaperOrientation)

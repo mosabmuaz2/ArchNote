@@ -7,6 +7,14 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,9 +58,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +79,9 @@ import com.archnote.core.designsystem.ArchNoteSpacing
 import com.archnote.core.designsystem.ArchNoteToolbarCustomizationDialog
 import com.archnote.core.designsystem.ArchNoteTypography
 import com.archnote.core.designsystem.LocalArchNoteColors
+import com.archnote.core.designsystem.ui.motion.ArchMotion
+import com.archnote.core.designsystem.ui.motion.LocalArchMotionConfig
+import com.archnote.core.designsystem.ui.motion.tactilePress
 import com.archnote.core.domain.BackupRepository
 import com.archnote.core.domain.CacheMaintenanceRepository
 import com.archnote.core.domain.MathModelManager
@@ -80,6 +94,7 @@ import com.archnote.core.model.Handedness
 import com.archnote.core.model.MathAngleMode
 import com.archnote.core.model.MathAnswerInsertMode
 import com.archnote.core.model.MathModelStatus
+import com.archnote.core.model.MotionAppearanceMode
 import com.archnote.core.model.PaperOrientation
 import com.archnote.core.model.PaperSize
 import com.archnote.core.model.PaperSpacingConfig
@@ -184,6 +199,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setAppThemeMode(mode: AppThemeMode) = viewModelScope.launch {
         settingsRepository.setAppThemeMode(mode)
+    }
+
+    fun setMotionAppearanceMode(mode: MotionAppearanceMode) = viewModelScope.launch {
+        settingsRepository.setMotionAppearanceMode(mode)
     }
 
     fun setEraserSize(size: EraserSize) = viewModelScope.launch {
@@ -376,8 +395,8 @@ fun SettingsScreen(
     val appVersionLabel = remember(context) {
         runCatching {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            "ArchNote v${info.versionName ?: "1.0.6"}"
-        }.getOrDefault("ArchNote v1.0.6")
+            "ArchNote v${info.versionName ?: "1.1.0"}"
+        }.getOrDefault("ArchNote v1.1.0")
     }
 
     LaunchedEffect(Unit) {
@@ -483,13 +502,32 @@ fun SettingsScreen(
                     )
                 }
 
-                // Right Detail Pane
+                // Right Detail Pane with smooth category cross-fade & subtle vertical slide
+                val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
+                val density = LocalDensity.current
+                val enterOffsetPx = with(density) { 10.dp.toPx().toInt() }
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight(),
                     contentAlignment = Alignment.TopCenter,
                 ) {
+                    AnimatedContent(
+                        targetState = if (isSearching) null else selectedCategory,
+                        transitionSpec = {
+                            if (reducedMotion) {
+                                fadeIn(ArchMotion.effectsSmooth(reducedMotion = true)) togetherWith
+                                    fadeOut(ArchMotion.effectsSmooth(reducedMotion = true))
+                            } else {
+                                (fadeIn(ArchMotion.effectsSmooth(reducedMotion = false)) + slideInVertically(
+                                    animationSpec = ArchMotion.spatialExpressive(reducedMotion = false),
+                                    initialOffsetY = { enterOffsetPx },
+                                )) togetherWith fadeOut(ArchMotion.effectsSmooth(reducedMotion = false))
+                            }
+                        },
+                        label = "settingsCategoryPane",
+                    ) { activeCategory ->
+                    val paneItems = if (activeCategory == null) visibleItems else SettingsCatalog.itemsForCategory(activeCategory)
                     Column(
                         modifier = Modifier
                             .widthIn(max = 760.dp)
@@ -498,21 +536,21 @@ fun SettingsScreen(
                             .padding(ArchNoteSpacing.space6),
                         verticalArrangement = Arrangement.spacedBy(ArchNoteSpacing.space4),
                     ) {
-                        if (isSearching) {
+                        if (activeCategory == null) {
                             Text(
-                                text = "Search Results (${visibleItems.size})",
+                                text = "Search Results (${paneItems.size})",
                                 style = ArchNoteTypography.titleMedium,
                                 color = colors.onSurface,
                             )
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = selectedCategory.title,
+                                    text = activeCategory.title,
                                     style = ArchNoteTypography.titleLarge,
                                     color = colors.onSurface,
                                 )
                                 Text(
-                                    text = selectedCategory.subtitle,
+                                    text = activeCategory.subtitle,
                                     style = ArchNoteTypography.bodyMedium,
                                     color = colors.onSurfaceVariant,
                                 )
@@ -520,8 +558,8 @@ fun SettingsScreen(
                         }
 
                         SettingsItemsList(
-                            items = visibleItems,
-                            showCategoryBadge = isSearching,
+                            items = paneItems,
+                            showCategoryBadge = activeCategory == null,
                             state = state,
                             mathModelStatus = mathModelStatus,
                             backupState = backupState,
@@ -562,6 +600,7 @@ fun SettingsScreen(
                                 }
                             },
                         )
+                    }
                     }
                 }
             }
@@ -827,15 +866,27 @@ private fun CategoryRailItem(
     onClick: () -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
     val shape = RoundedCornerShape(ArchNoteRadius.radiusMd)
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) colors.primaryContainer else Color.Transparent,
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+        label = "settingsRailBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) colors.primary.copy(alpha = 0.55f) else Color.Transparent,
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+        label = "settingsRailBorder",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tactilePress(scale = 0.96f)
             .clip(shape)
-            .background(if (selected) colors.primaryContainer else Color.Transparent)
+            .background(bgColor)
             .border(
                 width = 1.dp,
-                color = if (selected) colors.primary.copy(alpha = 0.55f) else Color.Transparent,
+                color = borderColor,
                 shape = shape,
             )
             .clickable(onClick = onClick)
@@ -1351,6 +1402,25 @@ private fun SettingsItemsList(
                 }
             }
 
+            SettingsItemId.LIQUID_GLASS_MOTION -> {
+                SettingsCard(
+                    title = "Liquid Glass & Expressive Animations",
+                    categoryBadge = badge,
+                    trailingBadge = state.motionAppearanceMode.displayName,
+                ) {
+                    Text(
+                        text = "Full enables multi-layered Liquid Glass chrome and 120Hz spring physics across toolbars, dock, ClassWiz, and transitions. Reduced Motion simplifies transitions while keeping ink at zero latency.",
+                        style = ArchNoteTypography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    SegmentedChoiceRow(
+                        options = MotionAppearanceMode.entries.map { it to it.displayName },
+                        selected = state.motionAppearanceMode,
+                        onSelect = viewModel::setMotionAppearanceMode,
+                    )
+                }
+            }
+
             SettingsItemId.SMART_DARK_PAPER -> {
                 SettingsCard(title = "Smart Dark Paper Mode", categoryBadge = badge) {
                     SettingsToggleRow(
@@ -1808,36 +1878,81 @@ private fun <T> SegmentedChoiceRow(
     onSelect: (T) -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
+    val density = LocalDensity.current
+    val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    val trackShape = RoundedCornerShape(ArchNoteRadius.radiusSm + 2.dp)
+    val pillShape = RoundedCornerShape(ArchNoteRadius.radiusSm)
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .clip(trackShape)
+            .background(colors.surfaceRecessed)
+            .border(1.dp, colors.outlineHairline, trackShape)
+            .padding(3.dp),
     ) {
-        options.forEach { (value, label) ->
-            val isSelected = value == selected
-            val shape = RoundedCornerShape(ArchNoteRadius.radiusSm)
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .clip(shape)
-                    .background(if (isSelected) colors.primaryContainer else colors.desk)
-                    .border(
-                        width = 1.dp,
-                        color = if (isSelected) colors.primary else colors.outlineHairline,
-                        shape = shape,
-                    )
-                    .clickable { onSelect(value) }
-                    .padding(horizontal = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = ArchNoteTypography.labelMedium,
-                    color = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
+        val count = options.size.coerceAtLeast(1)
+        val segmentWidth = maxWidth / count
+        val indicatorOffset by animateDpAsState(
+            targetValue = segmentWidth * selectedIndex,
+            animationSpec = ArchMotion.spatialSnappy(reducedMotion),
+            label = "settingsSegmentOffset",
+        )
+        val pillBrush = remember(colors.primaryContainer, colors.isDarkChrome) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    colors.primaryContainer,
+                    colors.primaryContainer.copy(alpha = if (colors.isDarkChrome) 0.85f else 0.94f),
+                ),
+            )
+        }
+        // Gliding Liquid Glass selection pill
+        Box(
+            modifier = Modifier
+                .graphicsLayer {
+                    translationX = with(density) { indicatorOffset.toPx() }
+                }
+                .width(segmentWidth)
+                .fillMaxHeight()
+                .clip(pillShape)
+                .background(pillBrush)
+                .border(
+                    width = 1.dp,
+                    color = colors.primary.copy(alpha = 0.65f),
+                    shape = pillShape,
+                ),
+        )
+        Row(modifier = Modifier.fillMaxSize()) {
+            options.forEach { (value, label) ->
+                val isSelected = value == selected
+                val textColor by animateColorAsState(
+                    targetValue = if (isSelected) colors.onPrimaryContainer else colors.onSurface,
+                    animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+                    label = "settingsSegmentText",
                 )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(pillShape)
+                        .tactilePress(scale = 0.95f)
+                        .clickable { onSelect(value) }
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = ArchNoteTypography.labelMedium.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = textColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

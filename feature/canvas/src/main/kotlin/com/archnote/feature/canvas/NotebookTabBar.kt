@@ -1,5 +1,6 @@
 package com.archnote.feature.canvas
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +44,9 @@ import com.archnote.core.designsystem.ArchNoteRadius
 import com.archnote.core.designsystem.ArchNoteSpacing
 import com.archnote.core.designsystem.ArchNoteTypography
 import com.archnote.core.designsystem.LocalArchNoteColors
+import com.archnote.core.designsystem.ui.motion.ArchMotion
+import com.archnote.core.designsystem.ui.motion.LocalArchMotionConfig
+import com.archnote.core.designsystem.ui.motion.tactilePress
 import com.archnote.core.model.Notebook
 import kotlinx.collections.immutable.ImmutableList
 
@@ -114,16 +119,28 @@ fun NotebookTabBar(
                     key = { it.notebookId },
                 ) { tab ->
                     val isActive = tab.notebookId == tabsState.activeNotebookId
+                    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
                     val pillShape = RoundedCornerShape(12.dp)
+                    val tabBg by animateColorAsState(
+                        targetValue = if (isActive) colors.primaryContainer else colors.surfaceElevated.copy(alpha = 0.65f),
+                        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+                        label = "tabBg",
+                    )
+                    val tabBorder by animateColorAsState(
+                        targetValue = if (isActive) colors.primary.copy(alpha = 0.55f) else colors.outlineHairline,
+                        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+                        label = "tabBorder",
+                    )
                     Row(
                         modifier = Modifier
                             .height(30.dp)
                             .widthIn(min = 96.dp, max = 180.dp)
+                            .tactilePress(scale = 0.95f)
                             .clip(pillShape)
-                            .background(if (isActive) colors.primaryContainer else colors.surfaceElevated.copy(alpha = 0.65f))
+                            .background(tabBg)
                             .border(
                                 width = 1.dp,
-                                color = if (isActive) colors.primary.copy(alpha = 0.55f) else colors.outlineHairline,
+                                color = tabBorder,
                                 shape = pillShape,
                             )
                             .clickable(

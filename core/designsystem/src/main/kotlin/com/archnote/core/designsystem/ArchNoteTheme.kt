@@ -7,12 +7,16 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
+import com.archnote.core.designsystem.ui.motion.ArchMotionConfig
+import com.archnote.core.designsystem.ui.motion.LocalArchMotionConfig
+import com.archnote.core.model.MotionAppearanceMode
 
 /**
  * Refined M3 type scale for chrome (DESIGN_SYSTEM §5.2).
@@ -65,9 +69,14 @@ val ArchNoteTypography = Typography(
 @Composable
 fun ArchNoteTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    motionAppearanceMode: MotionAppearanceMode = MotionAppearanceMode.FULL,
+    hapticsEnabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val archColors = if (darkTheme) DarkArchNoteColors else LightArchNoteColors
+    val motionConfig = remember(motionAppearanceMode, hapticsEnabled) {
+        ArchMotionConfig(mode = motionAppearanceMode, hapticsEnabled = hapticsEnabled)
+    }
     val m3Scheme = if (darkTheme) {
         darkColorScheme(
             primary = archColors.primary,
@@ -109,6 +118,7 @@ fun ArchNoteTheme(
     CompositionLocalProvider(
         LocalLayoutDirection provides LayoutDirection.Ltr,
         LocalArchNoteColors provides archColors,
+        LocalArchMotionConfig provides motionConfig,
     ) {
         MaterialTheme(
             colorScheme = m3Scheme,

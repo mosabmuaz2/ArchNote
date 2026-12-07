@@ -5,16 +5,22 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.view.HapticFeedbackConstants
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -109,6 +115,9 @@ import com.archnote.core.designsystem.LocalArchNoteColors
 import com.archnote.core.designsystem.PdfExportCompletedDialog
 import com.archnote.core.designsystem.PdfExportProgressDialog
 import com.archnote.core.designsystem.PdfImportConfigDialog
+import com.archnote.core.designsystem.ui.motion.ArchMotion
+import com.archnote.core.designsystem.ui.motion.LocalArchMotionConfig
+import com.archnote.core.designsystem.ui.motion.tactilePress
 import com.archnote.core.ink.CameraState
 import com.archnote.core.ink.DrawingSurface
 import com.archnote.core.ink.LocalTextureStore
@@ -375,8 +384,19 @@ fun EditorScreen(
 
     val chromeStateForOverlay by viewModel.chromeState.collectAsStateWithLifecycle()
     val pageThumbnails by viewModel.pageThumbnailSnapshots.collectAsStateWithLifecycle()
+    val scribbleEraseTick by viewModel.scribbleEraseHapticTick.collectAsStateWithLifecycle()
+    val motionConfig = LocalArchMotionConfig.current
+    val reducedMotion = motionConfig.isReducedMotion
+    val editorView = LocalView.current
     var showPageManagerGrid by remember { mutableStateOf(false) }
     var isClassWizOpen by remember { mutableStateOf(false) }
+
+    // Crisp micro-haptic confirmation tick when Scribble-to-Erase removes strokes
+    LaunchedEffect(scribbleEraseTick) {
+        if (scribbleEraseTick > 0L && motionConfig.hapticsEnabled) {
+            editorView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
 
     LaunchedEffect(showPageManagerGrid, chromeStateForOverlay.pages.size) {
         if (showPageManagerGrid) {
@@ -398,6 +418,12 @@ fun EditorScreen(
         }
     }
 
+    val pageManagerCanvasScale by animateFloatAsState(
+        targetValue = if (showPageManagerGrid && !reducedMotion) 0.94f else 1f,
+        animationSpec = ArchMotion.spatialExpressive(reducedMotion),
+        label = "pageManagerCanvasScale",
+    )
+
     CompositionLocalProvider(LocalTextureStore provides viewModel.textureStore) {
         Box(
             modifier = Modifier
@@ -408,49 +434,27 @@ fun EditorScreen(
                 .onSizeChanged { viewportSizeHolder.size = it },
         ) {
             // Sibling 1: Dry + Wet Ink Canvas (reads ONLY pageRenderState — never recomposes on chrome changes!)
-            EditorCanvasLayer(
-                viewModel = viewModel,
-                cameraState = cameraState,
-                chromeHolder = chromeHolder,
-                chromeBoundsRegistry = chromeBoundsRegistry,
-                isClassWizOpenProvider = { isClassWizOpen },
-            )
-
-            // True Full-Screen Isolation for Page Manager Grid: hides 100% of Editor Chrome, Dock, HUDs & Selection Bars
-            if (showPageManagerGrid) {
-                PageManagerGridScreen(
-                    notebook = chromeStateForOverlay.activeNotebook,
-                    pages = chromeStateForOverlay.pages,
-                    activePageIndex = chromeStateForOverlay.pageIndex,
-                    effectiveNotebookPaper = chromeStateForOverlay.effectivePaper,
-                    pageSnapshots = pageThumbnails,
-                    textureStore = viewModel.textureStore,
-                    imageBitmapCache = viewModel.imageBitmapCache,
-                    pdfPageRenderer = viewModel.pdfPageRenderer,
-                    resolvePdfPath = viewModel::resolvePdfPath,
-                    onDismiss = { showPageManagerGrid = false },
-                    onJumpToPage = { idx -> viewModel.goToPage(idx) },
-                    onBulkAddPages = { req -> viewModel.bulkAddPages(req) },
-                    onMovePage = { from, to -> viewModel.movePage(from, to) },
-                    onToggleBookmark = { pageId -> viewModel.togglePageBookmarkById(pageId) },
-                    onDuplicatePages = { ids -> viewModel.duplicatePagesByIds(ids) },
-                    onRotatePages = { ids, deg -> viewModel.rotatePagesByIds(ids, deg) },
-                    onPrintPages = { ids -> viewModel.printNotebook(context, pageIds = ids) },
-                    onExportSelectedPdf = { ids ->
-                        chromeHolder.dismissSurface()
-                        viewModel.commitEditingTextBox()
-                        viewModel.commitEditingStickyNote()
-                        pendingSelectedExportPageIds = ids
-                        val safeName = chromeStateForOverlay.notebookTitle
-                            .trim()
-                            .ifBlank { "ArchNote" }
-                            .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
-                        pdfExportLauncher.launch("${safeName}_selected.pdf")
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val s = pageManagerCanvasScale
+                        if (s != 1f) {
+                            scaleX = s
+                            scaleY = s
+                        }
                     },
-                    onDeletePages = { ids -> viewModel.deletePagesByIds(ids) },
-                    modifier = Modifier.zIndex(100f),
+            ) {
+                EditorCanvasLayer(
+                    viewModel = viewModel,
+                    cameraState = cameraState,
+                    chromeHolder = chromeHolder,
+                    chromeBoundsRegistry = chromeBoundsRegistry,
+                    isClassWizOpenProvider = { isClassWizOpen },
                 )
-            } else {
+            }
+
+            if (!showPageManagerGrid) {
             // Sibling 1b: Dynamic Non-Overlapping Floating Action Pills anchored neatly above/below selection bounds
             if (!chromeStateForOverlay.isWritingLockActive) {
                 SelectedStampActionOverlay(
@@ -734,6 +738,63 @@ fun EditorScreen(
                 )
             }
             }
+
+            // Expressive Zoom-Reveal Page Manager Grid (100% full-screen isolation on top zIndex)
+            AnimatedVisibility(
+                visible = showPageManagerGrid,
+                enter = if (reducedMotion) {
+                    fadeIn(ArchMotion.effectsSmooth(reducedMotion = true))
+                } else {
+                    scaleIn(
+                        initialScale = 0.94f,
+                        animationSpec = ArchMotion.spatialExpressive(reducedMotion = false),
+                    ) + fadeIn(animationSpec = ArchMotion.effectsSmooth(reducedMotion = false))
+                },
+                exit = if (reducedMotion) {
+                    fadeOut(ArchMotion.effectsSmooth(reducedMotion = true))
+                } else {
+                    scaleOut(
+                        targetScale = 0.94f,
+                        animationSpec = ArchMotion.spatialExpressive(reducedMotion = false),
+                    ) + fadeOut(animationSpec = ArchMotion.effectsSmooth(reducedMotion = false))
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(100f),
+            ) {
+                PageManagerGridScreen(
+                    notebook = chromeStateForOverlay.activeNotebook,
+                    pages = chromeStateForOverlay.pages,
+                    activePageIndex = chromeStateForOverlay.pageIndex,
+                    effectiveNotebookPaper = chromeStateForOverlay.effectivePaper,
+                    pageSnapshots = pageThumbnails,
+                    textureStore = viewModel.textureStore,
+                    imageBitmapCache = viewModel.imageBitmapCache,
+                    pdfPageRenderer = viewModel.pdfPageRenderer,
+                    resolvePdfPath = viewModel::resolvePdfPath,
+                    onDismiss = { showPageManagerGrid = false },
+                    onJumpToPage = { idx -> viewModel.goToPage(idx) },
+                    onBulkAddPages = { req -> viewModel.bulkAddPages(req) },
+                    onMovePage = { from, to -> viewModel.movePage(from, to) },
+                    onToggleBookmark = { pageId -> viewModel.togglePageBookmarkById(pageId) },
+                    onDuplicatePages = { ids -> viewModel.duplicatePagesByIds(ids) },
+                    onRotatePages = { ids, deg -> viewModel.rotatePagesByIds(ids, deg) },
+                    onPrintPages = { ids -> viewModel.printNotebook(context, pageIds = ids) },
+                    onExportSelectedPdf = { ids ->
+                        chromeHolder.dismissSurface()
+                        viewModel.commitEditingTextBox()
+                        viewModel.commitEditingStickyNote()
+                        pendingSelectedExportPageIds = ids
+                        val safeName = chromeStateForOverlay.notebookTitle
+                            .trim()
+                            .ifBlank { "ArchNote" }
+                            .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
+                        pdfExportLauncher.launch("${safeName}_selected.pdf")
+                    },
+                    onDeletePages = { ids -> viewModel.deletePagesByIds(ids) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
     val allSubjectsForDialogs by viewModel.allSubjects.collectAsStateWithLifecycle()
@@ -931,6 +992,7 @@ private fun EditorCanvasLayer(
         twoFingerPanInEditMode = chromeState.settings.twoFingerPanInEditMode,
         isWritingLockActive = chromeState.isWritingLockActive,
         allowTwoFingerPanInWritingLock = chromeState.settings.allowTwoFingerPanInWritingLock,
+        reducedMotion = LocalArchMotionConfig.current.isReducedMotion,
         holdToShapeDelayMs = chromeState.settings.holdToShapeDelayMs,
         palmCooldownMs = chromeState.settings.palmCooldownMs,
         stylusHoverPreviewEnabled = chromeState.settings.stylusHoverPreviewEnabled,
@@ -1290,13 +1352,16 @@ private fun EditorChromeOverlay(
     val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
+    val motionConfig = LocalArchMotionConfig.current
+    val reducedMotion = motionConfig.isReducedMotion
+    val chromeScope = rememberCoroutineScope()
     var isClassWizMinimized by remember { mutableStateOf(false) }
     var classWizOnRight by remember { mutableStateOf(true) }
     var classWizDragOffset by remember { mutableStateOf(Offset.Zero) }
     var classWizMeasuredSize by remember { mutableStateOf(IntSize.Zero) }
     var measuredTopChromeBottomPx by remember { mutableFloatStateOf(0f) }
     var isDraggingDock by remember { mutableStateOf(false) }
-    var dockDragOffset by remember { mutableStateOf(Offset.Zero) }
+    val dockDragOffsetAnim = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
     var dockDragStartCenter by remember { mutableStateOf(Offset.Zero) }
     var dockDragTargetAnchor by remember { mutableStateOf(state.settings.dockAnchor) }
     var showSelectiveClearDialog by remember { mutableStateOf(false) }
@@ -1333,41 +1398,40 @@ private fun EditorChromeOverlay(
         }
     }
 
-    if (state.isWritingLockActive) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            WritingLockUnlockPill(
-                onUnlock = { viewModel.setWritingLockActive(false) },
-                modifier = Modifier
-                    .align(AbsoluteAlignment.TopRight)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(top = 8.dp, end = 12.dp)
-                    .registerChromeBounds(chromeBoundsRegistry, "writing_lock_unlock_pill"),
-            )
-        }
-        return
-    }
-
+    val isWritingLocked = state.isWritingLockActive
     val isCompact = windowSizeClass.windowWidthSizeClass == WindowWidthSizeClass.COMPACT
     // Always honor user's chosen dockAnchor reactively across portrait and landscape tablet widths
     val effectiveAnchor = state.settings.dockAnchor
     val isRetreated = chromeHolder.dockVisibility == DockVisibility.RETREATED
+    val isDockHidden = isRetreated || isWritingLocked
     val isPinned = chromeHolder.isPinned(state.workspaceMode)
 
-    // Law R-2 & IR-3 motion: graphicsLayer-only translation + alpha (zero layout thrash!)
+    // Choreographed Writing Lock & Retreat motion: graphicsLayer-only translation + alpha (zero layout thrash!)
     val dockProgress by animateFloatAsState(
-        targetValue = if (isRetreated) 0f else 1f,
-        animationSpec = if (isRetreated) ArchNoteMotion.dockRetreat() else ArchNoteMotion.dockRecall(),
+        targetValue = if (isDockHidden) 0f else 1f,
+        animationSpec = if (isWritingLocked) {
+            ArchMotion.spatialGentle(reducedMotion)
+        } else if (isRetreated) {
+            ArchMotion.spatialGentle(reducedMotion)
+        } else {
+            ArchMotion.spatialExpressive(reducedMotion)
+        },
         label = "dockTranslation",
     )
     val dockAlpha by animateFloatAsState(
-        targetValue = if (isRetreated) 0f else 1f,
-        animationSpec = if (isRetreated) ArchNoteMotion.dockRetreat() else ArchNoteMotion.dockRecallAlpha(),
+        targetValue = if (isDockHidden) 0f else 1f,
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
         label = "dockAlpha",
     )
     val handleAlpha by animateFloatAsState(
-        targetValue = if (isRetreated) 1f else 0f,
-        animationSpec = if (isRetreated) ArchNoteMotion.handleFadeIn() else ArchNoteMotion.handleFadeOut(),
+        targetValue = if (isRetreated && !isWritingLocked) 1f else 0f,
+        animationSpec = if (isRetreated && !isWritingLocked) ArchNoteMotion.handleFadeIn(reducedMotion) else ArchNoteMotion.handleFadeOut(reducedMotion),
         label = "edgeHandleAlpha",
+    )
+    val hudProgress by animateFloatAsState(
+        targetValue = if (isWritingLocked) 0f else 1f,
+        animationSpec = ArchMotion.spatialGentle(reducedMotion),
+        label = "readingHudProgress",
     )
 
     val retreatDistancePx = with(density) { (ArchNoteSpacing.dockThickness + 48.dp).toPx() }
@@ -1378,15 +1442,15 @@ private fun EditorChromeOverlay(
     val combinedTopChromeHeight = ArchNoteSpacing.topBarHeight + if (showTabBar) 42.dp else 0.dp
     val topBarRetreatPx = with(density) { (combinedTopChromeHeight + 24.dp).toPx() }
 
-    val isTopChromeHidden = isRetreated || chromeHolder.isTopChromeAutoHidden
+    val isTopChromeHidden = isRetreated || chromeHolder.isTopChromeAutoHidden || isWritingLocked
     val topChromeProgress by animateFloatAsState(
         targetValue = if (isTopChromeHidden) 0f else 1f,
-        animationSpec = if (isTopChromeHidden) ArchNoteMotion.dockRetreat() else ArchNoteMotion.dockRecall(),
+        animationSpec = ArchMotion.spatialGentle(reducedMotion),
         label = "topChromeTranslation",
     )
     val topChromeAlpha by animateFloatAsState(
         targetValue = if (isTopChromeHidden) 0f else 1f,
-        animationSpec = if (isTopChromeHidden) ArchNoteMotion.dockRetreat() else ArchNoteMotion.dockRecallAlpha(),
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
         label = "topChromeAlpha",
     )
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
@@ -1554,16 +1618,51 @@ private fun EditorChromeOverlay(
             }
         }
 
+        // Choreographed translucent Liquid Glass Unlock Chip (🔓) during Writing Lock
+        AnimatedVisibility(
+            visible = isWritingLocked,
+            enter = if (reducedMotion) {
+                fadeIn(ArchMotion.effectsSmooth(reducedMotion = true))
+            } else {
+                fadeIn(ArchMotion.effectsSmooth(reducedMotion = false)) + scaleIn(
+                    initialScale = 0.84f,
+                    animationSpec = ArchMotion.spatialGentle(reducedMotion = false),
+                )
+            },
+            exit = if (reducedMotion) {
+                fadeOut(ArchMotion.effectsSmooth(reducedMotion = true))
+            } else {
+                fadeOut(ArchMotion.effectsSmooth(reducedMotion = false)) + scaleOut(
+                    targetScale = 0.84f,
+                    animationSpec = ArchMotion.spatialSnappy(reducedMotion = false),
+                )
+            },
+            modifier = Modifier
+                .align(AbsoluteAlignment.TopRight)
+                .zIndex(30f)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = 8.dp, end = 12.dp),
+        ) {
+            WritingLockUnlockPill(
+                onUnlock = { viewModel.setWritingLockActive(false) },
+                modifier = Modifier.registerChromeBounds(chromeBoundsRegistry, "writing_lock_unlock_pill"),
+            )
+        }
+
         // Palm-rejected unobtrusive top-center grab indicator pill (48x16 dp) when Top Chrome is auto-hidden by stylus writing
-        if (isTopChromeHidden) {
+        AnimatedVisibility(
+            visible = isTopChromeHidden && !isWritingLocked,
+            enter = fadeIn(ArchMotion.effectsSmooth(reducedMotion)),
+            exit = fadeOut(ArchMotion.effectsSmooth(reducedMotion)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .zIndex(12f)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = 6.dp),
+        ) {
             TopChromeRevealPill(
                 onReveal = { chromeHolder.showTopChrome() },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .zIndex(12f)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(top = 6.dp)
-                    .registerChromeBounds(chromeBoundsRegistry, "top_chrome_reveal_pill"),
+                modifier = Modifier.registerChromeBounds(chromeBoundsRegistry, "top_chrome_reveal_pill"),
             )
         }
 
@@ -1738,25 +1837,31 @@ private fun EditorChromeOverlay(
 
             val showTransientSurface = surface != null &&
                 surface != TransientSurface.SelectionBar &&
-                !isRetreated &&
+                !isDockHidden &&
                 state.editingTextBox == null &&
                 state.editingStickyNote == null
 
+            val popoverOrigin = when (surfaceAlignment) {
+                AbsoluteAlignment.TopRight -> TransformOrigin(0.92f, 0.04f)
+                Alignment.TopCenter -> TransformOrigin(0.5f, 0.04f)
+                AbsoluteAlignment.BottomRight -> TransformOrigin(0.92f, 0.96f)
+                Alignment.BottomCenter -> TransformOrigin(0.5f, 0.96f)
+                AbsoluteAlignment.CenterLeft -> TransformOrigin(0.04f, 0.5f)
+                AbsoluteAlignment.CenterRight -> TransformOrigin(0.96f, 0.5f)
+                else -> TransformOrigin.Center
+            }
+
             AnimatedVisibility(
                 visible = showTransientSurface,
-                enter = fadeIn(ArchNoteMotion.popoverEnter()) + scaleIn(
-                    initialScale = 0.92f,
-                    transformOrigin = TransformOrigin.Center,
-                    animationSpec = ArchNoteMotion.popoverEnter(),
+                enter = ArchMotion.popoverEnterTransition(
+                    transformOrigin = popoverOrigin,
+                    reducedMotion = reducedMotion,
                 ),
-                exit = if (chromeHolder.lastDismissedByStylus) {
-                    fadeOut(ArchNoteMotion.popoverExitStylus())
-                } else {
-                    fadeOut(ArchNoteMotion.popoverExitNormal()) + scaleOut(
-                        targetScale = 0.96f,
-                        animationSpec = ArchNoteMotion.popoverExitNormal(),
-                    )
-                },
+                exit = ArchMotion.popoverExitTransition(
+                    transformOrigin = popoverOrigin,
+                    dismissedByStylus = chromeHolder.lastDismissedByStylus,
+                    reducedMotion = reducedMotion,
+                ),
                 modifier = Modifier
                     .align(surfaceAlignment)
                     .then(
@@ -2281,7 +2386,7 @@ private fun EditorChromeOverlay(
         }
 
         // Compact Precision Shapes Sub-Bar (inward from dock, Zero-Overlap compliant)
-        if (state.isShapesTool && !isRetreated && surface == null) {
+        if (state.isShapesTool && !isDockHidden && surface == null) {
             val shapesBarAlign = when (effectiveAnchor) {
                 DockAnchor.BOTTOM -> Alignment.BottomCenter
                 DockAnchor.LEFT, DockAnchor.RIGHT -> Alignment.BottomCenter
@@ -2321,7 +2426,7 @@ private fun EditorChromeOverlay(
         }
 
         // Compact Non-Intrusive Reading HUD: Bottom-left Page Pill ("2 of 8") + Bottom-right Zoom Pill ("− | 62% | +")
-        if (state.editingTextBox == null && !isDraggingDock) {
+        if (state.editingTextBox == null && !isDraggingDock && hudProgress > 0.02f) {
             val hudBottomPad = Modifier
                 .windowInsetsPadding(
                     WindowInsets.navigationBars
@@ -2329,16 +2434,17 @@ private fun EditorChromeOverlay(
                         .only(WindowInsetsSides.Bottom),
                 )
                 .padding(bottom = 14.dp)
-            val hudLeftPad = if (effectiveAnchor == DockAnchor.LEFT && !isRetreated) {
+            val hudLeftPad = if (effectiveAnchor == DockAnchor.LEFT && !isDockHidden) {
                 ArchNoteSpacing.dockThickness + 36.dp
             } else {
                 16.dp
             }
-            val hudRightPad = if (effectiveAnchor == DockAnchor.RIGHT && !isRetreated) {
+            val hudRightPad = if (effectiveAnchor == DockAnchor.RIGHT && !isDockHidden) {
                 ArchNoteSpacing.dockThickness + 36.dp
             } else {
                 16.dp
             }
+            val hudGlidePx = with(density) { 28.dp.toPx() }
             CompactPageHudPill(
                 pageIndex = state.pageIndex,
                 pageCount = state.pageCount,
@@ -2348,7 +2454,11 @@ private fun EditorChromeOverlay(
                     .then(hudBottomPad)
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Left))
                     .absolutePadding(left = hudLeftPad)
-                    .registerChromeBounds(chromeBoundsRegistry, "hud_page_pill"),
+                    .graphicsLayer {
+                        alpha = hudProgress.coerceIn(0f, 1f)
+                        translationY = (1f - hudProgress) * hudGlidePx
+                    }
+                    .then(if (!isWritingLocked) Modifier.registerChromeBounds(chromeBoundsRegistry, "hud_page_pill") else Modifier),
             )
             CompactZoomHudPill(
                 cameraState = cameraState,
@@ -2393,7 +2503,11 @@ private fun EditorChromeOverlay(
                     .then(hudBottomPad)
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Right))
                     .absolutePadding(right = hudRightPad)
-                    .registerChromeBounds(chromeBoundsRegistry, "hud_zoom_pill"),
+                    .graphicsLayer {
+                        alpha = hudProgress.coerceIn(0f, 1f)
+                        translationY = (1f - hudProgress) * hudGlidePx
+                    }
+                    .then(if (!isWritingLocked) Modifier.registerChromeBounds(chromeBoundsRegistry, "hud_zoom_pill") else Modifier),
             )
         }
 
@@ -2455,7 +2569,7 @@ private fun EditorChromeOverlay(
                 .absolutePadding(right = DockDragPolicy.VERTICAL_DOCK_HORIZONTAL_MARGIN_DP.dp)
         }
 
-        if (state.isReadOnlyMode) {
+        if (state.isReadOnlyMode && !isWritingLocked) {
             ReadOnlyUnlockPill(
                 onUnlock = {
                     chromeHolder.onChromeInteraction()
@@ -2466,7 +2580,7 @@ private fun EditorChromeOverlay(
                     .then(dockPaddingModifier)
                     .registerChromeBounds(chromeBoundsRegistry, "pen_dock"),
             )
-        } else {
+        } else if (!state.isReadOnlyMode && (!isWritingLocked || dockProgress > 0.02f)) {
             FloatingPenDock(
                 state = state,
                 isPinned = isPinned,
@@ -2593,14 +2707,15 @@ private fun EditorChromeOverlay(
                 } else {
                     Offset(vp.width * 0.5f, vp.height * 0.9f)
                 }
-                dockDragOffset = Offset.Zero
+                chromeScope.launch { dockDragOffsetAnim.snapTo(Offset.Zero) }
                 dockDragTargetAnchor = effectiveAnchor
                 isDraggingDock = true
             },
             onDockDragDelta = { delta ->
-                dockDragOffset += delta
+                val nextOffset = dockDragOffsetAnim.value + delta
+                chromeScope.launch { dockDragOffsetAnim.snapTo(nextOffset) }
                 val vp = viewportSizeHolder.size
-                val currentPos = dockDragStartCenter + dockDragOffset
+                val currentPos = dockDragStartCenter + nextOffset
                 dockDragTargetAnchor = DockDragPolicy.resolveSnapAnchor(
                     releaseX = currentPos.x,
                     releaseY = currentPos.y,
@@ -2610,30 +2725,60 @@ private fun EditorChromeOverlay(
             },
             onDockDragEnd = {
                 val target = dockDragTargetAnchor
+                val releasePos = dockDragStartCenter + dockDragOffsetAnim.value
                 isDraggingDock = false
-                dockDragOffset = Offset.Zero
                 if (target != effectiveAnchor) {
+                    val vp = viewportSizeHolder.size
+                    val targetRestCenter = when (target) {
+                        DockAnchor.BOTTOM -> Offset(vp.width * 0.5f, vp.height * 0.92f)
+                        DockAnchor.LEFT -> Offset(vp.width * 0.06f, vp.height * 0.5f)
+                        DockAnchor.RIGHT -> Offset(vp.width * 0.94f, vp.height * 0.5f)
+                    }
+                    val settleStart = if (reducedMotion) {
+                        Offset.Zero
+                    } else {
+                        // Seed a gentle spring impulse from the release vector toward the new docked edge
+                        Offset(
+                            x = (releasePos.x - targetRestCenter.x).coerceIn(-180f, 180f) * 0.35f,
+                            y = (releasePos.y - targetRestCenter.y).coerceIn(-180f, 180f) * 0.35f,
+                        )
+                    }
                     viewModel.setDockAnchor(target)
+                    chromeScope.launch {
+                        dockDragOffsetAnim.snapTo(settleStart)
+                        dockDragOffsetAnim.animateTo(
+                            targetValue = Offset.Zero,
+                            animationSpec = ArchMotion.spatialExpressive(reducedMotion),
+                        )
+                    }
+                } else {
+                    chromeScope.launch {
+                        dockDragOffsetAnim.animateTo(
+                            targetValue = Offset.Zero,
+                            animationSpec = ArchMotion.spatialExpressive(reducedMotion),
+                        )
+                    }
                 }
             },
             modifier = Modifier
                 .align(dockAlignment)
                 .then(dockPaddingModifier)
                 .graphicsLayer {
+                    val dragOff = dockDragOffsetAnim.value
                     when (effectiveAnchor) {
-                        DockAnchor.BOTTOM -> translationY = (1f - dockProgress) * retreatDistancePx + dockDragOffset.y
-                        DockAnchor.LEFT -> translationX = -(1f - dockProgress) * retreatDistancePx + dockDragOffset.x
-                        DockAnchor.RIGHT -> translationX = (1f - dockProgress) * retreatDistancePx + dockDragOffset.x
+                        DockAnchor.BOTTOM -> translationY = (1f - dockProgress) * retreatDistancePx + dragOff.y
+                        DockAnchor.LEFT -> translationX = -(1f - dockProgress) * retreatDistancePx + dragOff.x
+                        DockAnchor.RIGHT -> translationX = (1f - dockProgress) * retreatDistancePx + dragOff.x
                     }
                     if (effectiveAnchor == DockAnchor.BOTTOM) {
-                        translationX = dockDragOffset.x
+                        translationX = dragOff.x
                     } else {
-                        translationY = dockDragOffset.y
+                        translationY = dragOff.y
                     }
                     alpha = if (isDraggingDock) 0.92f else dockAlpha.coerceIn(0f, 1f)
                 }
                 .then(
-                    if (!isRetreated) Modifier.registerChromeBounds(chromeBoundsRegistry, "pen_dock") else Modifier,
+                    if (!isDockHidden) Modifier.registerChromeBounds(chromeBoundsRegistry, "pen_dock") else Modifier,
                 ),
             )
         }
@@ -2755,7 +2900,7 @@ private fun EditorChromeOverlay(
 
         // Non-Blocking Draggable Casio fx-991DEX ClassWiz Engineering Calculator (Zero-IME)
         // Strictly positioned BELOW live measured Top Chrome + 8.dp at highest HUD zIndex(25f).
-        if (isClassWizOpen) {
+        run {
             val safeDrawingInsets = WindowInsets.safeDrawing
             val navInsets = WindowInsets.navigationBars
             val gestureInsets = WindowInsets.mandatorySystemGestures
@@ -2774,17 +2919,17 @@ private fun EditorChromeOverlay(
             val vpH = if (vp.height > 0) vp.height.toFloat() else 1600f
             val topClearancePx = with(density) { 8.dp.toPx() }
             val edgeMarginPx = with(density) { 12.dp.toPx() }
-            val bottomDockClearPx = if (effectiveAnchor == DockAnchor.BOTTOM && !isRetreated) {
+            val bottomDockClearPx = if (effectiveAnchor == DockAnchor.BOTTOM && !isDockHidden) {
                 with(density) { (ArchNoteSpacing.dockThickness + 20.dp).toPx() }
             } else {
                 with(density) { 8.dp.toPx() }
             }
-            val leftDockClearPx = if (!classWizOnRight && effectiveAnchor == DockAnchor.LEFT && !isRetreated) {
+            val leftDockClearPx = if (!classWizOnRight && effectiveAnchor == DockAnchor.LEFT && !isDockHidden) {
                 with(density) { (ArchNoteSpacing.dockThickness + 20.dp).toPx() }
             } else {
                 edgeMarginPx
             }
-            val rightDockClearPx = if (classWizOnRight && effectiveAnchor == DockAnchor.RIGHT && !isRetreated) {
+            val rightDockClearPx = if (classWizOnRight && effectiveAnchor == DockAnchor.RIGHT && !isDockHidden) {
                 with(density) { (ArchNoteSpacing.dockThickness + 20.dp).toPx() }
             } else {
                 edgeMarginPx
@@ -2825,9 +2970,37 @@ private fun EditorChromeOverlay(
                 bottomMarginPx = bottomDockClearPx,
             )
 
+            AnimatedVisibility(
+                visible = isClassWizOpen && !isWritingLocked,
+                enter = if (reducedMotion) {
+                    fadeIn(ArchMotion.effectsSmooth(reducedMotion = true))
+                } else {
+                    slideInHorizontally(
+                        animationSpec = ArchMotion.spatialExpressive(reducedMotion = false),
+                        initialOffsetX = { fullW -> if (classWizOnRight) fullW / 2 else -fullW / 2 },
+                    ) + scaleIn(
+                        initialScale = 0.92f,
+                        transformOrigin = TransformOrigin(if (classWizOnRight) 0.95f else 0.05f, 0.2f),
+                        animationSpec = ArchMotion.spatialExpressive(reducedMotion = false),
+                    ) + fadeIn(animationSpec = ArchMotion.effectsSmooth(reducedMotion = false))
+                },
+                exit = if (reducedMotion) {
+                    fadeOut(ArchMotion.effectsSmooth(reducedMotion = true))
+                } else {
+                    slideOutHorizontally(
+                        animationSpec = ArchMotion.spatialSnappy(reducedMotion = false),
+                        targetOffsetX = { fullW -> if (classWizOnRight) fullW / 2 else -fullW / 2 },
+                    ) + scaleOut(
+                        targetScale = 0.92f,
+                        transformOrigin = TransformOrigin(if (classWizOnRight) 0.95f else 0.05f, 0.2f),
+                        animationSpec = ArchMotion.spatialSnappy(reducedMotion = false),
+                    ) + fadeOut(animationSpec = ArchMotion.effectsSmooth(reducedMotion = false))
+                },
+                modifier = Modifier
+                    .zIndex(25f)
+                    .offset { IntOffset(clampedRect.left.roundToInt(), clampedRect.top.roundToInt()) },
+            ) {
             val calcContainerModifier = Modifier
-                .zIndex(25f)
-                .offset { IntOffset(clampedRect.left.roundToInt(), clampedRect.top.roundToInt()) }
                 .onSizeChanged { classWizMeasuredSize = it }
                 .heightIn(max = maxPanelHeightDp)
                 .registerChromeBounds(chromeBoundsRegistry, "classwiz_panel")
@@ -2955,6 +3128,7 @@ private fun EditorChromeOverlay(
                     modifier = calcContainerModifier,
                 )
             }
+            }
         }
     }
 }
@@ -2989,6 +3163,7 @@ private fun OfflineMathModelBanner(
         state.settings.autoMathSolverEnabled &&
         status != MathModelStatus.Ready &&
         !state.isMathBannerDismissedForSession &&
+        !state.isWritingLockActive &&
         chromeHolder.activeSurface == null &&
         chromeHolder.dockVisibility == DockVisibility.VISIBLE &&
         state.editingTextBox == null &&
@@ -3085,7 +3260,9 @@ private fun CompactPageHudPill(
 ) {
     val colors = LocalArchNoteColors.current
     ArchNoteGlassSurface(
-        modifier = modifier.height(34.dp),
+        modifier = modifier
+            .height(34.dp)
+            .tactilePress(scale = 0.94f),
         shape = RoundedCornerShape(ArchNoteRadius.radiusXl),
         surfaceColor = colors.surfacePopover.copy(alpha = 0.86f),
         elevation = 6.dp,
@@ -3284,12 +3461,30 @@ private fun DockDropZonePreview(
     accentColor: Color,
     modifier: Modifier = Modifier,
 ) {
+    val reducedMotion = LocalArchMotionConfig.current.isReducedMotion
     val isVertical = anchor == DockAnchor.LEFT || anchor == DockAnchor.RIGHT
     val shape = RoundedCornerShape(ArchNoteRadius.radiusXl)
-    val bgColor = if (isHighlighted) accentColor.copy(alpha = 0.24f) else Color(0x22808080)
-    val borderColor = if (isHighlighted) accentColor else Color(0x55808080)
+    val bgColor by animateColorAsState(
+        targetValue = if (isHighlighted) accentColor.copy(alpha = 0.26f) else Color(0x22808080),
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+        label = "dockZoneBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isHighlighted) accentColor else Color(0x55808080),
+        animationSpec = ArchMotion.effectsSmooth(reducedMotion),
+        label = "dockZoneBorder",
+    )
+    val zoneScale by animateFloatAsState(
+        targetValue = if (isHighlighted && !reducedMotion) 1.04f else 1f,
+        animationSpec = ArchMotion.spatialSnappy(reducedMotion),
+        label = "dockZoneScale",
+    )
     Box(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = zoneScale
+                scaleY = zoneScale
+            }
             .size(
                 width = if (isVertical) 56.dp else 280.dp,
                 height = if (isVertical) 240.dp else 56.dp,
@@ -3316,13 +3511,11 @@ private fun WritingLockUnlockPill(
     val xdpi = remember(context) { context.resources.displayMetrics.xdpi.takeIf { it > 0f } ?: 264f }
     val latestOnUnlock by androidx.compose.runtime.rememberUpdatedState(onUnlock)
 
-    Box(
+    ArchNoteGlassSurface(
         modifier = modifier
-            .size(36.dp)
-            .graphicsLayer { alpha = 0.45f }
-            .clip(CircleShape)
-            .background(colors.surfacePopover)
-            .border(1.dp, colors.outlineHairline, CircleShape)
+            .size(38.dp)
+            .graphicsLayer { alpha = 0.54f }
+            .tactilePress(scale = 0.90f)
             .semantics { contentDescription = "Unlock Writing Lock" }
             .pointerInput(xdpi) {
                 awaitPointerEventScope {
@@ -3377,14 +3570,19 @@ private fun WritingLockUnlockPill(
                     }
                 }
             },
-        contentAlignment = Alignment.Center,
+        shape = CircleShape,
+        surfaceColor = colors.surfacePopover,
+        elevation = 8.dp,
+        consumePointers = false,
     ) {
-        Icon(
-            imageVector = ArchNoteIcons.LockOpen,
-            contentDescription = "Unlock Writing Lock",
-            tint = colors.onSurface,
-            modifier = Modifier.size(18.dp),
-        )
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = ArchNoteIcons.LockOpen,
+                contentDescription = "Unlock Writing Lock",
+                tint = colors.onSurface,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 

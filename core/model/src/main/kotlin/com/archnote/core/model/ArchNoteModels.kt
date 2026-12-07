@@ -433,6 +433,12 @@ enum class AppThemeMode(val displayName: String) {
     LIGHT("Light"),
 }
 
+@Serializable
+enum class MotionAppearanceMode(val displayName: String) {
+    FULL("Full"),
+    REDUCED_MOTION("Reduced Motion"),
+}
+
 data class AppSettings(
     val handedness: Handedness = Handedness.RIGHT,
     val dockAnchor: DockAnchor = DockAnchor.BOTTOM,
@@ -458,6 +464,7 @@ data class AppSettings(
     val calculatorHapticFeedbackEnabled: Boolean = true,
     val triangleLabelOutputMode: TriangleLabelOutputMode = TriangleLabelOutputMode.ON_TRIANGLE,
     val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val motionAppearanceMode: MotionAppearanceMode = MotionAppearanceMode.FULL,
     val invertPdfInDarkMode: Boolean = true,
     val defaultPaperSize: PaperSize = PaperSize.A4,
     val defaultPaperOrientation: PaperOrientation = PaperOrientation.PORTRAIT,

@@ -558,6 +558,9 @@ class EditorViewModel @Inject constructor(
     private val _rulerState = mutableStateOf(RulerState())
     val rulerState: State<RulerState> = _rulerState
 
+    private val _scribbleEraseHapticTick = MutableStateFlow(0L)
+    val scribbleEraseHapticTick: StateFlow<Long> = _scribbleEraseHapticTick.asStateFlow()
+
     // Track last selected tool per mode (DESIGN_SYSTEM §8)
     private val lastToolByMode = mutableMapOf(
         WorkspaceMode.STUDY to ActiveTool.PEN_SLOT_0,
@@ -2884,6 +2887,7 @@ class EditorViewModel @Inject constructor(
         clearMathPreview()
         commitMutation(pageId, base, after)
         handleRemovedStrokesForMathLinks(pageId, hits)
+        _scribbleEraseHapticTick.update { it + 1L }
         return true
     }
 
@@ -2949,6 +2953,7 @@ class EditorViewModel @Inject constructor(
             pageRepository.flush()
             openPageAt(targetIdx)
         }
+        _scribbleEraseHapticTick.update { it + 1L }
         return true
     }
 
@@ -7045,11 +7050,22 @@ class EditorViewModel @Inject constructor(
         }
 
         if (animateDrawOn) {
+            val answerBounds = newInkStrokes
+                .map { s -> Rect2D(s.bounds.xMin, s.bounds.yMin, s.bounds.xMax, s.bounds.yMax) }
+                .reduceOrNull { acc, rect ->
+                    Rect2D(
+                        left = minOf(acc.left, rect.left),
+                        top = minOf(acc.top, rect.top),
+                        right = maxOf(acc.right, rect.right),
+                        bottom = maxOf(acc.bottom, rect.bottom),
+                    )
+                }
             _pageRenderState.update {
                 it.copy(
                     mathAnswerAnimation = RenderMathAnswerAnimation(
                         id = UuidV7.next(now + 1L),
                         orderedStrokeIds = newIds.toImmutableList(),
+                        bounds = answerBounds,
                     ),
                 )
             }

@@ -180,6 +180,7 @@ data class RenderHandleItem(
 data class RenderMathAnswerAnimation(
     val id: String,
     val orderedStrokeIds: ImmutableList<String>,
+    val bounds: Rect2D? = null,
 )
 
 @Immutable
@@ -354,6 +355,7 @@ fun DrawingSurface(
     twoFingerPanInEditMode: Boolean = true,
     isWritingLockActive: Boolean = false,
     allowTwoFingerPanInWritingLock: Boolean = false,
+    reducedMotion: Boolean = false,
     holdToShapeDelayMs: Int = 400,
     palmCooldownMs: Int = 500,
     stylusHoverPreviewEnabled: Boolean = true,
@@ -454,17 +456,44 @@ fun DrawingSurface(
     val highlightLightPaint = remember { Paint().apply { blendMode = BlendMode.Multiply } }
     val highlightDarkPaint = remember { Paint().apply { blendMode = BlendMode.Screen } }
     val mathPreviewLayerPaint = remember { Paint().apply { alpha = 0.45f } }
+    val mathGlowPaint = remember {
+        AndroidPaint().apply {
+            isAntiAlias = true
+            style = AndroidPaint.Style.FILL
+        }
+    }
+    val mathGlowRect = remember { android.graphics.RectF() }
     val mathDrawOnProgress = remember { Animatable(1f) }
+    val mathGlowPulse = remember { Animatable(0f) }
     val activeMathAnimId = mathAnswerPreview?.id ?: mathAnswerAnimation?.id
-    LaunchedEffect(activeMathAnimId) {
+    LaunchedEffect(activeMathAnimId, reducedMotion) {
         if (activeMathAnimId != null) {
-            mathDrawOnProgress.snapTo(0f)
-            mathDrawOnProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
-            )
+            if (reducedMotion) {
+                mathDrawOnProgress.snapTo(1f)
+                mathGlowPulse.snapTo(0f)
+            } else {
+                mathDrawOnProgress.snapTo(0f)
+                mathGlowPulse.snapTo(0f)
+                launch {
+                    mathDrawOnProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                    )
+                }
+                launch {
+                    mathGlowPulse.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    )
+                    mathGlowPulse.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+                    )
+                }
+            }
         } else {
             mathDrawOnProgress.snapTo(1f)
+            mathGlowPulse.snapTo(0f)
         }
     }
     val lassoPath = remember { Path() }
@@ -1273,10 +1302,32 @@ fun DrawingSurface(
                     }
 
                     val mathAnimProgress = mathDrawOnProgress.value
+                    val mathGlowAlpha = mathGlowPulse.value
                     val activeMathAnim = mathAnswerAnimation
                     if (!hasDragOffset && fgImages.isEmpty()) {
                         withSave {
                             concat(worldToScreenMatrix)
+                            // Soft teal/gold highlight pulse behind newly solved offline Math Notes answer
+                            val glowBounds = activeMathAnim?.bounds
+                            if (glowBounds != null && mathGlowAlpha > 0.005f) {
+                                val padX = 24f
+                                val padY = 16f
+                                mathGlowRect.set(
+                                    glowBounds.left - padX,
+                                    glowBounds.top - padY,
+                                    glowBounds.right + padX,
+                                    glowBounds.bottom + padY,
+                                )
+                                val peakAlpha = if (paperType == PaperType.SMART_DARK) 0.24f else 0.18f
+                                val baseGlowColor = if (mathAnimProgress < 0.55f) {
+                                    0x0014B8A6 // Soft engineering teal bloom
+                                } else {
+                                    0x00F59E0B // Warm gold settle shimmer
+                                }
+                                val a = ((mathGlowAlpha * peakAlpha).coerceIn(0f, 1f) * 255f).toInt()
+                                mathGlowPaint.color = (a shl 24) or baseGlowColor
+                                drawRoundRect(mathGlowRect, 22f, 22f, mathGlowPaint)
+                            }
                             strokes.fastForEach { item ->
                                 if (item.layer == InkLayer.INK &&
                                     item.maxX >= cullMinX && item.minX <= cullMaxX &&
@@ -1291,33 +1342,40 @@ fun DrawingSurface(
                                         val count = activeMathAnim!!.orderedStrokeIds.size.coerceAtLeast(1)
                                         val local = ((mathAnimProgress * count) - animIdx).coerceIn(0f, 1f)
                                         if (local > 0.001f) {
-                                            withSave {
-                                                if (local < 0.999f) {
-                                                    val pad = (item.strokeWidthUnits * 1.5f).coerceAtLeast(8f)
-                                                    val w = (item.maxX - item.minX).coerceAtLeast(1f)
-                                                    val h = (item.maxY - item.minY).coerceAtLeast(1f)
-                                                    if (h > w * 1.8f) {
-                                                        clipRect(
-                                                            item.minX - pad,
-                                                            item.minY - pad,
-                                                            item.maxX + pad,
-                                                            item.minY + h * local + pad,
-                                                        )
-                                                    } else {
-                                                        clipRect(
-                                                            item.minX - pad,
-                                                            item.minY - pad,
-                                                            item.minX + w * local + pad,
-                                                            item.maxY + pad,
-                                                        )
-                                                    }
+                                            val fadeAlpha = (mathAnimProgress * 255f).toInt().coerceIn(28, 255)
+                                            val pad = (item.strokeWidthUnits * 1.5f).coerceAtLeast(8f)
+                                            val saveLayerId = saveLayerAlpha(
+                                                item.minX - pad,
+                                                item.minY - pad,
+                                                item.maxX + pad,
+                                                item.maxY + pad,
+                                                fadeAlpha,
+                                            )
+                                            if (local < 0.999f) {
+                                                val w = (item.maxX - item.minX).coerceAtLeast(1f)
+                                                val h = (item.maxY - item.minY).coerceAtLeast(1f)
+                                                if (h > w * 1.8f) {
+                                                    clipRect(
+                                                        item.minX - pad,
+                                                        item.minY - pad,
+                                                        item.maxX + pad,
+                                                        item.minY + h * local + pad,
+                                                    )
+                                                } else {
+                                                    clipRect(
+                                                        item.minX - pad,
+                                                        item.minY - pad,
+                                                        item.minX + w * local + pad,
+                                                        item.maxY + pad,
+                                                    )
                                                 }
-                                                renderer.draw(
-                                                    canvas = this,
-                                                    stroke = item.displayStroke,
-                                                    strokeToScreenTransform = worldToScreenMatrix,
-                                                )
                                             }
+                                            renderer.draw(
+                                                canvas = this,
+                                                stroke = item.displayStroke,
+                                                strokeToScreenTransform = worldToScreenMatrix,
+                                            )
+                                            restoreToCount(saveLayerId)
                                         }
                                     } else if ((item.lineStyle == LineStyle.DASHED || item.lineStyle == LineStyle.DASH_DOT) &&
                                         item.dashPolyline != null && item.dashPolyline.size >= 2

@@ -43,6 +43,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.archnote.core.designsystem.ui.components.ArchGlassSurface
+import com.archnote.core.designsystem.ui.motion.glassPopoverEnterExit
 import com.archnote.core.model.PdfExportProgress
 import com.archnote.core.model.PdfImportPreview
 import com.archnote.core.model.PdfImportRequest
@@ -376,20 +382,30 @@ fun PdfExportProgressDialog(
         0f
     }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = {},
-        title = {
-            Text(
-                text = "Exporting Vector PDF",
-                style = ArchNoteTypography.titleMedium,
-                color = colors.onSurface,
-            )
-        },
-        text = {
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+    ) {
+        ArchGlassSurface(
+            modifier = Modifier
+                .widthIn(min = 320.dp, max = 440.dp)
+                .glassPopoverEnterExit(),
+            shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
+            surfaceColor = colors.surfacePopover,
+            elevation = 18.dp,
+            enableBackdropBlur = true,
+        ) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(ArchNoteSpacing.space4),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                Text(
+                    text = "Exporting Vector PDF",
+                    style = ArchNoteTypography.titleMedium,
+                    color = colors.onSurface,
+                )
                 if (progress.currentPage > 0) {
                     LinearProgressIndicator(
                         progress = { fraction },
@@ -404,9 +420,8 @@ fun PdfExportProgressDialog(
                     color = colors.onSurfaceVariant,
                 )
             }
-        },
-        confirmButton = {},
-    )
+        }
+    }
 }
 
 /**
@@ -419,48 +434,60 @@ fun PdfExportCompletedDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = LocalArchNoteColors.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "PDF Export Complete",
-                style = ArchNoteTypography.titleMedium,
-                color = colors.onSurface,
-            )
-        },
-        text = {
-            Text(
-                text = "Your notebook was exported as a crisp vector PDF with original slides and true light-paper colors preserved.",
-                style = ArchNoteTypography.bodyMedium,
-                color = colors.onSurfaceVariant,
-            )
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        shareExportedPdf(context, exportedUriString)
-                        onDismiss()
-                    },
+    Dialog(onDismissRequest = onDismiss) {
+        ArchGlassSurface(
+            modifier = Modifier
+                .widthIn(min = 320.dp, max = 460.dp)
+                .glassPopoverEnterExit(),
+            shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
+            surfaceColor = colors.surfacePopover,
+            elevation = 18.dp,
+            enableBackdropBlur = true,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(ArchNoteSpacing.space4),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "PDF Export Complete",
+                    style = ArchNoteTypography.titleMedium,
+                    color = colors.onSurface,
+                )
+                Text(
+                    text = "Your notebook was exported as a crisp vector PDF with original slides and true light-paper colors preserved.",
+                    style = ArchNoteTypography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Share")
-                }
-                Button(
-                    onClick = {
-                        openExportedPdf(context, exportedUriString)
-                        onDismiss()
-                    },
-                ) {
-                    Text("Open PDF")
+                    TextButton(onClick = onDismiss) {
+                        Text("Done")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            shareExportedPdf(context, exportedUriString)
+                            onDismiss()
+                        },
+                    ) {
+                        Text("Share")
+                    }
+                    Button(
+                        onClick = {
+                            openExportedPdf(context, exportedUriString)
+                            onDismiss()
+                        },
+                    ) {
+                        Text("Open PDF")
+                    }
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Done")
-            }
-        },
-    )
+        }
+    }
 }
 
 fun openExportedPdf(context: Context, uriString: String) {
