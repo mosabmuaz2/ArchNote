@@ -836,6 +836,7 @@ private fun EditorCanvasLayer(
         shapeToolKind = chromeState.shapeToolKind,
         shapeFillEnabled = chromeState.shapeFillEnabled,
         snapToShapesEnabled = chromeState.snapToShapesEnabled,
+        holdToSnapEnabled = chromeState.settings.holdToShapeEnabled,
         existingShapesForSnap = pageState.existingShapesForSnap,
         scrollingDirection = pageState.scrollingDirection,
         verticalStackLayout = pageState.verticalStackLayout,

@@ -43,6 +43,26 @@ class MathEquationLinkManager {
     fun linksForPage(pageId: String): List<MathEquationLink> =
         linksByPage[pageId]?.toList().orEmpty()
 
+    /**
+     * Returns ALL stroke IDs belonging to already-solved equations on [pageId]
+     * (expression strokes + `=` strokes + synthesized answer strokes), optionally excluding
+     * [exceptGroupId] when re-evaluating a single edited equation in place.
+     */
+    fun solvedStrokeIdsForPage(
+        pageId: String,
+        exceptGroupId: String? = null,
+    ): Set<String> {
+        val list = linksByPage[pageId] ?: return emptySet()
+        val result = HashSet<String>()
+        for (link in list) {
+            if (exceptGroupId != null && link.groupId == exceptGroupId) continue
+            result.addAll(link.equalsStrokeIds)
+            result.addAll(link.expressionStrokeIds)
+            result.addAll(link.answerStrokeIds)
+        }
+        return result
+    }
+
     fun clearPage(pageId: String) {
         linksByPage.remove(pageId)
     }
@@ -124,17 +144,23 @@ class MathEquationLinkManager {
         for (link in list) {
             if (!link.equalsStrokeIds.all { it in allStrokeIds }) continue
             val eqBounds = link.equalsBounds
-            val eqHeight = eqBounds.height.coerceAtLeast(24f)
-            val verticalBand = max(eqHeight * 2.6f, 125f)
-            val leftReach = minOf(link.expressionBounds.left, eqBounds.left) - max(eqHeight * 4.0f, 220f)
+            val eqHeight = eqBounds.height.coerceAtLeast(8f)
+            val lineHeight = link.expressionBounds.height
+                .takeIf { it > 0f }
+                ?.coerceIn(25f, 160f)
+                ?: (eqHeight * 3.5f).coerceIn(25f, 160f)
+            // Strict single-line vertical corridor so writing a new equation below NEVER hijacks this link
+            val verticalBand = lineHeight * 1.15f
+            val leftReach = minOf(link.expressionBounds.left, eqBounds.left) - lineHeight * 1.8f
+            val rightLimit = eqBounds.left + max(eqBounds.width * 0.25f, 4f)
 
             for (ns in newStrokes) {
                 if (ns.id in link.answerStrokeIds || ns.id in link.equalsStrokeIds) continue
-                val isLeftOfEquals = ns.bounds.centerX < eqBounds.left + 12f && ns.bounds.right >= leftReach
+                // Never treat huge diagram/separator strokes as equation edits
+                if (ns.bounds.height > lineHeight * 3.2f || ns.bounds.width > lineHeight * 8.0f) continue
+                val isLeftOfEquals = ns.bounds.centerX < rightLimit && ns.bounds.right >= leftReach
                 val distY = abs(ns.bounds.centerY - eqBounds.centerY)
-                val overlapsBand = ns.bounds.bottom >= eqBounds.centerY - verticalBand &&
-                    ns.bounds.top <= eqBounds.centerY + verticalBand
-                if (isLeftOfEquals && (distY <= verticalBand || overlapsBand)) {
+                if (isLeftOfEquals && distY <= verticalBand) {
                     if (distY < bestDistY) {
                         bestDistY = distY
                         bestLink = link

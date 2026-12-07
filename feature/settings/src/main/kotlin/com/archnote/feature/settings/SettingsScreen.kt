@@ -129,6 +129,10 @@ class SettingsViewModel @Inject constructor(
         settingsRepository.setScribbleToErase(enabled)
     }
 
+    fun setHoldToShapeEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setHoldToShapeEnabled(enabled)
+    }
+
     fun setMultiFingerTapUndoRedoEnabled(enabled: Boolean) = viewModelScope.launch {
         settingsRepository.setMultiFingerTapUndoRedoEnabled(enabled)
     }
@@ -404,6 +408,30 @@ fun SettingsScreen(
                     Switch(
                         checked = state.scribbleToEraseEnabled,
                         onCheckedChange = viewModel::setScribbleToErase,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hold-to-Shape Auto-Snap",
+                            style = ArchNoteTypography.bodyLarge,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = "Hold stylus still at the end of a larger stroke to snap lines, circles, triangles, and rectangles. Ignores tiny writing strokes.",
+                            style = ArchNoteTypography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.size(12.dp))
+                    Switch(
+                        checked = state.holdToShapeEnabled,
+                        onCheckedChange = viewModel::setHoldToShapeEnabled,
                     )
                 }
 

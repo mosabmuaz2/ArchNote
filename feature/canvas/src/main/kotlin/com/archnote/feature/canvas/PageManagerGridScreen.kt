@@ -79,6 +79,7 @@ import com.archnote.core.designsystem.ArchNoteIcons
 import com.archnote.core.designsystem.ArchNoteTypography
 import com.archnote.core.designsystem.LocalArchNoteColors
 import com.archnote.core.designsystem.PaperPalettes
+import com.archnote.core.designsystem.PaperTemplatePreviewGrid
 import com.archnote.core.ink.AppTextureBitmapStore
 import com.archnote.core.ink.ImageBitmapCache
 import com.archnote.core.ink.MathFormulaCardRenderer
@@ -386,6 +387,7 @@ fun PageManagerGridScreen(
         }
         BulkAddPagesDialog(
             defaultTemplate = activePage?.template ?: notebook?.defaultTemplate ?: TemplateType.GRID_5MM,
+            paperType = activePage?.paperOverride ?: notebook?.paperType ?: PaperType.WARM_IVORY,
             defaultPaperSize = activeSize,
             defaultOrientation = activeOrient,
             defaultLineSpacingMm = notebook?.defaultLineSpacingMm ?: PaperSpacingConfig.DEFAULT_RULED_MM,
@@ -933,6 +935,7 @@ private fun BatchActionButton(
 @Composable
 private fun BulkAddPagesDialog(
     defaultTemplate: TemplateType,
+    paperType: PaperType,
     defaultPaperSize: PaperSize,
     defaultOrientation: PaperOrientation,
     defaultLineSpacingMm: Float,
@@ -1037,21 +1040,18 @@ private fun BulkAddPagesDialog(
                 }
 
                 Text("Template", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TemplateType.entries.forEach { tpl ->
-                        val active = template == tpl
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) colors.primaryContainer else colors.desk.copy(alpha = 0.55f))
-                                .border(1.dp, if (active) colors.primary else colors.outlineHairline, RoundedCornerShape(8.dp))
-                                .clickable { template = tpl }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text(tpl.displayName, style = ArchNoteTypography.labelSmall, color = if (active) colors.onPrimaryContainer else colors.onSurface)
-                        }
-                    }
-                }
+                PaperTemplatePreviewGrid(
+                    templates = TemplateType.entries,
+                    selectedTemplate = template,
+                    paperType = paperType,
+                    paperSize = paperSize,
+                    orientation = orientation,
+                    lineSpacingMm = defaultLineSpacingMm,
+                    gridSpacingMm = defaultGridSpacingMm,
+                    columns = 4,
+                    previewBoxHeight = 72.dp,
+                    onSelectTemplate = { template = it },
+                )
             }
         },
         confirmButton = {

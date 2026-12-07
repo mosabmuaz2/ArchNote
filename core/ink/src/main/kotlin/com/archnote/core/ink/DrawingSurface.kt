@@ -306,6 +306,7 @@ fun DrawingSurface(
     shapeToolKind: ShapeToolKind = ShapeToolKind.FREEFORM,
     shapeFillEnabled: Boolean = false,
     snapToShapesEnabled: Boolean = true,
+    holdToSnapEnabled: Boolean = true,
     existingShapesForSnap: List<ShapeState> = emptyList(),
     scrollingDirection: ScrollingDirection = ScrollingDirection.HORIZONTAL,
     verticalStackLayout: VerticalStackLayout? = null,
@@ -509,9 +510,15 @@ fun DrawingSurface(
     val eraserCursorScreen = remember { mutableStateOf<Offset?>(null) }
 
     val xdpi = remember(context) { context.resources.displayMetrics.xdpi.takeIf { it > 0f } ?: 264f }
-    // Hold-to-snap dwell radius: 6 dp (Phase 2A)
+    // Hold-to-snap dwell radius: 1.2 mm movement threshold, deliberate >= 480 ms pause
     val routerState = remember(xdpi, density.density) {
-        InputRouterState(xdpi = xdpi, holdRadiusPx = 6f * density.density, density = density.density)
+        val radiusPx = (1.2f * xdpi / 25.4f).coerceIn(3f * density.density, 8f * density.density)
+        InputRouterState(
+            xdpi = xdpi,
+            holdRadiusPx = radiusPx,
+            holdMs = InputRouterState.HOLD_TO_SNAP_MS,
+            density = density.density,
+        )
     }
     val view = LocalView.current
 
@@ -545,6 +552,7 @@ fun DrawingSurface(
     val latestShapeToolKind by rememberUpdatedState(shapeToolKind)
     val latestShapeFillEnabled by rememberUpdatedState(shapeFillEnabled)
     val latestSnapToShapesEnabled by rememberUpdatedState(snapToShapesEnabled)
+    val latestHoldToSnapEnabled by rememberUpdatedState(holdToSnapEnabled)
     val latestExistingShapesForSnap by rememberUpdatedState(existingShapesForSnap)
     val latestScrollingDirection by rememberUpdatedState(scrollingDirection)
     val latestVerticalLayout by rememberUpdatedState(verticalStackLayout)
@@ -2153,6 +2161,7 @@ fun DrawingSurface(
                         isShapesTool = { latestIsShapesTool },
                         getShapeToolKind = { latestShapeToolKind },
                         isSnapToShapesEnabled = { latestSnapToShapesEnabled },
+                        isHoldToSnapEnabled = { latestHoldToSnapEnabled },
                         getExistingShapesForSnap = { latestExistingShapesForSnap },
                         onLaserDown = { pos ->
                             laserPointerState.onDown(pos, latestLaserMode, System.currentTimeMillis())

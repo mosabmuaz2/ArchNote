@@ -59,6 +59,7 @@ import com.archnote.core.designsystem.ArchNoteSpacing
 import com.archnote.core.designsystem.ArchNoteTypography
 import com.archnote.core.designsystem.LocalArchNoteColors
 import com.archnote.core.designsystem.PaperPalettes
+import com.archnote.core.designsystem.PaperTemplatePreviewGrid
 import com.archnote.core.ink.AppTextureBitmapStore
 import com.archnote.core.ink.BrushPreviewStroke
 import com.archnote.core.ink.BrushRegistry
@@ -506,8 +507,8 @@ fun PaperAndTemplatePopover(
 
     ArchNoteGlassSurface(
         modifier = modifier
-            .widthIn(min = 320.dp, max = 388.dp)
-            .heightIn(max = 560.dp),
+            .widthIn(min = 340.dp, max = 420.dp)
+            .heightIn(max = 580.dp),
         shape = RoundedCornerShape(ArchNoteRadius.radiusLg),
         surfaceColor = colors.surfacePopover,
     ) {
@@ -740,6 +741,18 @@ fun PaperAndTemplatePopover(
                 }
             }
 
+            val currentFamily = PaperSpacingConfig.familyFor(currentTemplate)
+            val previewLineSpacingMm = if (currentFamily == TemplateSpacingFamily.RULED && currentSpacingMm > 0f) {
+                currentSpacingMm
+            } else {
+                PaperSpacingConfig.DEFAULT_RULED_MM
+            }
+            val previewGridSpacingMm = if (currentFamily == TemplateSpacingFamily.GRID && currentSpacingMm > 0f) {
+                currentSpacingMm
+            } else {
+                PaperSpacingConfig.DEFAULT_GRID_MM
+            }
+
             Text("Basic Templates", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
             val basicTemplates = listOf(
                 TemplateType.BLANK,
@@ -747,32 +760,32 @@ fun PaperAndTemplatePopover(
                 TemplateType.DOT_5MM,
                 TemplateType.LINED_8MM,
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                basicTemplates.forEach { tpl ->
-                    CompactChip(
-                        label = tpl.displayName,
-                        selected = tpl == currentTemplate,
-                        onClick = {
-                            val nextSpacing = if (PaperSpacingConfig.familyFor(tpl) == PaperSpacingConfig.familyFor(currentTemplate)) {
-                                currentSpacingMm.takeIf { it > 0f }
-                            } else {
-                                PaperSpacingConfig.defaultSpacingMm(tpl).takeIf { it > 0f }
-                            }
-                            onApplyPaperConfig(
-                                currentPaperSize,
-                                currentOrientation,
-                                tpl,
-                                currentPaper,
-                                nextSpacing,
-                                applyScope,
-                            )
-                        },
+            PaperTemplatePreviewGrid(
+                templates = basicTemplates,
+                selectedTemplate = currentTemplate,
+                paperType = currentPaper,
+                paperSize = currentPaperSize,
+                orientation = currentOrientation,
+                lineSpacingMm = previewLineSpacingMm,
+                gridSpacingMm = previewGridSpacingMm,
+                columns = 4,
+                previewBoxHeight = 76.dp,
+                onSelectTemplate = { tpl ->
+                    val nextSpacing = if (PaperSpacingConfig.familyFor(tpl) == currentFamily) {
+                        currentSpacingMm.takeIf { it > 0f }
+                    } else {
+                        PaperSpacingConfig.defaultSpacingMm(tpl).takeIf { it > 0f }
+                    }
+                    onApplyPaperConfig(
+                        currentPaperSize,
+                        currentOrientation,
+                        tpl,
+                        currentPaper,
+                        nextSpacing,
+                        applyScope,
                     )
-                }
-            }
+                },
+            )
 
             Text("Academic & Engineering", style = ArchNoteTypography.labelMedium, color = colors.onSurfaceVariant)
             val academicAndEngineeringTemplates = listOf(
@@ -781,32 +794,32 @@ fun PaperAndTemplatePopover(
                 TemplateType.MILLIMETER,
                 TemplateType.ISOMETRIC_30,
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                academicAndEngineeringTemplates.forEach { tpl ->
-                    CompactChip(
-                        label = tpl.displayName,
-                        selected = tpl == currentTemplate,
-                        onClick = {
-                            val nextSpacing = if (PaperSpacingConfig.familyFor(tpl) == PaperSpacingConfig.familyFor(currentTemplate)) {
-                                currentSpacingMm.takeIf { it > 0f }
-                            } else {
-                                PaperSpacingConfig.defaultSpacingMm(tpl).takeIf { it > 0f }
-                            }
-                            onApplyPaperConfig(
-                                currentPaperSize,
-                                currentOrientation,
-                                tpl,
-                                currentPaper,
-                                nextSpacing,
-                                applyScope,
-                            )
-                        },
+            PaperTemplatePreviewGrid(
+                templates = academicAndEngineeringTemplates,
+                selectedTemplate = currentTemplate,
+                paperType = currentPaper,
+                paperSize = currentPaperSize,
+                orientation = currentOrientation,
+                lineSpacingMm = previewLineSpacingMm,
+                gridSpacingMm = previewGridSpacingMm,
+                columns = 4,
+                previewBoxHeight = 76.dp,
+                onSelectTemplate = { tpl ->
+                    val nextSpacing = if (PaperSpacingConfig.familyFor(tpl) == currentFamily) {
+                        currentSpacingMm.takeIf { it > 0f }
+                    } else {
+                        PaperSpacingConfig.defaultSpacingMm(tpl).takeIf { it > 0f }
+                    }
+                    onApplyPaperConfig(
+                        currentPaperSize,
+                        currentOrientation,
+                        tpl,
+                        currentPaper,
+                        nextSpacing,
+                        applyScope,
                     )
-                }
-            }
+                },
+            )
 
             val spacingFamily = PaperSpacingConfig.familyFor(currentTemplate)
             if (spacingFamily != TemplateSpacingFamily.NONE) {

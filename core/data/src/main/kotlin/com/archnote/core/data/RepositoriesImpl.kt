@@ -839,6 +839,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val PINNED_LASER_TO_DOCK = booleanPreferencesKey("pinned_laser_to_dock")
         val PINNED_SHAPES_TO_DOCK = booleanPreferencesKey("pinned_shapes_to_dock")
         val ALIGN_OBJECTS_ENABLED = booleanPreferencesKey("align_objects_enabled")
+        val HOLD_TO_SHAPE_ENABLED = booleanPreferencesKey("hold_to_shape_enabled")
         val AUTO_HIDE_TOP_BAR_ON_STYLUS = booleanPreferencesKey("auto_hide_top_bar_on_stylus")
         val TOOLBAR_CUSTOMIZATION_JSON = stringPreferencesKey("toolbar_customization_json")
     }
@@ -853,6 +854,7 @@ class SettingsRepositoryImpl @Inject constructor(
             pressureSensitivity = enumOrDefault(prefs[Keys.PRESSURE_SENSITIVITY], PressureSensitivity.NATURAL),
             strokeStabilization = (prefs[Keys.STROKE_STABILIZATION] ?: 35).coerceIn(0, 100),
             scribbleToEraseEnabled = prefs[Keys.SCRIBBLE_TO_ERASE] ?: true,
+            holdToShapeEnabled = prefs[Keys.HOLD_TO_SHAPE_ENABLED] ?: true,
             multiFingerTapUndoRedoEnabled = prefs[Keys.MULTI_FINGER_TAP_UNDO_REDO] ?: true,
             twoFingerPanInEditMode = prefs[Keys.TWO_FINGER_PAN_IN_EDIT_MODE] ?: true,
             allowTwoFingerPanInWritingLock = prefs[Keys.ALLOW_TWO_FINGER_PAN_IN_WRITING_LOCK] ?: false,
@@ -905,6 +907,10 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setScribbleToErase(enabled: Boolean) {
         context.archNoteDataStore.edit { it[Keys.SCRIBBLE_TO_ERASE] = enabled }
+    }
+
+    override suspend fun setHoldToShapeEnabled(enabled: Boolean) {
+        context.archNoteDataStore.edit { it[Keys.HOLD_TO_SHAPE_ENABLED] = enabled }
     }
 
     override suspend fun setMultiFingerTapUndoRedoEnabled(enabled: Boolean) {

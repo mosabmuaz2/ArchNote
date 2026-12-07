@@ -77,9 +77,14 @@ class InputRouterState(
         stylusCooldownMs = stylusGraceWindowMs,
     )
     // Hold-to-snap (PROJECT_SPEC Phase 2): never consumes events; observes the pen path while ink falls through.
+    private val minHoldScreenDiagPx = MIN_HOLD_SCREEN_DIAG_DP * density
     private val holdTracker = HoldDwellTracker(holdRadiusPx, holdMs)
     private val shapeRecognizer = ShapeRecognizer()
     private val holdPoints = ArrayList<Point2D>()
+    private var holdScreenMinX = Float.POSITIVE_INFINITY
+    private var holdScreenMaxX = Float.NEGATIVE_INFINITY
+    private var holdScreenMinY = Float.POSITIVE_INFINITY
+    private var holdScreenMaxY = Float.NEGATIVE_INFINITY
     private var holdActive = false
     private var snapShape: RecognizedShape? = null
 
@@ -112,6 +117,11 @@ class InputRouterState(
 
     private fun trySnap(callbacks: Callbacks) {
         if (!callbacks.isHoldToSnapEnabled()) return
+        val screenDiag = hypot(
+            (holdScreenMaxX - holdScreenMinX).toDouble(),
+            (holdScreenMaxY - holdScreenMinY).toDouble(),
+        ).toFloat()
+        if (!screenDiag.isFinite() || screenDiag < minHoldScreenDiagPx) return
         val rawShape = shapeRecognizer.recognize(holdPoints) ?: return
         val result = if (callbacks.isSnapToShapesEnabled()) {
             ShapeToolEngine.snapShapeToNeighbors(rawShape, callbacks.getExistingShapesForSnap())
@@ -149,6 +159,10 @@ class InputRouterState(
     private fun beginHold(world: Point2D, position: Offset, nowMs: Long) {
         holdPoints.clear()
         holdPoints.add(world)
+        holdScreenMinX = position.x
+        holdScreenMaxX = position.x
+        holdScreenMinY = position.y
+        holdScreenMaxY = position.y
         snapShape = null
         committedSnap = null
         suppressNextFinishedWetStroke = false
@@ -159,12 +173,22 @@ class InputRouterState(
     private fun continueHold(change: PointerInputChange, nowMs: Long, callbacks: Callbacks) {
         if (!holdActive) return
         for (h in change.historical) {
-            if (holdPoints.size < MAX_HOLD_POINTS) holdPoints.add(callbacks.screenToWorld(h.position))
+            val hp = h.position
+            if (hp.x < holdScreenMinX) holdScreenMinX = hp.x
+            if (hp.x > holdScreenMaxX) holdScreenMaxX = hp.x
+            if (hp.y < holdScreenMinY) holdScreenMinY = hp.y
+            if (hp.y > holdScreenMaxY) holdScreenMaxY = hp.y
+            if (holdPoints.size < MAX_HOLD_POINTS) holdPoints.add(callbacks.screenToWorld(hp))
         }
-        val world = callbacks.screenToWorld(change.position)
+        val pos = change.position
+        if (pos.x < holdScreenMinX) holdScreenMinX = pos.x
+        if (pos.x > holdScreenMaxX) holdScreenMaxX = pos.x
+        if (pos.y < holdScreenMinY) holdScreenMinY = pos.y
+        if (pos.y > holdScreenMaxY) holdScreenMaxY = pos.y
+        val world = callbacks.screenToWorld(pos)
         if (holdPoints.size < MAX_HOLD_POINTS) holdPoints.add(world)
         if (snapShape == null) {
-            holdTracker.move(change.position.x, change.position.y, nowMs)
+            holdTracker.move(pos.x, pos.y, nowMs)
             if (holdTracker.poll(nowMs)) trySnap(callbacks)
         } else {
             adjustSnappedEndpoint(world, callbacks)
@@ -1337,7 +1361,8 @@ class InputRouterState(
         const val TAP_MAX_DURATION_MS = 250L
         const val DOUBLE_TAP_WINDOW_MS = 320L
         const val PINCH_LIFT_GUARD_MS = 120L
-        const val HOLD_TO_SNAP_MS = 400L
+        const val HOLD_TO_SNAP_MS = 480L
+        const val MIN_HOLD_SCREEN_DIAG_DP = 36f
         private const val MAX_HOLD_POINTS = 6000
     }
 }

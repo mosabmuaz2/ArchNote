@@ -47,6 +47,13 @@ data class TimedInkStroke(
     val points: List<TimedInkPoint>,
 )
 
+data class NormalizedInkCluster(
+    val strokes: List<TimedInkStroke>,
+    val writingAreaWidth: Float,
+    val writingAreaHeight: Float,
+    val scaleFactor: Float,
+)
+
 sealed interface MathRecognitionOutcome {
     data class Success(val result: MathEvalResult) : MathRecognitionOutcome
     data object ModelNotDownloaded : MathRecognitionOutcome
@@ -79,10 +86,27 @@ class OfflineMathEngine @Inject constructor(
         RemoteModelManager.getInstance()
     }
 
-    private val recognizer: DigitalInkRecognizer by lazy {
-        DigitalInkRecognition.getClient(
-            DigitalInkRecognizerOptions.builder(model).build(),
-        )
+    private val recognizerLock = Any()
+
+    @Volatile
+    private var recognizerInstance: DigitalInkRecognizer? = null
+
+    private fun getOrCreateRecognizer(): DigitalInkRecognizer {
+        recognizerInstance?.let { return it }
+        return synchronized(recognizerLock) {
+            recognizerInstance ?: DigitalInkRecognition.getClient(
+                DigitalInkRecognizerOptions.builder(model).build(),
+            ).also { recognizerInstance = it }
+        }
+    }
+
+    private fun resetRecognizer() {
+        val stale = synchronized(recognizerLock) {
+            val prev = recognizerInstance
+            recognizerInstance = null
+            prev
+        }
+        runCatching { stale?.close() }
     }
 
     private val downloadMutex = Mutex()
@@ -130,6 +154,7 @@ class OfflineMathEngine @Inject constructor(
                 }
             }
             _modelStatus.value = if (result.isSuccess) {
+                resetRecognizer()
                 MathModelStatus.Ready
             } else {
                 MathModelStatus.Error("Download failed — check Wi-Fi and try again")
@@ -201,9 +226,10 @@ class OfflineMathEngine @Inject constructor(
             }
 
             withContext(ioDispatcher) {
-                val has2D = Math2DLayoutParser.has2DStructure(strokes)
+                val normalized = normalizeStrokesForMlKit(strokes)?.strokes ?: strokes
+                val has2D = Math2DLayoutParser.has2DStructure(normalized)
                 if (has2D) {
-                    val spatialCandidates = Math2DLayoutParser.parseToExpressionCandidates(strokes) { cluster ->
+                    val spatialCandidates = Math2DLayoutParser.parseToExpressionCandidates(normalized) { cluster ->
                         recognizeClusterWithMlKit(cluster)
                     }
                     if (spatialCandidates.isNotEmpty()) {
@@ -218,7 +244,7 @@ class OfflineMathEngine @Inject constructor(
                     }
                 }
 
-                val candidates = recognizeClusterWithMlKit(strokes)
+                val candidates = recognizeClusterWithMlKit(normalized)
                 if (candidates.isEmpty()) return@withContext MathRecognitionOutcome.NoValidExpression
                 evaluateRecognizedCandidates(
                     candidates = candidates,
@@ -257,15 +283,14 @@ class OfflineMathEngine @Inject constructor(
                         lineKey in (scannedAssignmentKeysByPage[pageId] ?: emptySet())
                     }
                     if (alreadyScanned || lineStrokes.isEmpty()) continue
-                    val lineInk = buildInkAndContext(lineStrokes) ?: continue
-                    val lineRecog = runCatching {
-                        recognizer.recognize(lineInk.first, lineInk.second).awaitTask()
-                    }.getOrNull()
-                    if (lineRecog != null) {
+                    val lineCandidates = runCatching {
+                        recognizeClusterWithMlKit(lineStrokes)
+                    }.getOrDefault(emptyList())
+                    if (lineCandidates.isNotEmpty()) {
                         runCatching {
                             evaluator.evaluateCandidatesForPage(
                                 pageId = pageId,
-                                candidates = lineRecog.candidates.map { it.text },
+                                candidates = lineCandidates,
                                 registry = variableRegistry,
                                 angleMode = angleMode,
                                 requireOperator = false,
@@ -278,9 +303,10 @@ class OfflineMathEngine @Inject constructor(
                     }
                 }
 
-                val has2D = Math2DLayoutParser.has2DStructure(strokes)
+                val normalized = normalizeStrokesForMlKit(strokes)?.strokes ?: strokes
+                val has2D = Math2DLayoutParser.has2DStructure(normalized)
                 if (has2D) {
-                    val spatialCandidates = Math2DLayoutParser.parseToExpressionCandidates(strokes) { cluster ->
+                    val spatialCandidates = Math2DLayoutParser.parseToExpressionCandidates(normalized) { cluster ->
                         recognizeClusterWithMlKit(cluster)
                     }
                     if (spatialCandidates.isNotEmpty()) {
@@ -296,7 +322,7 @@ class OfflineMathEngine @Inject constructor(
                     }
                 }
 
-                val candidates = recognizeClusterWithMlKit(strokes)
+                val candidates = recognizeClusterWithMlKit(normalized)
                 if (candidates.isEmpty()) return@withContext MathRecognitionOutcome.NoValidExpression
                 evaluateRecognizedCandidatesForPage(
                     pageId = pageId,
@@ -360,12 +386,76 @@ class OfflineMathEngine @Inject constructor(
     private suspend fun recognizeClusterWithMlKit(cluster: List<TimedInkStroke>): List<String> {
         val inkAndContext = buildInkAndContext(cluster) ?: return emptyList()
         val (ink, recognitionContext) = inkAndContext
-        val recognitionResult = recognizer.recognize(ink, recognitionContext).awaitTask()
-        return recognitionResult.candidates.map { it.text }
+        return try {
+            val recognitionResult = getOrCreateRecognizer().recognize(ink, recognitionContext).awaitTask()
+            recognitionResult.candidates.map { it.text }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (firstErr: Throwable) {
+            // Auto-recover if the ML Kit client was closed or the model just finished downloading mid-session
+            safeLogError("ML Kit recognize attempt 1 failed — re-initializing recognizer", firstErr)
+            resetRecognizer()
+            refreshModelStatus()
+            if (_modelStatus.value != MathModelStatus.Ready) {
+                return emptyList()
+            }
+            val retryResult = getOrCreateRecognizer().recognize(ink, recognitionContext).awaitTask()
+            retryResult.candidates.map { it.text }
+        }
     }
 
     internal fun buildInkAndContext(strokes: List<TimedInkStroke>): Pair<Ink, RecognitionContext>? {
         return try {
+            val normalized = normalizeStrokesForMlKit(strokes) ?: return null
+            val inkBuilder = Ink.builder()
+            var addedStrokes = 0
+            for (stroke in normalized.strokes) {
+                if (stroke.points.isEmpty()) continue
+                val strokeBuilder = Ink.Stroke.builder()
+                var addedPoints = 0
+                for (pt in stroke.points) {
+                    strokeBuilder.addPoint(Ink.Point.create(pt.x, pt.y, pt.timestampMs))
+                    addedPoints++
+                }
+                if (addedPoints > 0) {
+                    inkBuilder.addStroke(strokeBuilder.build())
+                    addedStrokes++
+                }
+            }
+            if (addedStrokes == 0) return null
+
+            // ML Kit DigitalInkRecognition 19.0.0 requires preContext to be set explicitly.
+            val context = RecognitionContext.builder()
+                .setPreContext("")
+                .setWritingArea(WritingArea(normalized.writingAreaWidth, normalized.writingAreaHeight))
+                .build()
+            inkBuilder.build() to context
+        } catch (t: Throwable) {
+            safeLogError("buildInkAndContext failed", t)
+            null
+        }
+    }
+
+    private fun safeLogError(message: String, t: Throwable) {
+        runCatching { Log.e(TAG, message, t) }
+    }
+
+    companion object {
+        private const val TAG = "OfflineMathEngine"
+        const val NORMALIZED_TARGET_HEIGHT_PX: Float = 120f
+        const val NORMALIZED_PADDING_PX: Float = 10f
+
+        /**
+         * Translates the stroke cluster's bounding box to ([paddingPx], [paddingPx]) and uniformly
+         * scales it so its height is normalized to [targetHeightPx] (preserving exact aspect ratio
+         * and monotonic timestamps). Guarantees tiny zoomed-in handwriting recognizes identically
+         * to normal or large handwriting.
+         */
+        fun normalizeStrokesForMlKit(
+            strokes: List<TimedInkStroke>,
+            targetHeightPx: Float = NORMALIZED_TARGET_HEIGHT_PX,
+            paddingPx: Float = NORMALIZED_PADDING_PX,
+        ): NormalizedInkCluster? {
             var minX = Float.POSITIVE_INFINITY
             var minY = Float.POSITIVE_INFINITY
             var maxX = Float.NEGATIVE_INFINITY
@@ -384,53 +474,43 @@ class OfflineMathEngine @Inject constructor(
             }
             if (pointCount == 0 || !minX.isFinite() || !minY.isFinite()) return null
 
-            val inkBuilder = Ink.builder()
-            var addedStrokes = 0
+            val rawW = (maxX - minX).coerceAtLeast(0f)
+            val rawH = (maxY - minY).coerceAtLeast(0f)
+            val effectiveHeight = maxOf(rawH, rawW * 0.18f, 1f)
+            val scale = (targetHeightPx / effectiveHeight).coerceIn(0.05f, 25f)
+
+            val outStrokes = ArrayList<TimedInkStroke>(strokes.size)
             var lastTimestampMs = 0L
             for (stroke in strokes) {
                 if (stroke.points.isEmpty()) continue
-                val strokeBuilder = Ink.Stroke.builder()
-                var addedPoints = 0
+                val pts = ArrayList<TimedInkPoint>(stroke.points.size)
                 for (pt in stroke.points) {
                     if (!pt.x.isFinite() || !pt.y.isFinite()) continue
                     val ts = maxOf(pt.timestampMs, lastTimestampMs)
                     lastTimestampMs = ts
-                    strokeBuilder.addPoint(
-                        Ink.Point.create(
-                            pt.x - minX,
-                            pt.y - minY,
-                            ts,
+                    pts.add(
+                        TimedInkPoint(
+                            x = paddingPx + (pt.x - minX) * scale,
+                            y = paddingPx + (pt.y - minY) * scale,
+                            timestampMs = ts,
                         ),
                     )
-                    addedPoints++
                 }
-                if (addedPoints > 0) {
-                    inkBuilder.addStroke(strokeBuilder.build())
-                    addedStrokes++
+                if (pts.isNotEmpty()) {
+                    outStrokes.add(TimedInkStroke(pts))
                 }
             }
-            if (addedStrokes == 0) return null
+            if (outStrokes.isEmpty()) return null
 
-            val width = (maxX - minX).takeIf { it.isFinite() }?.coerceAtLeast(10f) ?: 10f
-            val height = (maxY - minY).takeIf { it.isFinite() }?.coerceAtLeast(10f) ?: 10f
-            // ML Kit DigitalInkRecognition 19.0.0 requires preContext to be set explicitly.
-            val context = RecognitionContext.builder()
-                .setPreContext("")
-                .setWritingArea(WritingArea(width, height))
-                .build()
-            inkBuilder.build() to context
-        } catch (t: Throwable) {
-            safeLogError("buildInkAndContext failed", t)
-            null
+            val areaW = (rawW * scale + 2f * paddingPx).coerceAtLeast(40f)
+            val areaH = (rawH * scale + 2f * paddingPx).coerceAtLeast(40f)
+            return NormalizedInkCluster(
+                strokes = outStrokes,
+                writingAreaWidth = areaW,
+                writingAreaHeight = areaH,
+                scaleFactor = scale,
+            )
         }
-    }
-
-    private fun safeLogError(message: String, t: Throwable) {
-        runCatching { Log.e(TAG, message, t) }
-    }
-
-    companion object {
-        private const val TAG = "OfflineMathEngine"
     }
 }
 

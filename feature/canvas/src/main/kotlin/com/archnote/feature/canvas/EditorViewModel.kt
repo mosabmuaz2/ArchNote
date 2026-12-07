@@ -192,7 +192,11 @@ import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.collections.immutable.toPersistentList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -562,6 +566,7 @@ class EditorViewModel @Inject constructor(
     private var penSlotsJob: Job? = null
     private var pendingPageInsertJob: Job? = null
     private var autoMathJob: Job? = null
+    private val mathPipelineScope = CoroutineScope(SupervisorJob() + defaultDispatcher)
     private val mathEquationLinks = MathEquationLinkManager()
     private var pendingMathPreview: PendingMathPreviewData? = null
     private val slotWriteMutex = Mutex()
@@ -2776,19 +2781,31 @@ class EditorViewModel @Inject constructor(
         if (state.workspaceMode == WorkspaceMode.ENGINEERING &&
             state.settings.autoMathSolverEnabled &&
             layer == InkLayer.INK &&
-            state.mathModelStatus == MathModelStatus.Ready
+            state.mathModelStatus != MathModelStatus.Downloading
         ) {
             val newGeoms = newInkStrokes.map { it.toMathGeometry() }
             val allIds = nextContent.strokes.map { it.id }.toSet()
-            val editedLink = mathEquationLinks.findLinkEditedByNewStrokes(
-                pageId = page.id,
-                newStrokes = newGeoms,
-                allStrokeIds = allIds,
+            val solvedIds = mathEquationLinks.solvedStrokeIdsForPage(page.id)
+            val inkOnlyGeoms = nextContent.strokes
+                .filter { it.layer == InkLayer.INK }
+                .map { it.toMathGeometry() }
+            val freshTrailingEquals = EqualsSignDetector.detectTrailingEquals(
+                strokesInOrder = inkOnlyGeoms,
+                excludeStrokeIds = solvedIds,
             )
-            if (editedLink != null) {
-                scheduleLinkedEquationReEvaluation(page.id, editedLink)
-            } else {
+            if (freshTrailingEquals != null) {
                 scheduleAutoEqualsEvaluation(page.id, nextContent.strokes)
+            } else {
+                val editedLink = mathEquationLinks.findLinkEditedByNewStrokes(
+                    pageId = page.id,
+                    newStrokes = newGeoms,
+                    allStrokeIds = allIds,
+                )
+                if (editedLink != null) {
+                    scheduleLinkedEquationReEvaluation(page.id, editedLink)
+                } else {
+                    scheduleAutoEqualsEvaluation(page.id, nextContent.strokes)
+                }
             }
         }
         return displayStrokes
@@ -6495,8 +6512,8 @@ class EditorViewModel @Inject constructor(
     fun calculateSelectedStrokes() {
         val state = _chromeState.value
         if (state.workspaceMode != WorkspaceMode.ENGINEERING) return
-        if (state.mathModelStatus != MathModelStatus.Ready) {
-            showTransientMessage("Download offline math model in Math (=) or Settings")
+        if (state.mathModelStatus == MathModelStatus.Downloading) {
+            showTransientMessage("Offline math model is downloading…")
             return
         }
         val selectedIds = _pageRenderState.value.selectedStrokeIds
@@ -6515,32 +6532,30 @@ class EditorViewModel @Inject constructor(
         val pageId = activePage?.id ?: return
         syncPageVariablesFromTextBoxes(pageId, snapshot.textBoxes)
         autoMathJob?.cancel()
-        autoMathJob = viewModelScope.launch {
+        autoMathJob = mathPipelineScope.launch {
             try {
-                val prepAndTimed = withContext(defaultDispatcher) {
-                    val geometries = selectedInk.map { it.toMathGeometry() }
-                    val prep = EqualsSignDetector.prepareLassoSelection(geometries) ?: return@withContext null
-                    val byId = selectedInk.associateBy { it.id }
-                    val primaryStrokes = prep.expressionStrokeIds.mapNotNull { byId[it] }
-                    val primaryTimed = buildTimedInkStrokes(primaryStrokes)
-                    val allTimed = if (prep.trailingEqualsIds.isNotEmpty()) {
-                        buildTimedInkStrokes(selectedInk)
-                    } else {
-                        emptyList()
+                val geometries = selectedInk.map { it.toMathGeometry() }
+                val prep = EqualsSignDetector.prepareLassoSelection(geometries) ?: run {
+                    withContext(Dispatchers.Main.immediate) {
+                        showTransientMessage("No valid math expression recognized")
                     }
-                    val unselectedInk = snapshot.strokes.filter { it.layer == InkLayer.INK && it.id !in selectedIds }
-                    val aboveAssignments = collectAssignmentLinesAbove(
-                        inkStrokes = unselectedInk,
-                        aboveY = prep.selectionBounds.top,
-                        excludeIds = selectedIds,
-                    )
-                    Tuple4(prep, primaryTimed, allTimed, aboveAssignments)
-                } ?: run {
-                    showTransientMessage("No valid math expression recognized")
                     return@launch
                 }
+                val byId = selectedInk.associateBy { it.id }
+                val primaryStrokes = prep.expressionStrokeIds.mapNotNull { byId[it] }
+                val primaryTimed = buildTimedInkStrokes(primaryStrokes)
+                val allTimed = if (prep.trailingEqualsIds.isNotEmpty()) {
+                    buildTimedInkStrokes(selectedInk)
+                } else {
+                    emptyList()
+                }
+                val unselectedInk = snapshot.strokes.filter { it.layer == InkLayer.INK && it.id !in selectedIds }
+                val aboveAssignments = collectAssignmentLinesAbove(
+                    inkStrokes = unselectedInk,
+                    aboveY = prep.selectionBounds.top,
+                    excludeIds = selectedIds,
+                )
 
-                val (prep, primaryTimed, allTimed, aboveAssignments) = prepAndTimed
                 var outcome = offlineMathEngine.recognizeAndEvaluateForPage(
                     pageId = pageId,
                     strokes = primaryTimed,
@@ -6556,44 +6571,49 @@ class EditorViewModel @Inject constructor(
                         requireOperator = false,
                     )
                 }
-                if (activePage?.id != pageId) return@launch
 
-                when (outcome) {
-                    is MathRecognitionOutcome.Success -> {
-                        clearSelection()
-                        val eval = outcome.result
-                        val page = activePage ?: return@launch
-                        val byId = selectedInk.associateBy { it.id }
-                        val exprInk = prep.expressionStrokeIds.mapNotNull { byId[it] }.ifEmpty { selectedInk }
-                        val eqInk = prep.trailingEqualsIds.mapNotNull { byId[it] }
-                        val anchorBounds = Rect2D.unionOf(eqInk.map { it.toMathGeometry().bounds })
-                            ?: prep.selectionBounds
-                        val exprBounds = Rect2D.unionOf(exprInk.map { it.toMathGeometry().bounds })
-                            ?: prep.selectionBounds
-                        deliverSynthesizedMathAnswer(
-                            page = page,
-                            source = MathSuggestionSource.LASSO_CALC,
-                            eval = eval,
-                            expressionStrokes = exprInk,
-                            equalsStrokeIds = prep.trailingEqualsIds,
-                            equalsBounds = anchorBounds,
-                            expressionBounds = exprBounds,
-                            replaceAnswerStrokeIds = emptySet(),
-                            existingGroupId = null,
-                        )
-                    }
-                    MathRecognitionOutcome.ModelNotDownloaded -> {
-                        showTransientMessage("Download offline math model in Math (=) or Settings")
-                    }
-                    MathRecognitionOutcome.NoValidExpression, is MathRecognitionOutcome.Error -> {
-                        showTransientMessage("No valid math expression recognized")
+                withContext(Dispatchers.Main.immediate) {
+                    if (activePage?.id != pageId) return@withContext
+                    when (outcome) {
+                        is MathRecognitionOutcome.Success -> {
+                            clearSelection()
+                            val eval = outcome.result
+                            val page = activePage ?: return@withContext
+                            val exprInk = prep.expressionStrokeIds.mapNotNull { byId[it] }.ifEmpty { selectedInk }
+                            val eqInk = prep.trailingEqualsIds.mapNotNull { byId[it] }
+                            val anchorBounds = Rect2D.unionOf(eqInk.map { it.toMathGeometry().bounds })
+                                ?: prep.selectionBounds
+                            val exprBounds = Rect2D.unionOf(exprInk.map { it.toMathGeometry().bounds })
+                                ?: prep.selectionBounds
+                            deliverSynthesizedMathAnswer(
+                                page = page,
+                                source = MathSuggestionSource.LASSO_CALC,
+                                eval = eval,
+                                expressionStrokes = exprInk,
+                                equalsStrokeIds = prep.trailingEqualsIds,
+                                equalsBounds = anchorBounds,
+                                expressionBounds = exprBounds,
+                                replaceAnswerStrokeIds = emptySet(),
+                                existingGroupId = null,
+                            )
+                        }
+                        MathRecognitionOutcome.ModelNotDownloaded -> {
+                            showTransientMessage("Download offline math model in Math (=) or Settings")
+                        }
+                        MathRecognitionOutcome.NoValidExpression, is MathRecognitionOutcome.Error -> {
+                            showTransientMessage("No valid math expression recognized")
+                        }
                     }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 Log.e("ArchNoteMath", "Lasso math evaluation failed", t)
-                showTransientMessage("Math evaluation failed")
+                runCatching {
+                    withContext(Dispatchers.Main.immediate) {
+                        showTransientMessage("Math evaluation failed")
+                    }
+                }
             }
         }
     }
@@ -6604,7 +6624,7 @@ class EditorViewModel @Inject constructor(
         if (affected.isNotEmpty() &&
             state.workspaceMode == WorkspaceMode.ENGINEERING &&
             state.settings.autoMathSolverEnabled &&
-            state.mathModelStatus == MathModelStatus.Ready
+            state.mathModelStatus != MathModelStatus.Downloading
         ) {
             scheduleLinkedEquationReEvaluation(pageId, affected.first())
         }
@@ -6615,44 +6635,46 @@ class EditorViewModel @Inject constructor(
         link: MathEquationLink,
     ) {
         autoMathJob?.cancel()
-        autoMathJob = viewModelScope.launch {
+        autoMathJob = mathPipelineScope.launch {
             try {
                 delay(550L)
-                val currentState = _chromeState.value
-                val page = activePage
-                if (page == null ||
-                    page.id != pageId ||
-                    currentState.workspaceMode != WorkspaceMode.ENGINEERING ||
-                    !currentState.settings.autoMathSolverEnabled
-                ) {
-                    return@launch
-                }
+                val (snapshot, angleMode, page) = withContext(Dispatchers.Main.immediate) {
+                    val currentState = _chromeState.value
+                    val active = activePage
+                    if (active == null ||
+                        active.id != pageId ||
+                        currentState.workspaceMode != WorkspaceMode.ENGINEERING ||
+                        !currentState.settings.autoMathSolverEnabled
+                    ) {
+                        return@withContext null
+                    }
+                    Triple(history.current, currentState.settings.mathAngleMode, active)
+                } ?: return@launch
 
-                val snapshot = history.current
                 val inkOnly = snapshot.strokes.filter { it.layer == InkLayer.INK }
                 syncPageVariablesFromTextBoxes(pageId, snapshot.textBoxes)
 
-                val gathered = withContext(defaultDispatcher) {
-                    val geometries = inkOnly.map { it.toMathGeometry() }
-                    val detected = EqualsSignDetector.gatherExpressionForEquals(
-                        strokesInOrder = geometries,
-                        equalsStrokeIds = link.equalsStrokeIds,
-                        excludeStrokeIds = link.answerStrokeIds,
-                    ) ?: return@withContext null
-                    val byId = inkOnly.associateBy { it.id }
-                    val exprStrokes = detected.expressionStrokeIds.mapNotNull { byId[it] }
-                    if (exprStrokes.isEmpty()) return@withContext null
-                    val exclude = (detected.equalsStrokeIds + detected.expressionStrokeIds + link.answerStrokeIds).toSet()
-                    val aboveAssignments = collectAssignmentLinesAbove(
-                        inkStrokes = inkOnly,
-                        aboveY = detected.equalsBounds.top,
-                        excludeIds = exclude,
-                    )
-                    Tuple4(detected, exprStrokes, buildTimedInkStrokes(exprStrokes), aboveAssignments)
-                } ?: return@launch
+                val otherSolvedIds = withContext(Dispatchers.Main.immediate) {
+                    mathEquationLinks.solvedStrokeIdsForPage(pageId, exceptGroupId = link.groupId)
+                }
+                val excludedForThisEquation = otherSolvedIds + link.answerStrokeIds
+                val geometries = inkOnly.map { it.toMathGeometry() }
+                val detected = EqualsSignDetector.gatherExpressionForEquals(
+                    strokesInOrder = geometries,
+                    equalsStrokeIds = link.equalsStrokeIds,
+                    excludeStrokeIds = excludedForThisEquation,
+                ) ?: return@launch
+                val byId = inkOnly.associateBy { it.id }
+                val exprStrokes = detected.expressionStrokeIds.mapNotNull { byId[it] }
+                if (exprStrokes.isEmpty()) return@launch
+                val excludeForAssignments = (detected.equalsStrokeIds + detected.expressionStrokeIds + link.answerStrokeIds).toSet()
+                val aboveAssignments = collectAssignmentLinesAbove(
+                    inkStrokes = inkOnly,
+                    aboveY = detected.equalsBounds.top,
+                    excludeIds = excludeForAssignments,
+                )
+                val timedStrokes = buildTimedInkStrokes(exprStrokes)
 
-                val (detected, exprStrokes, timedStrokes, aboveAssignments) = gathered
-                val angleMode = _chromeState.value.settings.mathAngleMode
                 val outcome = offlineMathEngine.recognizeAndEvaluateForPage(
                     pageId = pageId,
                     strokes = timedStrokes,
@@ -6660,34 +6682,36 @@ class EditorViewModel @Inject constructor(
                     requireOperator = true,
                     assignmentLinesAbove = aboveAssignments,
                 )
-                if (activePage?.id != pageId || _chromeState.value.workspaceMode != WorkspaceMode.ENGINEERING) {
-                    return@launch
-                }
-                if (outcome is MathRecognitionOutcome.Success) {
-                    val eval = outcome.result
-                    if (eval.formattedResult == link.lastFormattedResult &&
-                        link.answerStrokeIds.all { ansId -> history.current.strokes.any { it.id == ansId } }
-                    ) {
-                        mathEquationLinks.registerLink(
-                            link.copy(
-                                expressionStrokeIds = detected.expressionStrokeIds.toSet(),
-                                expressionBounds = detected.expressionBounds,
-                                lastEvaluatedExpression = eval.rawExpression,
-                            ),
-                        )
-                        return@launch
+                withContext(Dispatchers.Main.immediate) {
+                    if (activePage?.id != pageId || _chromeState.value.workspaceMode != WorkspaceMode.ENGINEERING) {
+                        return@withContext
                     }
-                    deliverSynthesizedMathAnswer(
-                        page = page,
-                        source = MathSuggestionSource.AUTO_EQUALS,
-                        eval = eval,
-                        expressionStrokes = exprStrokes,
-                        equalsStrokeIds = detected.equalsStrokeIds,
-                        equalsBounds = detected.equalsBounds,
-                        expressionBounds = detected.expressionBounds,
-                        replaceAnswerStrokeIds = link.answerStrokeIds,
-                        existingGroupId = link.groupId,
-                    )
+                    if (outcome is MathRecognitionOutcome.Success) {
+                        val eval = outcome.result
+                        if (eval.formattedResult == link.lastFormattedResult &&
+                            link.answerStrokeIds.all { ansId -> history.current.strokes.any { it.id == ansId } }
+                        ) {
+                            mathEquationLinks.registerLink(
+                                link.copy(
+                                    expressionStrokeIds = detected.expressionStrokeIds.toSet(),
+                                    expressionBounds = detected.expressionBounds,
+                                    lastEvaluatedExpression = eval.rawExpression,
+                                ),
+                            )
+                            return@withContext
+                        }
+                        deliverSynthesizedMathAnswer(
+                            page = page,
+                            source = MathSuggestionSource.AUTO_EQUALS,
+                            eval = eval,
+                            expressionStrokes = exprStrokes,
+                            equalsStrokeIds = detected.equalsStrokeIds,
+                            equalsBounds = detected.equalsBounds,
+                            expressionBounds = detected.expressionBounds,
+                            replaceAnswerStrokeIds = link.answerStrokeIds,
+                            existingGroupId = link.groupId,
+                        )
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -6705,39 +6729,47 @@ class EditorViewModel @Inject constructor(
         val inkOnly = allStrokes.filter { it.layer == InkLayer.INK }
         if (inkOnly.size < 3) return
 
-        autoMathJob = viewModelScope.launch {
+        autoMathJob = mathPipelineScope.launch {
             try {
                 delay(550L)
-                val currentState = _chromeState.value
-                val page = activePage
-                if (page == null ||
-                    page.id != pageId ||
-                    currentState.workspaceMode != WorkspaceMode.ENGINEERING ||
-                    !currentState.settings.autoMathSolverEnabled
-                ) {
-                    return@launch
-                }
-
-                val snapshot = history.current
-                syncPageVariablesFromTextBoxes(pageId, snapshot.textBoxes)
-
-                val detectedAndTimed = withContext(defaultDispatcher) {
-                    val geometries = inkOnly.map { it.toMathGeometry() }
-                    val detected = EqualsSignDetector.detectTrailingEquals(geometries) ?: return@withContext null
-                    val byId = inkOnly.associateBy { it.id }
-                    val exprStrokes = detected.expressionStrokeIds.mapNotNull { byId[it] }
-                    if (exprStrokes.isEmpty()) return@withContext null
-                    val exclude = (detected.equalsStrokeIds + detected.expressionStrokeIds).toSet()
-                    val aboveAssignments = collectAssignmentLinesAbove(
-                        inkStrokes = inkOnly,
-                        aboveY = detected.equalsBounds.top,
-                        excludeIds = exclude,
+                val (snapshot, angleMode, page, solvedIds) = withContext(Dispatchers.Main.immediate) {
+                    val currentState = _chromeState.value
+                    val active = activePage
+                    if (active == null ||
+                        active.id != pageId ||
+                        currentState.workspaceMode != WorkspaceMode.ENGINEERING ||
+                        !currentState.settings.autoMathSolverEnabled
+                    ) {
+                        return@withContext null
+                    }
+                    Tuple4(
+                        history.current,
+                        currentState.settings.mathAngleMode,
+                        active,
+                        mathEquationLinks.solvedStrokeIdsForPage(pageId),
                     )
-                    Tuple4(detected, exprStrokes, buildTimedInkStrokes(exprStrokes), aboveAssignments)
                 } ?: return@launch
 
-                val (detected, exprStrokes, timedStrokes, aboveAssignments) = detectedAndTimed
-                val angleMode = _chromeState.value.settings.mathAngleMode
+                syncPageVariablesFromTextBoxes(pageId, snapshot.textBoxes)
+                val liveInkOnly = snapshot.strokes.filter { it.layer == InkLayer.INK }
+                if (liveInkOnly.size < 3) return@launch
+
+                val geometries = liveInkOnly.map { it.toMathGeometry() }
+                val detected = EqualsSignDetector.detectTrailingEquals(
+                    strokesInOrder = geometries,
+                    excludeStrokeIds = solvedIds,
+                ) ?: return@launch
+                val byId = liveInkOnly.associateBy { it.id }
+                val exprStrokes = detected.expressionStrokeIds.mapNotNull { byId[it] }
+                if (exprStrokes.isEmpty()) return@launch
+                val exclude = (detected.equalsStrokeIds + detected.expressionStrokeIds).toSet()
+                val aboveAssignments = collectAssignmentLinesAbove(
+                    inkStrokes = liveInkOnly,
+                    aboveY = detected.equalsBounds.top,
+                    excludeIds = exclude,
+                )
+                val timedStrokes = buildTimedInkStrokes(exprStrokes)
+
                 val outcome = offlineMathEngine.recognizeAndEvaluateForPage(
                     pageId = pageId,
                     strokes = timedStrokes,
@@ -6745,21 +6777,23 @@ class EditorViewModel @Inject constructor(
                     requireOperator = true,
                     assignmentLinesAbove = aboveAssignments,
                 )
-                if (activePage?.id != pageId || _chromeState.value.workspaceMode != WorkspaceMode.ENGINEERING) {
-                    return@launch
-                }
-                if (outcome is MathRecognitionOutcome.Success) {
-                    deliverSynthesizedMathAnswer(
-                        page = page,
-                        source = MathSuggestionSource.AUTO_EQUALS,
-                        eval = outcome.result,
-                        expressionStrokes = exprStrokes,
-                        equalsStrokeIds = detected.equalsStrokeIds,
-                        equalsBounds = detected.equalsBounds,
-                        expressionBounds = detected.expressionBounds,
-                        replaceAnswerStrokeIds = emptySet(),
-                        existingGroupId = null,
-                    )
+                withContext(Dispatchers.Main.immediate) {
+                    if (activePage?.id != pageId || _chromeState.value.workspaceMode != WorkspaceMode.ENGINEERING) {
+                        return@withContext
+                    }
+                    if (outcome is MathRecognitionOutcome.Success) {
+                        deliverSynthesizedMathAnswer(
+                            page = page,
+                            source = MathSuggestionSource.AUTO_EQUALS,
+                            eval = outcome.result,
+                            expressionStrokes = exprStrokes,
+                            equalsStrokeIds = detected.equalsStrokeIds,
+                            equalsBounds = detected.equalsBounds,
+                            expressionBounds = detected.expressionBounds,
+                            replaceAnswerStrokeIds = emptySet(),
+                            existingGroupId = null,
+                        )
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -8249,5 +8283,11 @@ class EditorViewModel @Inject constructor(
                 alignmentGuidesWorld = snap.guides.toImmutableList(),
             )
         }
+    }
+
+    override fun onCleared() {
+        autoMathJob?.cancel()
+        mathPipelineScope.cancel()
+        super.onCleared()
     }
 }

@@ -436,6 +436,7 @@ data class AppSettings(
     val pressureSensitivity: PressureSensitivity = PressureSensitivity.NATURAL,
     val strokeStabilization: Int = 35,
     val scribbleToEraseEnabled: Boolean = true,
+    val holdToShapeEnabled: Boolean = true,
     val multiFingerTapUndoRedoEnabled: Boolean = true,
     val twoFingerPanInEditMode: Boolean = true,
     val allowTwoFingerPanInWritingLock: Boolean = false,

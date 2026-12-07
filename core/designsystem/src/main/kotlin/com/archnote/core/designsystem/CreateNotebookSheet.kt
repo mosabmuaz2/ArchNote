@@ -441,20 +441,20 @@ fun CreateNotebookSheet(
                             }
                         }
 
-                        // Template
+                        // Template — live vector miniature preview cards
                         Text("Paper Template", style = ArchNoteTypography.labelLarge, color = colors.onSurface)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            TemplateType.entries.forEach { tpl ->
-                                CoverCategoryChip(
-                                    label = tpl.displayName,
-                                    selected = selectedTemplate == tpl,
-                                    onClick = { selectedTemplate = tpl },
-                                )
-                            }
-                        }
+                        PaperTemplatePreviewGrid(
+                            templates = TemplateType.entries,
+                            selectedTemplate = selectedTemplate,
+                            paperType = selectedPaperType,
+                            paperSize = selectedPaperSize,
+                            orientation = selectedOrientation,
+                            lineSpacingMm = lineSpacingMm,
+                            gridSpacingMm = gridSpacingMm,
+                            columns = 4,
+                            previewBoxHeight = 86.dp,
+                            onSelectTemplate = { selectedTemplate = it },
+                        )
 
                         // Line / Grid Spacing Presets
                         val spacingFamily = PaperSpacingConfig.familyFor(selectedTemplate)
