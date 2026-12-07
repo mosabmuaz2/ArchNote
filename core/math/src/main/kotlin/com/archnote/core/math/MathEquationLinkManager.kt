@@ -18,6 +18,7 @@ data class MathEquationLink(
     val expressionBounds: Rect2D,
     val lastEvaluatedExpression: String,
     val lastFormattedResult: String,
+    val answerBounds: Rect2D? = null,
 )
 
 /**
@@ -169,6 +170,47 @@ class MathEquationLinkManager {
             }
         }
         return bestLink
+    }
+
+    /**
+     * Finds a previously solved equation link whose answer sits immediately to the left of
+     * [expressionBounds] on the same horizontal line (within `4 * lineHeight`), enabling
+     * chained Math Notes like `2+2=4+2=6`.
+     */
+    fun findPrecedingSolvedLinkOnLine(
+        pageId: String,
+        expressionBounds: Rect2D,
+        lineHeight: Float,
+        strokeBoundsById: Map<String, Rect2D> = emptyMap(),
+    ): MathEquationLink? {
+        val list = linksByPage[pageId] ?: return null
+        val safeLineH = lineHeight.coerceAtLeast(25f)
+        val maxGapX = 4.0f * safeLineH
+        val minGapX = -0.6f * safeLineH
+        val maxCenterDy = 1.25f * safeLineH
+
+        var best: MathEquationLink? = null
+        var bestGap = Float.POSITIVE_INFINITY
+
+        for (link in list) {
+            if (link.lastFormattedResult.isBlank()) continue
+            val ansBounds = link.answerBounds
+                ?: Rect2D.unionOf(link.answerStrokeIds.mapNotNull { strokeBoundsById[it] })
+                ?: link.equalsBounds
+
+            val gapX = expressionBounds.left - ansBounds.right
+            if (gapX < minGapX || gapX > maxGapX) continue
+
+            val centerDy = abs(ansBounds.centerY - expressionBounds.centerY)
+            if (centerDy > maxCenterDy) continue
+
+            val dist = abs(gapX)
+            if (dist < bestGap) {
+                bestGap = dist
+                best = link
+            }
+        }
+        return best
     }
 
     /**

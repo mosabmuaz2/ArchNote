@@ -352,12 +352,12 @@ fun DrawingSurface(
     isMultiFingerTapUndoRedoEnabled: Boolean = true,
     allowPullToAddPage: Boolean = true,
     isReadOnlyMode: Boolean = false,
-    twoFingerPanInEditMode: Boolean = true,
+    twoFingerPanInEditMode: Boolean = false,
     isWritingLockActive: Boolean = false,
     allowTwoFingerPanInWritingLock: Boolean = false,
     reducedMotion: Boolean = false,
     holdToShapeDelayMs: Int = 400,
-    palmCooldownMs: Int = 500,
+    palmCooldownMs: Int = 650,
     stylusHoverPreviewEnabled: Boolean = true,
     invertPdfInDarkMode: Boolean = true,
     pageIndex: Int = 0,
@@ -776,25 +776,18 @@ fun DrawingSurface(
         }
 
         // Single source of truth pointer-to-world matrix for InProgressStrokes wet ink.
-        // Derived from the EXACT same PageViewportTransform used by CanvasStrokeRenderer.draw(...)
-        // with full Float precision and zero rounding truncation.
-        val pointerToWorldPair = remember(
-            cameraState.settledVersion,
-            cameraState.pxPerUnit,
-            isVerticalMode,
-            pageId,
-            pageIndex,
-            verticalStackLayout,
-        ) {
-            val tx = activePageTransform()
-            tx to tx.toScreenToWorldComposeMatrix()
-        }
-        val pointerToWorldMatrix = pointerToWorldPair.second
-        val latestWetTransform by rememberUpdatedState(pointerToWorldPair.first)
+        // Mutated IN PLACE from the EXACT same PageViewportTransform used by CanvasStrokeRenderer.draw(...)
+        // so InProgressStrokes's long-lived pointerInput coroutine ALWAYS reads the live zoom & pan
+        // transform on every ACTION_DOWN (zero wet-to-dry jump or shrink at any zoom level!).
+        val pointerToWorldMatrix = remember { androidx.compose.ui.graphics.Matrix() }
+        val activeWetTransform = activePageTransform()
+        activeWetTransform.populateScreenToWorldComposeMatrix(pointerToWorldMatrix)
+        val latestWetTransform by rememberUpdatedState(activeWetTransform)
         // FIFO queue pairing every in-flight wet stroke with the exact transform active at ACTION_DOWN
         // so rapid multi-stroke handwriting never clobbers an earlier stroke's transform.
         val inFlightWetTransforms = remember { ArrayDeque<PageViewportTransform>() }
         SideEffect {
+            activePageTransform().populateScreenToWorldComposeMatrix(pointerToWorldMatrix)
             ensureWetInkViewIdentityTransform(view)
         }
 
@@ -2305,7 +2298,9 @@ fun DrawingSurface(
                             }
                         },
                         onStylusInkDown = {
-                            inFlightWetTransforms.addLast(latestWetTransform)
+                            val liveTx = activePageTransform()
+                            liveTx.populateScreenToWorldComposeMatrix(pointerToWorldMatrix)
+                            inFlightWetTransforms.addLast(liveTx)
                         },
                         isHorizontalSwipeEnabled = {
                             latestScrollingDirection == ScrollingDirection.HORIZONTAL
@@ -2703,6 +2698,30 @@ fun DrawingSurface(
                             val display = runCatching { latestOnShapeSnapped(snapped) }.getOrNull()
                             if (display != null) {
                                 pendingStrokes = pendingStrokes + PendingWetStroke(display, InkLayer.INK, rev)
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                        onFallbackHoldStroke = { rawWorldPoints ->
+                            if (rawWorldPoints.size >= 2) {
+                                val rev = latestRevision
+                                val fallbackStroke = runCatching {
+                                    GeometryStrokeFactory.createPolylineStroke(rawWorldPoints, latestWetBrush)
+                                }.getOrNull()
+                                if (fallbackStroke != null) {
+                                    val committed = dispatchFinishedWetStrokes(
+                                        strokes = listOf(fallbackStroke),
+                                        targetPageId = latestPageId,
+                                        onStrokesFinishedForPage = latestOnFinishedForPage,
+                                        onStrokesFinished = latestOnFinished,
+                                    )
+                                    if (committed != null) {
+                                        pendingStrokes = pendingStrokes + committed.map { s ->
+                                            PendingWetStroke(s, InkLayer.INK, rev)
+                                        }
+                                    }
+                                }
                             }
                         },
                         isRulerVisible = { rulerState.value.visible },

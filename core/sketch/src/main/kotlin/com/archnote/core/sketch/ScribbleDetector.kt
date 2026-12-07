@@ -120,7 +120,7 @@ class ScribbleDetector(
         targets: List<ScribbleTarget>,
         minTargetCrossings: Int = 2,
         minTargetCoverageRatio: Float = 0.35f,
-        crossingProximityUnits: Float = 12f,
+        crossingProximityUnits: Float = 8f,
         minCrossingSeparationUnits: Float = 12f,
     ): Set<String> {
         if (scribblePoints.size < 2 || targets.isEmpty()) return emptySet()

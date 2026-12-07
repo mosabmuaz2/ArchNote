@@ -6710,6 +6710,15 @@ class EditorViewModel @Inject constructor(
                     excludeIds = excludeForAssignments,
                 )
                 val timedStrokes = buildTimedInkStrokes(exprStrokes)
+                val boundsById = inkOnly.associate { s ->
+                    s.id to Rect2D(s.bounds.xMin, s.bounds.yMin, s.bounds.xMax, s.bounds.yMax)
+                }
+                val precedingLink = mathEquationLinks.findPrecedingSolvedLinkOnLine(
+                    pageId = pageId,
+                    expressionBounds = detected.expressionBounds,
+                    lineHeight = detected.estimatedLineHeightUnits,
+                    strokeBoundsById = boundsById,
+                )
 
                 val outcome = offlineMathEngine.recognizeAndEvaluateForPage(
                     pageId = pageId,
@@ -6717,6 +6726,7 @@ class EditorViewModel @Inject constructor(
                     angleMode = angleMode,
                     requireOperator = true,
                     assignmentLinesAbove = aboveAssignments,
+                    precedingAnswerValue = precedingLink?.lastFormattedResult,
                 )
                 withContext(Dispatchers.Main.immediate) {
                     if (activePage?.id != pageId || _chromeState.value.workspaceMode != WorkspaceMode.ENGINEERING) {
@@ -6805,6 +6815,15 @@ class EditorViewModel @Inject constructor(
                     excludeIds = exclude,
                 )
                 val timedStrokes = buildTimedInkStrokes(exprStrokes)
+                val boundsById = liveInkOnly.associate { s ->
+                    s.id to Rect2D(s.bounds.xMin, s.bounds.yMin, s.bounds.xMax, s.bounds.yMax)
+                }
+                val precedingLink = mathEquationLinks.findPrecedingSolvedLinkOnLine(
+                    pageId = pageId,
+                    expressionBounds = detected.expressionBounds,
+                    lineHeight = detected.estimatedLineHeightUnits,
+                    strokeBoundsById = boundsById,
+                )
 
                 val outcome = offlineMathEngine.recognizeAndEvaluateForPage(
                     pageId = pageId,
@@ -6812,6 +6831,7 @@ class EditorViewModel @Inject constructor(
                     angleMode = angleMode,
                     requireOperator = true,
                     assignmentLinesAbove = aboveAssignments,
+                    precedingAnswerValue = precedingLink?.lastFormattedResult,
                 )
                 withContext(Dispatchers.Main.immediate) {
                     if (activePage?.id != pageId || _chromeState.value.workspaceMode != WorkspaceMode.ENGINEERING) {
@@ -7033,6 +7053,17 @@ class EditorViewModel @Inject constructor(
         }
         val after = before.copy(strokes = baseStrokes.addAll(newInkStrokes))
 
+        val synthesizedAnswerBounds = newInkStrokes
+            .map { s -> Rect2D(s.bounds.xMin, s.bounds.yMin, s.bounds.xMax, s.bounds.yMax) }
+            .reduceOrNull { acc, rect ->
+                Rect2D(
+                    left = minOf(acc.left, rect.left),
+                    top = minOf(acc.top, rect.top),
+                    right = maxOf(acc.right, rect.right),
+                    bottom = maxOf(acc.bottom, rect.bottom),
+                )
+            }
+
         if (equalsStrokeIds.isNotEmpty()) {
             mathEquationLinks.registerLink(
                 MathEquationLink(
@@ -7045,27 +7076,18 @@ class EditorViewModel @Inject constructor(
                     expressionBounds = expressionBounds,
                     lastEvaluatedExpression = rawExpression,
                     lastFormattedResult = formattedResult,
+                    answerBounds = synthesizedAnswerBounds,
                 ),
             )
         }
 
         if (animateDrawOn) {
-            val answerBounds = newInkStrokes
-                .map { s -> Rect2D(s.bounds.xMin, s.bounds.yMin, s.bounds.xMax, s.bounds.yMax) }
-                .reduceOrNull { acc, rect ->
-                    Rect2D(
-                        left = minOf(acc.left, rect.left),
-                        top = minOf(acc.top, rect.top),
-                        right = maxOf(acc.right, rect.right),
-                        bottom = maxOf(acc.bottom, rect.bottom),
-                    )
-                }
             _pageRenderState.update {
                 it.copy(
                     mathAnswerAnimation = RenderMathAnswerAnimation(
                         id = UuidV7.next(now + 1L),
                         orderedStrokeIds = newIds.toImmutableList(),
-                        bounds = answerBounds,
+                        bounds = synthesizedAnswerBounds,
                     ),
                 )
             }

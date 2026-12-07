@@ -103,6 +103,15 @@ class ShapeRecognizer(
         val ellipseFitError: Float,
         val ellipseMaxDev: Float,
         val sharpCornerIndices: List<Int>,
+        val rectCenter: Point2D,
+        val rectUx: Float,
+        val rectUy: Float,
+        val rectHalfW: Float,
+        val rectHalfH: Float,
+        val fillRatio: Float,
+        val rectRms: Float,
+        val ellipseRms: Float,
+        val rightAngleCornerCount: Int,
     )
 
     fun recognize(raw: List<Point2D>): RecognizedShape? = runCatching {
@@ -160,9 +169,8 @@ class ShapeRecognizer(
         val analysis = analyzeClosedLoop(rawClosedPts, diag) ?: return null
         val sharpCount = analysis.sharpCornerIndices.size
 
-        // Strict geometry-first decision:
-        // 1. Triangle ONLY if 3 distinct sharp corners and clearly non-circular.
-        if (sharpCount == 3 && analysis.radialCV > 0.12f) {
+        // 1. Triangle ONLY if 3 distinct sharp corners, low rectangular fillRatio, and clearly non-circular.
+        if (sharpCount == 3 && analysis.fillRatio < 0.72f && analysis.radialCV > 0.12f) {
             val triVerts = analysis.sharpCornerIndices.map { analysis.loop[it] }
             val triErr = polygonFitError(analysis.loop, triVerts, analysis.meanRadius)
             val curveErr = min(analysis.radialCV, analysis.ellipseFitError)
@@ -171,18 +179,22 @@ class ShapeRecognizer(
             }
         }
 
-        // 2. Rectangle / Square ONLY IF:
-        //    - Exactly 4 distinct sharp corners (turning > 55°, separated by >= 15% perimeter),
-        //    - Corner interior angles in 70°..110°,
-        //    - Polyline-to-4-sides residual error strictly LOWER than circle/ellipse fit error,
-        //    - NOT a smooth circular loop (an exact square has radialCV ~= 0.110).
-        if (sharpCount == 4 && analysis.radialCV > 0.102f) {
-            val quadVerts = analysis.sharpCornerIndices.map { analysis.loop[it] }
-            buildRectangle(quadVerts, analysis)?.let { return it }
+        // 2. Rectangle / Square:
+        //    Classify as Rectangle / Square when RMS distance to the 4 bounding-box edges (`rectRms`)
+        //    beats the inscribed ellipse (`rectRms < ellipseRms * 1.08f`) OR when polygon area fillRatio
+        //    is >= 0.84 with >= 3 ~90° corners / straight sides.
+        val rectScale = max(analysis.rectHalfW, analysis.rectHalfH).coerceAtLeast(1f)
+        val isRectByRms = analysis.rectRms < analysis.ellipseRms * 1.08f &&
+            analysis.fillRatio >= 0.78f &&
+            analysis.rectRms <= 0.18f * rectScale
+        val isRectByFillAndCorners = analysis.fillRatio >= 0.84f &&
+            analysis.rightAngleCornerCount >= 3 &&
+            analysis.rectRms <= 0.22f * rectScale
+        if (isRectByRms || isRectByFillAndCorners) {
+            buildOrientedRectangle(analysis)?.let { return it }
         }
 
-        // 3. Any smooth closed loop (radialCV <= 0.14 or < 4 sharp corners) MUST classify as
-        //    Circle / Ellipse — NEVER a Square/Rectangle.
+        // 3. Circle / Ellipse when ellipseRms is strictly lower (smooth curved sides, fillRatio ~0.70–0.83).
         return detectEllipse(analysis)
     }
 
@@ -289,7 +301,119 @@ class ShapeRecognizer(
         }
         val ellipseFitError = sumEllipseDev / n
 
-        val sharpCorners = detectSharpCorners(loop, perimeter)
+        // RMS geometric distance (world units) to the inscribed ellipse (u/a0)^2 + (v/b0)^2 = 1
+        var sumEllipseSq = 0.0
+        for (p in loop) {
+            val u = (p.x - ellipseCenter.x) * ux + (p.y - ellipseCenter.y) * uy
+            val v = (p.x - ellipseCenter.x) * vx + (p.y - ellipseCenter.y) * vy
+            val ua = u / a0
+            val vb = v / b0
+            val f = ua * ua + vb * vb - 1f
+            val gx = 2f * u / (a0 * a0)
+            val gy = 2f * v / (b0 * b0)
+            val grad = hypot(gx.toDouble(), gy.toDouble()).toFloat()
+            val d = if (grad > 1e-6f) abs(f) / grad else min(a0, b0)
+            sumEllipseSq += (d * d).toDouble()
+        }
+        val ellipseRms = sqrt(sumEllipseSq / n).toFloat()
+
+        val sharpCorners = detectSharpCorners(loop, perimeter, min(2f * a0, 2f * b0))
+        val rawArea = polygonArea(loop)
+
+        // Evaluate candidate rectangle orientations (axis-aligned 0°, PCA angle, and longest sharp-corner edge)
+        // so isotropic squares never suffer from 45° PCA diagonal ambiguity.
+        val candidateAngles = ArrayList<Float>(4)
+        candidateAngles.add(0f)
+        candidateAngles.add(theta)
+        if (sharpCorners.size >= 2) {
+            var bestEdgeLen = 0f
+            var bestEdgeAngle = 0f
+            for (ci in sharpCorners.indices) {
+                val pA = loop[sharpCorners[ci]]
+                val pB = loop[sharpCorners[(ci + 1) % sharpCorners.size]]
+                val len = PolylineMath.dist(pA, pB)
+                if (len > bestEdgeLen) {
+                    bestEdgeLen = len
+                    bestEdgeAngle = atan2((pB.y - pA.y).toDouble(), (pB.x - pA.x).toDouble()).toFloat()
+                }
+            }
+            if (bestEdgeLen > 1f) {
+                candidateAngles.add(bestEdgeAngle)
+            }
+        }
+
+        var bestRectCenter = ellipseCenter
+        var bestRectUx = ux
+        var bestRectUy = uy
+        var bestRectHalfW = a0
+        var bestRectHalfH = b0
+        var bestRectRms = Float.MAX_VALUE
+        var bestFillRatio = 0f
+
+        for (ang in candidateAngles) {
+            val cUx = cos(ang)
+            val cUy = sin(ang)
+            val cVx = -cUy
+            val cVy = cUx
+            var cMinU = Float.MAX_VALUE
+            var cMaxU = -Float.MAX_VALUE
+            var cMinV = Float.MAX_VALUE
+            var cMaxV = -Float.MAX_VALUE
+            for (p in loop) {
+                val pu = p.x * cUx + p.y * cUy
+                val pv = p.x * cVx + p.y * cVy
+                if (pu < cMinU) cMinU = pu
+                if (pu > cMaxU) cMaxU = pu
+                if (pv < cMinV) cMinV = pv
+                if (pv > cMaxV) cMaxV = pv
+            }
+            val hw = ((cMaxU - cMinU) * 0.5f).coerceAtLeast(1f)
+            val hh = ((cMaxV - cMinV) * 0.5f).coerceAtLeast(1f)
+            val cCu = (cMinU + cMaxU) * 0.5f
+            val cCv = (cMinV + cMaxV) * 0.5f
+            val cCenter = Point2D(cUx * cCu + cVx * cCv, cUy * cCu + cVy * cCv)
+
+            var sumRectSq = 0.0
+            for (p in loop) {
+                val pu = (p.x - cCenter.x) * cUx + (p.y - cCenter.y) * cUy
+                val pv = (p.x - cCenter.x) * cVx + (p.y - cCenter.y) * cVy
+                val du = abs(abs(pu) - hw)
+                val dv = abs(abs(pv) - hh)
+                val d = min(du, dv)
+                sumRectSq += (d * d).toDouble()
+            }
+            val rms = sqrt(sumRectSq / n).toFloat()
+            if (rms < bestRectRms) {
+                bestRectRms = rms
+                bestRectCenter = cCenter
+                bestRectUx = cUx
+                bestRectUy = cUy
+                bestRectHalfW = hw
+                bestRectHalfH = hh
+                val boxArea = 4f * hw * hh
+                bestFillRatio = if (boxArea > 1f) (rawArea / boxArea).coerceIn(0f, 1.2f) else 0f
+            }
+        }
+
+        // Count ~90° corners among detected sharp corners
+        var rightAngleCorners = 0
+        if (sharpCorners.size >= 3) {
+            val kCorner = (n * 0.08f).toInt().coerceIn(2, max(2, n / 8))
+            for (idx in sharpCorners) {
+                val prev = loop[(idx - kCorner + n) % n]
+                val cur = loop[idx]
+                val next = loop[(idx + kCorner) % n]
+                val turn = PolylineMath.angleBetweenDeg(
+                    cur.x - prev.x,
+                    cur.y - prev.y,
+                    next.x - cur.x,
+                    next.y - cur.y,
+                )
+                if (turn in 55f..125f) {
+                    rightAngleCorners++
+                }
+            }
+        }
 
         return ClosedLoopAnalysis(
             loop = loop,
@@ -306,15 +430,28 @@ class ShapeRecognizer(
             ellipseFitError = ellipseFitError,
             ellipseMaxDev = maxEllipseDev,
             sharpCornerIndices = sharpCorners,
+            rectCenter = bestRectCenter,
+            rectUx = bestRectUx,
+            rectUy = bestRectUy,
+            rectHalfW = bestRectHalfW,
+            rectHalfH = bestRectHalfH,
+            fillRatio = bestFillRatio,
+            rectRms = bestRectRms,
+            ellipseRms = ellipseRms,
+            rightAngleCornerCount = rightAngleCorners,
         )
     }
 
     /**
      * Counts distinct sharp corners on a closed loop using smoothed cyclic turning-angle peaks
-     * (`turningAngle > 55°`) separated by straight segments of length `>= 15%` of total perimeter.
-     * Smooth circles and ovals produce 0–2 peaks and NEVER produce 4 sharp corners.
+     * (`turningAngle > 55°`) separated by straight segments.
+     * Smooth circles and ovals produce 0–2 peaks and NEVER produce 3+ right-angle corners.
      */
-    private fun detectSharpCorners(loop: List<Point2D>, perimeter: Float): List<Int> {
+    private fun detectSharpCorners(
+        loop: List<Point2D>,
+        perimeter: Float,
+        minSideHint: Float = perimeter * 0.25f,
+    ): List<Int> {
         val n = loop.size
         if (n < 8) return emptyList()
 
@@ -357,8 +494,8 @@ class ShapeRecognizer(
 
         if (peakCandidates.isEmpty()) return emptyList()
 
-        // Greedily pick strongest peaks separated by >= 15% of total perimeter
-        val minArcSpacing = perimeter * 0.15f
+        // Greedily pick strongest peaks separated by enough arc length to support tall/wide rectangles
+        val minArcSpacing = min(perimeter * 0.12f, (minSideHint * 0.65f).coerceAtLeast(perimeter * 0.05f))
         val sortedByStrength = peakCandidates.sortedByDescending { turns[it] }
         val chosen = ArrayList<Int>()
         for (idx in sortedByStrength) {
@@ -595,6 +732,32 @@ class ShapeRecognizer(
         result.add(na)
         result.add(nb)
         return RecognizedShape(ShapeKind.TRIANGLE, result)
+    }
+
+    private fun buildOrientedRectangle(analysis: ClosedLoopAnalysis): RecognizedShape? {
+        var ux = analysis.rectUx
+        var uy = analysis.rectUy
+        var w = analysis.rectHalfW
+        var h = analysis.rectHalfH
+        if (w < 10f || h < 10f) return null
+
+        var thetaDeg = Math.toDegrees(atan2(uy.toDouble(), ux.toDouble())).toFloat()
+        val nearest = round(thetaDeg / 90f) * 90f
+        if (abs(thetaDeg - nearest) <= axisSnapToleranceDeg) {
+            thetaDeg = nearest
+            val r = Math.toRadians(thetaDeg.toDouble())
+            ux = cos(r).toFloat()
+            uy = sin(r).toFloat()
+        }
+        if (abs(w - h) <= 0.15f * max(w, h)) {
+            val s = (w + h) * 0.5f
+            w = s
+            h = s
+        }
+        return RecognizedShape(
+            ShapeKind.RECTANGLE,
+            ShapeGeometry.rectangleCorners(analysis.rectCenter, ux, uy, w, h),
+        )
     }
 
     private fun buildRectangle(

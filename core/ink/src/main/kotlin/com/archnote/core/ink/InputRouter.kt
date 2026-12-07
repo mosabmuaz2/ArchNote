@@ -224,9 +224,14 @@ class InputRouterState(
     private fun endHold(callbacks: Callbacks) {
         val shape = snapShape
         if (shape != null) {
-            callbacks.onSnapCommitHaptic()
             callbacks.onSnapPreview(null)
-            callbacks.onCommitSnappedShape(shape)
+            val committed = callbacks.onCommitSnappedShape(shape)
+            if (committed) {
+                callbacks.onSnapCommitHaptic()
+            } else if (holdPoints.size >= 2) {
+                // Fail-safe: HoldToShape MUST NEVER delete the original stroke if shape commit fails
+                callbacks.onFallbackHoldStroke(holdPoints.toList())
+            }
         }
         snapShape = null
         holdActive = false
@@ -447,7 +452,7 @@ class InputRouterState(
         val onStylusInkDown: () -> Unit = {},
         val isHorizontalSwipeEnabled: () -> Boolean = { true },
         val isReadOnlyMode: () -> Boolean = { false },
-        val isTwoFingerPanInEditMode: () -> Boolean = { true },
+        val isTwoFingerPanInEditMode: () -> Boolean = { false },
         val screenToWorld: (Offset) -> Point2D,
         val onInkOrEraseDown: () -> Unit = {},
         val onStylusDown: () -> Unit,
@@ -479,7 +484,8 @@ class InputRouterState(
         val onSnapHaptic: () -> Unit = {},
         val onSnapCommitHaptic: () -> Unit = {},
         val onCancelWetStroke: () -> Unit = {},
-        val onCommitSnappedShape: (RecognizedShape) -> Unit = {},
+        val onCommitSnappedShape: (RecognizedShape) -> Boolean = { true },
+        val onFallbackHoldStroke: (List<Point2D>) -> Unit = {},
         val isRulerVisible: () -> Boolean = { false },
         val getRulerState: () -> RulerState = { RulerState() },
         val rulerEdgeCaptureWorld: () -> Float = { 60f },
@@ -672,6 +678,8 @@ class InputRouterState(
                 PointerRoute.STYLUS_INK_FALLTHROUGH -> {
                     // DO NOT consume — let InProgressStrokes receive raw high-frequency stylus points!
                     if (isNewDown) {
+                        // Never allow a prior hold-to-snap cancellation flag to swallow a new stroke
+                        suppressNextFinishedWetStroke = false
                         callbacks.onStylusInkDown()
                         callbacks.onInkOrEraseDown()
                         callbacks.onStylusDown()

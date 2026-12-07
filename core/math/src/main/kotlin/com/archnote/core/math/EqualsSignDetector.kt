@@ -58,7 +58,8 @@ object EqualsSignDetector {
     // Line-isolation & structural/diagram rejection constants (1 unit = 0.1 mm)
     private const val MIN_LINE_HEIGHT_UNITS = 25f     // 2.5 mm
     private const val MAX_LINE_HEIGHT_UNITS = 250f    // 25.0 mm
-    private const val CORRIDOR_HALF_MULTIPLIER = 1.35f
+    private const val CORRIDOR_HALF_MULTIPLIER = 0.95f
+    private const val MIN_CORRIDOR_VERTICAL_OVERLAP = 0.30f
     private const val MAX_HORIZONTAL_GAP_MULTIPLIER = 3.0f
     private const val MAX_STROKE_HEIGHT_MULTIPLIER = 3.2f
     private const val MAX_STROKE_WIDTH_MULTIPLIER = 8.0f
@@ -204,12 +205,14 @@ object EqualsSignDetector {
         }
         if (mathCandidates.isEmpty()) return null
 
-        // Step 3: Strict single-line horizontal corridor vertically centered on equalsCenterY
+        // Step 3: Strict single-line horizontal corridor vertically centered on equalsCenterY.
+        // Exclude any stroke whose vertical bounds overlap the '=' corridor by < 30% so
+        // unrelated scribbles sitting above/below (e.g. above √25=) never contaminate recognition.
         val corridorHalf = CORRIDOR_HALF_MULTIPLIER * lineHeight
         val corridorTop = eqCenterY - corridorHalf
         val corridorBottom = eqCenterY + corridorHalf
         val corridorCandidates = mathCandidates.filter { s ->
-            s.bounds.centerY in corridorTop..corridorBottom
+            verticalOverlapRatio(s.bounds, corridorTop, corridorBottom) >= MIN_CORRIDOR_VERTICAL_OVERLAP
         }
         if (corridorCandidates.isEmpty()) return null
 
@@ -261,6 +264,15 @@ object EqualsSignDetector {
         )
     }
 
+    private fun verticalOverlapRatio(bounds: Rect2D, corridorTop: Float, corridorBottom: Float): Float {
+        val h = bounds.height
+        if (h <= 1f) {
+            return if (bounds.centerY in corridorTop..corridorBottom) 1f else 0f
+        }
+        val overlap = (min(bounds.bottom, corridorBottom) - max(bounds.top, corridorTop)).coerceAtLeast(0f)
+        return overlap / h
+    }
+
     private fun estimateLocalLineHeight(
         candidatesLeft: List<MathStrokeGeometry>,
         equalsBounds: Rect2D,
@@ -268,7 +280,9 @@ object EqualsSignDetector {
         eqWidth: Float,
     ): Float {
         val fallback = (eqHeight * 3.5f).coerceIn(MIN_LINE_HEIGHT_UNITS, MAX_LINE_HEIGHT_UNITS)
-        val probeHalfY = max(eqHeight * 3.5f, eqWidth * 1.8f).coerceIn(25f, 180f)
+        val probeHalfY = max(eqHeight * 2.5f, eqWidth * 1.4f).coerceIn(25f, 140f)
+        val probeTop = equalsBounds.centerY - probeHalfY
+        val probeBottom = equalsBounds.centerY + probeHalfY
         val probeReachX = max(eqWidth * 6.0f, eqHeight * 12.0f).coerceIn(60f, 450f)
         val maxPlausibleHeight = max(eqHeight * 8.0f, eqWidth * 5.0f).coerceIn(90f, 320f)
         val maxPlausibleWidth = max(eqWidth * 10.0f, eqHeight * 16.0f).coerceIn(140f, 700f)
@@ -277,7 +291,7 @@ object EqualsSignDetector {
             val gapX = equalsBounds.left - s.bounds.right
             gapX >= -eqWidth * 0.5f &&
                 gapX <= probeReachX &&
-                abs(s.bounds.centerY - equalsBounds.centerY) <= probeHalfY &&
+                verticalOverlapRatio(s.bounds, probeTop, probeBottom) >= MIN_CORRIDOR_VERTICAL_OVERLAP &&
                 s.bounds.height <= maxPlausibleHeight &&
                 s.bounds.width <= maxPlausibleWidth
         }

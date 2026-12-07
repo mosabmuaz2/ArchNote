@@ -149,6 +149,24 @@ data class PageViewportTransform(
         buildPointerEventToWorldComposeMatrix(scale, pageLeftPx, pageTopPx)
 
     /**
+     * Populates an existing [ComposeMatrix] IN PLACE with the exact screen-to-world transform
+     * (`wx = (sx - pageLeftPx) / scale`, `wy = (sy - pageTopPx) / scale`).
+     *
+     * Mutating a single remembered [ComposeMatrix] in place guarantees that Jetpack Ink's
+     * `InProgressStrokes` (whose internal `pointerInput` coroutine retains the initial
+     * `FloatArray` reference across camera zoom/pan updates) ALWAYS reads the live
+     * [PageViewportTransform] on every `ACTION_DOWN` with sub-pixel parity (`< 0.25 px`).
+     */
+    fun populateScreenToWorldComposeMatrix(out: ComposeMatrix) {
+        val invS = 1f / scale.coerceAtLeast(MIN_SCALE)
+        out.reset()
+        out.values[ComposeMatrix.ScaleX] = invS
+        out.values[ComposeMatrix.ScaleY] = invS
+        out.values[ComposeMatrix.TranslateX] = -pageLeftPx * invS
+        out.values[ComposeMatrix.TranslateY] = -pageTopPx * invS
+    }
+
+    /**
      * Exact algebraic inverse of [populateWorldToScreenMatrix] for `InProgressStrokes`:
      * `wx = (sx - pageLeftPx) / scale`, `wy = (sy - pageTopPx) / scale`.
      */

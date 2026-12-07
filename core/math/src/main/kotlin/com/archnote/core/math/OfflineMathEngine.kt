@@ -266,6 +266,7 @@ class OfflineMathEngine @Inject constructor(
         angleMode: MathAngleMode,
         requireOperator: Boolean,
         assignmentLinesAbove: List<Pair<String, List<TimedInkStroke>>> = emptyList(),
+        precedingAnswerValue: String? = null,
     ): MathRecognitionOutcome {
         if (strokes.isEmpty()) return MathRecognitionOutcome.NoValidExpression
 
@@ -306,9 +307,12 @@ class OfflineMathEngine @Inject constructor(
                 val normalized = normalizeStrokesForMlKit(strokes)?.strokes ?: strokes
                 val has2D = Math2DLayoutParser.has2DStructure(normalized)
                 if (has2D) {
-                    val spatialCandidates = Math2DLayoutParser.parseToExpressionCandidates(normalized) { cluster ->
-                        recognizeClusterWithMlKit(cluster)
-                    }
+                    val spatialCandidates = prependChainedAnswer(
+                        candidates = Math2DLayoutParser.parseToExpressionCandidates(normalized) { cluster ->
+                            recognizeClusterWithMlKit(cluster)
+                        },
+                        precedingAnswerValue = precedingAnswerValue,
+                    )
                     if (spatialCandidates.isNotEmpty()) {
                         val spatialOutcome = evaluateRecognizedCandidatesForPage(
                             pageId = pageId,
@@ -322,8 +326,9 @@ class OfflineMathEngine @Inject constructor(
                     }
                 }
 
-                val candidates = recognizeClusterWithMlKit(normalized)
-                if (candidates.isEmpty()) return@withContext MathRecognitionOutcome.NoValidExpression
+                val rawCandidates = recognizeClusterWithMlKit(normalized)
+                if (rawCandidates.isEmpty()) return@withContext MathRecognitionOutcome.NoValidExpression
+                val candidates = prependChainedAnswer(rawCandidates, precedingAnswerValue)
                 evaluateRecognizedCandidatesForPage(
                     pageId = pageId,
                     candidates = candidates,
@@ -338,6 +343,26 @@ class OfflineMathEngine @Inject constructor(
             MathRecognitionOutcome.Error("Recognition failed")
         }
     }
+
+    internal fun prependChainedAnswer(
+        candidates: List<String>,
+        precedingAnswerValue: String?,
+    ): List<String> {
+        val rawAns = precedingAnswerValue?.trim()?.takeIf { it.isNotEmpty() } ?: return candidates
+        val normalizedAns = rawAns.replace('−', '-')
+        val prefix = if (normalizedAns.startsWith("-")) "($normalizedAns)" else normalizedAns
+        val chained = ArrayList<String>(candidates.size)
+        for (c in candidates) {
+            val t = c.trim()
+            if (t.isNotEmpty() && isLeadingBinaryOperator(t[0])) {
+                chained.add("$prefix$t")
+            }
+        }
+        return if (chained.isEmpty()) candidates else chained + candidates
+    }
+
+    private fun isLeadingBinaryOperator(ch: Char): Boolean =
+        ch == '+' || ch == '-' || ch == '−' || ch == '*' || ch == '/' || ch == '×' || ch == '÷' || ch == '^'
 
     internal fun evaluateRecognizedCandidates(
         candidates: List<String>,

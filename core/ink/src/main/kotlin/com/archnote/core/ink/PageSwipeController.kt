@@ -420,9 +420,9 @@ data class ScrollPanBounds(
  * `DrawingSurface`'s 60/120 Hz `Animatable.animateDecay` and unit verification.
  */
 object ScrollFlingPhysics {
-    const val DEFAULT_FRICTION_MULTIPLIER: Float = 0.65f
-    const val MIN_FLING_VELOCITY_PX_PER_SEC: Float = 120f
-    const val MAX_FLING_VELOCITY_PX_PER_SEC: Float = 16_000f
+    const val DEFAULT_FRICTION_MULTIPLIER: Float = 0.42f
+    const val MIN_FLING_VELOCITY_PX_PER_SEC: Float = 100f
+    const val MAX_FLING_VELOCITY_PX_PER_SEC: Float = 18_000f
 
     fun computePanBounds(
         scale: Float,

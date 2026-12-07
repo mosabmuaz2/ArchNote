@@ -9,9 +9,9 @@ import kotlin.math.PI
  */
 object WritingLockPolicy {
     const val UNLOCK_PILL_MAX_TOUCH_MAJOR_MM: Float = 14.0f
-    const val PALM_CANCEL_TOUCH_MAJOR_MM: Float = 9.5f
+    const val PALM_CANCEL_TOUCH_MAJOR_MM: Float = 8.5f
     const val PALM_CONTACT_AREA_MM2: Float = 72.0f
-    const val STYLUS_POST_LIFT_COOLDOWN_MS: Long = 1200L
+    const val STYLUS_POST_LIFT_COOLDOWN_MS: Long = 650L
 
     /**
      * Converts Android `MotionEvent.getTouchMajor()` (which is reported in PIXELS, not millimeters)

@@ -881,9 +881,9 @@ class SettingsRepositoryImpl @Inject constructor(
             holdToShapeEnabled = prefs[Keys.HOLD_TO_SHAPE_ENABLED] ?: true,
             holdToShapeDelayMs = (prefs[Keys.HOLD_TO_SHAPE_DELAY_MS] ?: 400).coerceIn(350, 800),
             stylusHoverPreviewEnabled = prefs[Keys.STYLUS_HOVER_PREVIEW_ENABLED] ?: true,
-            palmCooldownMs = (prefs[Keys.PALM_COOLDOWN_MS] ?: 500).let { if (it in setOf(500, 800, 1200)) it else 500 },
+            palmCooldownMs = (prefs[Keys.PALM_COOLDOWN_MS] ?: 650).let { if (it in setOf(500, 650, 800, 1200)) it else 650 },
             multiFingerTapUndoRedoEnabled = prefs[Keys.MULTI_FINGER_TAP_UNDO_REDO] ?: true,
-            twoFingerPanInEditMode = prefs[Keys.TWO_FINGER_PAN_IN_EDIT_MODE] ?: true,
+            twoFingerPanInEditMode = prefs[Keys.TWO_FINGER_PAN_IN_EDIT_MODE] ?: false,
             allowTwoFingerPanInWritingLock = prefs[Keys.ALLOW_TWO_FINGER_PAN_IN_WRITING_LOCK] ?: false,
             autoHideTopBarOnStylus = prefs[Keys.AUTO_HIDE_TOP_BAR_ON_STYLUS] ?: true,
             autoMathSolverEnabled = prefs[Keys.AUTO_MATH_SOLVER_ENABLED] ?: true,
@@ -967,7 +967,7 @@ class SettingsRepositoryImpl @Inject constructor(
     }
 
     override suspend fun setPalmCooldownMs(cooldownMs: Int) {
-        val safe = if (cooldownMs in setOf(500, 800, 1200)) cooldownMs else 500
+        val safe = if (cooldownMs in setOf(500, 650, 800, 1200)) cooldownMs else 650
         context.archNoteDataStore.edit { it[Keys.PALM_COOLDOWN_MS] = safe }
     }
 

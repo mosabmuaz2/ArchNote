@@ -1152,6 +1152,7 @@ private fun SettingsItemsList(
                     SegmentedChoiceRow(
                         options = listOf(
                             500 to "500 ms",
+                            650 to "650 ms",
                             800 to "800 ms",
                             1200 to "1200 ms",
                         ),
