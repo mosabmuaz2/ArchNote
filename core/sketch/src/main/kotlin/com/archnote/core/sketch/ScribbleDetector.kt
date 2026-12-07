@@ -41,21 +41,21 @@ data class ScribbleTarget(
  * All units are world units (1.0 = 0.1 mm).
  */
 class ScribbleDetector(
-    private val minReversals: Int = 4,
+    private val minReversals: Int = 5,
     private val reversalAngleDeg: Float = 145f,
     private val minLocalTurnDeg: Float = 120f,
     private val minSegmentUnits: Float = 20f,
     private val resampleUnits: Float = 10f,
     private val rdpEpsilonUnits: Float = 8f,
-    private val minPathToDiagonal: Float = 3.0f,
-    private val minPathToMaxDimension: Float = 4.2f,
-    private val minCentralBandPasses: Int = 3,
+    private val minPathToDiagonal: Float = 3.2f,
+    private val minPathToMaxDimension: Float = 4.5f,
+    private val minCentralBandPasses: Int = 4,
     private val minSelfIntersections: Int = 3,
     private val minDiagonalUnits: Float = 60f,
-    private val maxBoundsDimensionUnits: Float = 1000f,
+    private val maxBoundsDimensionUnits: Float = 850f,
     private val overlapRadiusUnits: Float = 22f,
     private val overlapMinIndexGap: Int = 8,
-    private val minOverlapDensity: Float = 0.4f,
+    private val minOverlapDensity: Float = 0.45f,
 ) {
     fun detect(points: List<Point2D>): ScribbleResult? {
         if (points.size < 8) return null
@@ -181,11 +181,8 @@ class ScribbleDetector(
             val hasRealContact = distinctCrossings >= 1 || minDist <= crossingProximityUnits
             if (!hasRealContact) continue
 
-            if (distinctCrossings >= minTargetCrossings) {
-                hits.add(target.id)
-                continue
-            }
-
+            // Ultra-conservative gate: MUST overlap >= 35% of the existing stroke's bounding box
+            // with real geometric contact (never erase normal handwriting on incidental crossings).
             val coverage = paddedBoundsCoverageRatio(scribbleBounds, target.bounds, padUnits = 5f)
             if (coverage >= minTargetCoverageRatio) {
                 hits.add(target.id)
@@ -232,7 +229,7 @@ class ScribbleDetector(
             val b = smoothed[ib]
             val c = smoothed[ic]
             val macroTurn = PolylineMath.angleBetweenDeg(b.x - a.x, b.y - a.y, c.x - b.x, c.y - b.y)
-            if (macroTurn < reversalAngleDeg) continue
+            if (macroTurn <= reversalAngleDeg) continue
 
             val pPrev = resampled[(ib - localWindow).coerceAtLeast(0)]
             val pNext = resampled[(ib + localWindow).coerceAtMost(resampled.lastIndex)]

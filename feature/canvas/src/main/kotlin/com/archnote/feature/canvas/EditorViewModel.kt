@@ -573,6 +573,7 @@ class EditorViewModel @Inject constructor(
     private val mathEquationLinks = MathEquationLinkManager()
     private var pendingMathPreview: PendingMathPreviewData? = null
     private val slotWriteMutex = Mutex()
+    private val verticalPageWriteMutex = Mutex()
     private var pendingSlotWrites: Int = 0
 
     // Persisted CameraState surviving Settings navigation (and per-page poses inside CameraState)
@@ -2672,28 +2673,35 @@ class EditorViewModel @Inject constructor(
                 verticalPageSnapshots = current.verticalPageSnapshots + (targetPage.id to updatedSnap),
             )
         }
+        // Never cancel an in-flight Room save on rapid multi-stroke writing across vertical pages!
+        // Serialize persistence via verticalPageWriteMutex so every stroke is saved cleanly.
+        val persistJob = viewModelScope.launch {
+            verticalPageWriteMutex.withLock {
+                pendingPageInsertJob?.join()
+                val before = pageRepository.loadPageContent(targetPage.id)
+                val maxExistingZ = maxOf(
+                    before.strokes.maxOfOrNull { it.zIndex } ?: 0L,
+                    before.shapes.maxOfOrNull { it.zIndex } ?: 0L,
+                    before.stamps.maxOfOrNull { it.zIndex } ?: 0L,
+                    before.images.maxOfOrNull { it.zIndex } ?: 0L,
+                    before.textBoxes.maxOfOrNull { it.zIndex } ?: 0L,
+                    before.stickyNotes.maxOfOrNull { it.zIndex } ?: 0L,
+                )
+                val finalNextZ = maxOf(targetZ, maxExistingZ + newInkStrokes.size + 1L)
+                val after = before.copy(strokes = before.strokes.addAll(newInkStrokes))
+                val diff = PageDiff.between(
+                    pageId = targetPage.id,
+                    previous = before,
+                    current = after,
+                    nextZIndex = finalNextZ,
+                )
+                pageRepository.enqueueDiff(diff)
+                pageRepository.flush()
+            }
+        }
         verticalActivateJob?.cancel()
         verticalActivateJob = viewModelScope.launch {
-            pendingPageInsertJob?.join()
-            val before = pageRepository.loadPageContent(targetPage.id)
-            val maxExistingZ = maxOf(
-                before.strokes.maxOfOrNull { it.zIndex } ?: 0L,
-                before.shapes.maxOfOrNull { it.zIndex } ?: 0L,
-                before.stamps.maxOfOrNull { it.zIndex } ?: 0L,
-                before.images.maxOfOrNull { it.zIndex } ?: 0L,
-                before.textBoxes.maxOfOrNull { it.zIndex } ?: 0L,
-                before.stickyNotes.maxOfOrNull { it.zIndex } ?: 0L,
-            )
-            val finalNextZ = maxOf(targetZ, maxExistingZ + newInkStrokes.size + 1L)
-            val after = before.copy(strokes = before.strokes.addAll(newInkStrokes))
-            val diff = PageDiff.between(
-                pageId = targetPage.id,
-                previous = before,
-                current = after,
-                nextZIndex = finalNextZ,
-            )
-            pageRepository.enqueueDiff(diff)
-            pageRepository.flush()
+            persistJob.join()
             openPageAt(targetIdx)
         }
         return displayStrokes
@@ -2739,6 +2747,7 @@ class EditorViewModel @Inject constructor(
 
         val previous = history.current
         val displayStrokes = ArrayList<Stroke>(finishedStrokes.size)
+        val newRenderItems = ArrayList<RenderStrokeItem>(finishedStrokes.size)
         val newInkStrokes = finishedStrokes.map { rawStroke ->
             val stabilizedStroke = if (stabilization > 0) {
                 GeometryStrokeFactory.stabilizeStroke(rawStroke, stabilization)
@@ -2763,13 +2772,31 @@ class EditorViewModel @Inject constructor(
             }
             val z = nextZIndex++
             val id = UuidV7.next(now + z)
-            displayStrokes.add(
-                displayInkMapper.mapStroke(
-                    strokeId = id,
-                    stroke = trueStroke,
-                    trueColorArgb = trueColorArgb,
-                    paper = state.effectivePaper,
+            val disp = displayInkMapper.mapStroke(
+                strokeId = id,
+                stroke = trueStroke,
+                trueColorArgb = trueColorArgb,
+                paper = state.effectivePaper,
+                layer = layer,
+            )
+            displayStrokes.add(disp)
+            val needsDash = (layer == InkLayer.INK) &&
+                (lineStyle == LineStyle.DASHED || lineStyle == LineStyle.DASH_DOT)
+            val dashPts = if (needsDash) GeometryStrokeFactory.strokeInputPoints(disp).toImmutableList() else null
+            newRenderItems.add(
+                RenderStrokeItem(
+                    id = id,
+                    displayStroke = disp,
                     layer = layer,
+                    minX = box.xMin,
+                    minY = box.yMin,
+                    maxX = box.xMax,
+                    maxY = box.yMax,
+                    zIndex = z,
+                    lineStyle = if (needsDash) lineStyle else LineStyle.SOLID,
+                    displayColorArgb = if (needsDash) disp.brush.colorIntArgb else 0,
+                    strokeWidthUnits = if (needsDash) sizeUnits else 0f,
+                    dashPolyline = dashPts,
                 ),
             )
             InkStroke(
@@ -2786,6 +2813,33 @@ class EditorViewModel @Inject constructor(
                 layer = layer,
                 createdAt = now,
             )
+        }
+
+        // SYNCHRONOUS optimistic publish to _pageRenderState BEFORE async publishRenderState / Room
+        // persistence so the finished stroke is visible on the exact same frame (zero vanishing!).
+        _pageRenderState.update { current ->
+            if (current.pageId != page.id) {
+                current
+            } else {
+                val existingIds = current.strokes.mapTo(HashSet(current.strokes.size)) { it.id }
+                val toAppend = newRenderItems.filterNot { it.id in existingIds }
+                if (toAppend.isEmpty()) {
+                    current
+                } else {
+                    val updatedStrokes = (current.strokes + toAppend).toImmutableList()
+                    val existingSnap = current.verticalPageSnapshots[page.id]
+                    val updatedSnaps = if (existingSnap != null) {
+                        current.verticalPageSnapshots + (page.id to existingSnap.copy(strokes = updatedStrokes))
+                    } else {
+                        current.verticalPageSnapshots
+                    }
+                    current.copy(
+                        strokesRevision = current.strokesRevision + 1L,
+                        strokes = updatedStrokes,
+                        verticalPageSnapshots = updatedSnaps,
+                    )
+                }
+            }
         }
 
         val nextContent = previous.copy(

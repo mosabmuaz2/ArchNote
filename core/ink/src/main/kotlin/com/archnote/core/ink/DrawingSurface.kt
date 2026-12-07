@@ -10,8 +10,7 @@ import android.graphics.RectF as AndroidRectF
 import android.graphics.Typeface
 import android.os.Build
 import android.view.HapticFeedbackConstants
-import android.view.View
-import android.view.ViewGroup
+import android.view.MotionEvent
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.StrokeCap
@@ -55,7 +54,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -87,13 +85,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.util.fastForEach
 import androidx.core.graphics.withSave
-import androidx.ink.authoring.ExperimentalCustomShapeWorkflowApi
-import androidx.ink.authoring.InProgressShapesView
-import androidx.ink.authoring.InProgressStrokesView
-import androidx.ink.authoring.compose.InProgressStrokes
 import androidx.ink.brush.Brush
+import androidx.ink.brush.InputToolType
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import androidx.ink.strokes.ImmutableStrokeInputBatch
+import androidx.ink.strokes.InProgressStroke
+import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
+import androidx.ink.strokes.StrokeInput
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.archnote.core.designsystem.LocalArchNoteColors
 import com.archnote.core.designsystem.PaperPalettes
@@ -229,11 +228,349 @@ private data class PendingWetStroke(
     val stroke: Stroke,
     val layer: InkLayer,
     val submittedAtRevision: Long,
+    val minX: Float,
+    val minY: Float,
+    val maxX: Float,
+    val maxY: Float,
     val lineStyle: LineStyle = LineStyle.SOLID,
     val displayColorArgb: Int = 0,
     val strokeWidthUnits: Float = 0f,
     val dashPolyline: List<Point2D>? = null,
+) {
+    companion object {
+        fun fromStroke(
+            stroke: Stroke,
+            layer: InkLayer,
+            submittedAtRevision: Long,
+            lineStyle: LineStyle = LineStyle.SOLID,
+            displayColorArgb: Int = 0,
+            strokeWidthUnits: Float = 0f,
+            dashPolyline: List<Point2D>? = null,
+        ): PendingWetStroke {
+            val box = stroke.shape.computeBoundingBox()
+            return PendingWetStroke(
+                stroke = stroke,
+                layer = layer,
+                submittedAtRevision = submittedAtRevision,
+                minX = box?.xMin ?: 0f,
+                minY = box?.yMin ?: 0f,
+                maxX = box?.xMax ?: 0f,
+                maxY = box?.yMax ?: 0f,
+                lineStyle = lineStyle,
+                displayColorArgb = displayColorArgb,
+                strokeWidthUnits = strokeWidthUnits,
+                dashPolyline = dashPolyline,
+            )
+        }
+    }
+}
+
+private fun isPendingStrokeInCommitted(
+    pending: PendingWetStroke,
+    committed: List<RenderStrokeItem>,
+): Boolean {
+    val pCount = pending.stroke.inputs.size
+    for (i in committed.indices) {
+        val item = committed[i]
+        if (item.displayStroke === pending.stroke) return true
+        if (item.displayStroke.inputs.size == pCount &&
+            kotlin.math.abs(item.minX - pending.minX) < 0.05f &&
+            kotlin.math.abs(item.minY - pending.minY) < 0.05f &&
+            kotlin.math.abs(item.maxX - pending.maxX) < 0.05f &&
+            kotlin.math.abs(item.maxY - pending.maxY) < 0.05f
+        ) {
+            return true
+        }
+    }
+    return false
+}
+
+private data class FinishedWetStroke(
+    val pageId: String,
+    val stroke: Stroke,
+    val layer: InkLayer,
+    val lineStyle: LineStyle,
+    val displayColorArgb: Int,
+    val strokeWidthUnits: Float,
+    val dashPolyline: List<Point2D>?,
 )
+
+/**
+ * Unified single-canvas wet stroke controller.
+ *
+ * Maps raw stylus `(sx, sy)` through the EXACT mathematical inverse (`screenToWorld`) of the
+ * locked page's `PageViewportTransform`, feeds directly into an in-memory [InProgressStroke],
+ * and invalidates the EXACT SAME `Canvas` draw scope via [drawTick] (zero recompositions,
+ * zero dual-layer SurfaceView transform mismatch, zero jump/shrink on pen lift).
+ */
+private class SingleCanvasWetStrokeController {
+    val inProgressStroke = InProgressStroke()
+    private val scratchBatch = MutableStrokeInputBatch()
+
+    var drawTick by mutableLongStateOf(0L)
+        private set
+
+    var hasActiveStroke: Boolean = false
+        private set
+    var activePageId: String? = null
+        private set
+    var activeTransform: PageViewportTransform? = null
+        private set
+    var activeLayer: InkLayer = InkLayer.INK
+        private set
+    var activeLineStyle: LineStyle = LineStyle.SOLID
+        private set
+    var activeColorArgb: Int = 0
+        private set
+    var activeWidthUnits: Float = 0f
+        private set
+    val dashPoints: ArrayList<Point2D> = ArrayList(128)
+    var pointCount: Int = 0
+        private set
+
+    private var startUptimeMs: Long = 0L
+    private var lastElapsedMs: Long = -1L
+    private var lastWorldX: Float = Float.NaN
+    private var lastWorldY: Float = Float.NaN
+    private var strokeHasTilt: Boolean = false
+    private var strokeHasOrientation: Boolean = false
+
+    fun begin(
+        pageId: String,
+        transform: PageViewportTransform,
+        brush: Brush,
+        layer: InkLayer,
+        lineStyle: LineStyle,
+        colorArgb: Int,
+        widthUnits: Float,
+        screenPos: Offset,
+        uptimeMs: Long,
+        rawPressure: Float,
+        rawTilt: Float,
+        rawOrientation: Float,
+    ) {
+        inProgressStroke.clear()
+        inProgressStroke.start(brush)
+        activePageId = pageId
+        activeTransform = transform
+        activeLayer = layer
+        activeLineStyle = lineStyle
+        activeColorArgb = colorArgb
+        activeWidthUnits = widthUnits
+        dashPoints.clear()
+        pointCount = 0
+        startUptimeMs = uptimeMs
+        lastElapsedMs = -1L
+        lastWorldX = Float.NaN
+        lastWorldY = Float.NaN
+
+        val maxTilt = (Math.PI * 0.5).toFloat()
+        val maxOrient = (Math.PI * 2.0).toFloat()
+        strokeHasTilt = rawTilt.isFinite() && rawTilt in 0f..maxTilt
+        strokeHasOrientation = rawOrientation.isFinite() && rawOrientation in -maxOrient..maxOrient
+
+        val world = transform.screenToWorld(screenPos.x, screenPos.y)
+        if (!world.x.isFinite() || !world.y.isFinite()) {
+            inProgressStroke.clear()
+            hasActiveStroke = false
+            return
+        }
+
+        scratchBatch.clear()
+        addSampleToBatch(
+            worldX = world.x,
+            worldY = world.y,
+            rawElapsedMs = 0L,
+            rawPressure = rawPressure,
+            rawTilt = rawTilt,
+            rawOrientation = rawOrientation,
+        )
+        runCatching {
+            inProgressStroke.enqueueInputs(scratchBatch, ImmutableStrokeInputBatch.EMPTY)
+            inProgressStroke.updateShape(0L)
+        }
+        hasActiveStroke = true
+        drawTick++
+    }
+
+    fun move(
+        change: androidx.compose.ui.input.pointer.PointerInputChange,
+        motionEvent: MotionEvent?,
+    ) {
+        val tx = activeTransform ?: return
+        if (!hasActiveStroke) return
+
+        var tilt = Float.NaN
+        var orient = Float.NaN
+        if (motionEvent != null && motionEvent.pointerCount > 0) {
+            val idx = motionEvent.findPointerIndex(change.id.value.toInt())
+                .takeIf { it in 0 until motionEvent.pointerCount } ?: 0
+            tilt = motionEvent.getAxisValue(MotionEvent.AXIS_TILT, idx)
+            orient = motionEvent.getOrientation(idx)
+        }
+
+        scratchBatch.clear()
+        var addedAny = false
+        for (h in change.historical) {
+            val hw = tx.screenToWorld(h.position.x, h.position.y)
+            val rawElapsed = (h.uptimeMillis - startUptimeMs).coerceAtLeast(0L)
+            if (addSampleToBatch(hw.x, hw.y, rawElapsed, change.pressure, tilt, orient)) {
+                addedAny = true
+            }
+        }
+        val w = tx.screenToWorld(change.position.x, change.position.y)
+        val rawElapsed = (change.uptimeMillis - startUptimeMs).coerceAtLeast(0L)
+        if (addSampleToBatch(w.x, w.y, rawElapsed, change.pressure, tilt, orient)) {
+            addedAny = true
+        }
+
+        if (addedAny) {
+            runCatching {
+                inProgressStroke.enqueueInputs(scratchBatch, ImmutableStrokeInputBatch.EMPTY)
+                inProgressStroke.updateShape(lastElapsedMs.coerceAtLeast(0L))
+            }
+            drawTick++
+        }
+    }
+
+    fun finish(
+        screenPos: Offset,
+        uptimeMs: Long,
+        rawPressure: Float,
+        rawTilt: Float,
+        rawOrientation: Float,
+        isCancel: Boolean,
+    ): FinishedWetStroke? {
+        val tx = activeTransform
+        val pId = activePageId
+        if (!hasActiveStroke || tx == null || pId == null) {
+            clear()
+            return null
+        }
+        // NEVER discard a stroke on ACTION_CANCEL if >= 2 points were already drawn!
+        if (isCancel && pointCount < 2) {
+            clear()
+            return null
+        }
+
+        if (!isCancel) {
+            val w = tx.screenToWorld(screenPos.x, screenPos.y)
+            val rawElapsed = (uptimeMs - startUptimeMs).coerceAtLeast(0L)
+            scratchBatch.clear()
+            if (addSampleToBatch(w.x, w.y, rawElapsed, rawPressure, rawTilt, rawOrientation)) {
+                runCatching {
+                    inProgressStroke.enqueueInputs(scratchBatch, ImmutableStrokeInputBatch.EMPTY)
+                }
+            }
+        }
+
+        val finalized = runCatching {
+            inProgressStroke.finishInput()
+            inProgressStroke.updateShape(lastElapsedMs.coerceAtLeast(0L))
+            inProgressStroke.toImmutable()
+        }.getOrNull()
+
+        if (finalized == null) {
+            clear()
+            return null
+        }
+
+        return FinishedWetStroke(
+            pageId = pId,
+            stroke = finalized,
+            layer = activeLayer,
+            lineStyle = activeLineStyle,
+            displayColorArgb = activeColorArgb,
+            strokeWidthUnits = activeWidthUnits,
+            dashPolyline = if (activeLineStyle == LineStyle.DASHED || activeLineStyle == LineStyle.DASH_DOT) {
+                dashPoints.toList()
+            } else {
+                null
+            },
+        )
+    }
+
+    fun clear() {
+        inProgressStroke.clear()
+        hasActiveStroke = false
+        activePageId = null
+        activeTransform = null
+        dashPoints.clear()
+        pointCount = 0
+        lastElapsedMs = -1L
+        lastWorldX = Float.NaN
+        lastWorldY = Float.NaN
+        drawTick++
+    }
+
+    private fun addSampleToBatch(
+        worldX: Float,
+        worldY: Float,
+        rawElapsedMs: Long,
+        rawPressure: Float,
+        rawTilt: Float,
+        rawOrientation: Float,
+    ): Boolean {
+        if (!worldX.isFinite() || !worldY.isFinite()) return false
+        val elapsed = if (lastElapsedMs < 0L) {
+            rawElapsedMs.coerceAtLeast(0L)
+        } else {
+            val samePos = kotlin.math.abs(worldX - lastWorldX) < 1e-3f &&
+                kotlin.math.abs(worldY - lastWorldY) < 1e-3f
+            if (samePos && rawElapsedMs <= lastElapsedMs) return false
+            if (rawElapsedMs < lastElapsedMs) lastElapsedMs else rawElapsedMs
+        }
+        if (lastElapsedMs >= 0L &&
+            elapsed == lastElapsedMs &&
+            kotlin.math.abs(worldX - lastWorldX) < 1e-3f &&
+            kotlin.math.abs(worldY - lastWorldY) < 1e-3f
+        ) {
+            return false
+        }
+
+        val pressure = if (rawPressure.isFinite() && rawPressure >= 0f) {
+            rawPressure.coerceIn(0f, 1f)
+        } else {
+            0.5f
+        }
+        val maxTilt = (Math.PI * 0.5).toFloat()
+        val maxOrient = (Math.PI * 2.0).toFloat()
+        val tilt = if (strokeHasTilt) {
+            if (rawTilt.isFinite()) rawTilt.coerceIn(0f, maxTilt) else 0f
+        } else {
+            StrokeInput.NO_TILT
+        }
+        val orient = if (strokeHasOrientation) {
+            if (rawOrientation.isFinite()) {
+                val mod = rawOrientation % maxOrient
+                if (mod < 0f) mod + maxOrient else mod
+            } else {
+                0f
+            }
+        } else {
+            StrokeInput.NO_ORIENTATION
+        }
+
+        scratchBatch.add(
+            type = InputToolType.STYLUS,
+            x = worldX,
+            y = worldY,
+            elapsedTimeMillis = elapsed,
+            strokeUnitLengthCm = 0.01f,
+            pressure = pressure,
+            tiltRadians = tilt,
+            orientationRadians = orient,
+        )
+        lastElapsedMs = elapsed
+        lastWorldX = worldX
+        lastWorldY = worldY
+        pointCount++
+        if (activeLineStyle == LineStyle.DASHED || activeLineStyle == LineStyle.DASH_DOT) {
+            dashPoints.add(Point2D(worldX, worldY))
+        }
+        return true
+    }
+}
 
 /**
  * Flicker-free Wet + Dry Ink Canvas with verified Spike S-1 Hardware Palm Rejection.
@@ -437,15 +774,38 @@ fun DrawingSurface(
         CanvasStrokeRenderer.create(textureStore)
     }
 
-    // Synchronous wet -> dry handoff buffer keyed by pageId preventing 1-frame flicker (Ink skill mandatory rule)
-    var pendingStrokes by remember(pageId) { mutableStateOf<List<PendingWetStroke>>(emptyList()) }
+    // Synchronous optimistic commit buffer keyed by pageId (survives page switches in vertical mode;
+    // entries are ONLY removed once committed strokes for that pageId contain the finished stroke).
+    var optimisticStrokesByPage by remember { mutableStateOf<Map<String, List<PendingWetStroke>>>(emptyMap()) }
+    val wetController = remember { SingleCanvasWetStrokeController() }
     val latestRevision by rememberUpdatedState(strokesRevision)
 
+    fun addOptimisticStrokes(targetPageId: String, items: List<PendingWetStroke>) {
+        if (items.isEmpty()) return
+        val existing = optimisticStrokesByPage[targetPageId].orEmpty()
+        optimisticStrokesByPage = optimisticStrokesByPage + (targetPageId to (existing + items))
+    }
+
     SideEffect {
-        if (pendingStrokes.isNotEmpty()) {
-            val remaining = pendingStrokes.filter { it.submittedAtRevision >= strokesRevision }
-            if (remaining.size != pendingStrokes.size) {
-                pendingStrokes = remaining
+        if (optimisticStrokesByPage.isNotEmpty()) {
+            var changed = false
+            val next = LinkedHashMap<String, List<PendingWetStroke>>(optimisticStrokesByPage.size)
+            for ((pId, pendingList) in optimisticStrokesByPage) {
+                val committedList = if (pId == pageId) strokes else verticalPageSnapshots[pId]?.strokes
+                val remaining = if (committedList != null) {
+                    pendingList.filterNot { isPendingStrokeInCommitted(it, committedList) }
+                } else {
+                    pendingList
+                }
+                if (remaining.size != pendingList.size) changed = true
+                if (remaining.isNotEmpty()) {
+                    next[pId] = remaining
+                } else if (pendingList.isNotEmpty()) {
+                    changed = true
+                }
+            }
+            if (changed) {
+                optimisticStrokesByPage = next
             }
         }
     }
@@ -775,23 +1135,9 @@ fun DrawingSurface(
             }
         }
 
-        // Single source of truth pointer-to-world matrix for InProgressStrokes wet ink.
-        // Mutated IN PLACE from the EXACT same PageViewportTransform used by CanvasStrokeRenderer.draw(...)
-        // so InProgressStrokes's long-lived pointerInput coroutine ALWAYS reads the live zoom & pan
-        // transform on every ACTION_DOWN (zero wet-to-dry jump or shrink at any zoom level!).
-        val pointerToWorldMatrix = remember { androidx.compose.ui.graphics.Matrix() }
-        val activeWetTransform = activePageTransform()
-        activeWetTransform.populateScreenToWorldComposeMatrix(pointerToWorldMatrix)
-        val latestWetTransform by rememberUpdatedState(activeWetTransform)
-        // FIFO queue pairing every in-flight wet stroke with the exact transform active at ACTION_DOWN
-        // so rapid multi-stroke handwriting never clobbers an earlier stroke's transform.
-        val inFlightWetTransforms = remember { ArrayDeque<PageViewportTransform>() }
-        SideEffect {
-            activePageTransform().populateScreenToWorldComposeMatrix(pointerToWorldMatrix)
-            ensureWetInkViewIdentityTransform(view)
-        }
-
-        // Layers 1..5: Paper, Template, Clipped Behind-Ink Highlighters, Clipped Dry Ink, Overlays
+        // Unified Single-Canvas Ink Pipeline: live wet ink AND committed dry ink render inside
+        // the EXACT SAME Canvas using the EXACT SAME PageViewportTransform (zero jump/shrink!).
+        // Layers 1..5: Paper, Template, Clipped Behind-Ink Highlighters, Clipped Dry + Wet Ink, Overlays
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -800,6 +1146,9 @@ fun DrawingSurface(
                     translationX = if (liveOffset != 0f) liveOffset else swipeSlideAnim.value
                 },
         ) {
+            // Read wet stroke tick in draw phase ONLY (zero recompositions during active drawing)
+            @Suppress("UNUSED_VARIABLE")
+            val wetDrawTick = wetController.drawTick
             val scale = cameraState.worldToScreenScale
             val panX = cameraState.panX
             val panY = cameraState.panY
@@ -926,7 +1275,11 @@ fun DrawingSurface(
                         )
                     }
 
-                    if (snap != null) {
+                    val vOptimistic = optimisticStrokesByPage[vFrame.pageId].orEmpty()
+                    val vWetActive = wetController.hasActiveStroke &&
+                        wetController.activePageId == vFrame.pageId &&
+                        snapPreviewState.value == null
+                    if (snap != null || vOptimistic.isNotEmpty() || vWetActive) {
                         val cL = vLeft.coerceIn(0f, size.width)
                         val cT = vTop.coerceIn(0f, size.height)
                         val cR = (vLeft + vW * scale).coerceIn(cL, size.width)
@@ -934,7 +1287,8 @@ fun DrawingSurface(
                         if (cR > cL && cB > cT) {
                             vTx.populateWorldToScreenMatrix(worldToScreenMatrix)
                             val vHlPaint = if (vPaper == PaperType.SMART_DARK) highlightDarkPaint else highlightLightPaint
-                            if (snap.shapeFills.isNotEmpty()) {
+                            val vCommittedStrokes = snap?.strokes.orEmpty()
+                            if (snap != null && snap.shapeFills.isNotEmpty()) {
                                 nativeCanvasV.withSave {
                                     clipRect(cL, cT, cR, cB)
                                     concat(worldToScreenMatrix)
@@ -943,22 +1297,33 @@ fun DrawingSurface(
                                     }
                                 }
                             }
-                            if (snap.strokes.any { it.layer == InkLayer.HIGHLIGHT }) {
+                            val vHasHl = vCommittedStrokes.any { it.layer == InkLayer.HIGHLIGHT } ||
+                                vOptimistic.any { it.layer == InkLayer.HIGHLIGHT } ||
+                                (vWetActive && wetController.activeLayer == InkLayer.HIGHLIGHT)
+                            if (vHasHl) {
                                 drawContext.canvas.withSaveLayer(Rect(cL, cT, cR, cB), vHlPaint) {
                                     nativeCanvasV.withSave {
                                         clipRect(cL, cT, cR, cB)
                                         concat(worldToScreenMatrix)
-                                        snap.strokes.fastForEach { item ->
+                                        vCommittedStrokes.fastForEach { item ->
                                             if (item.layer == InkLayer.HIGHLIGHT) {
                                                 renderer.draw(this, item.displayStroke, worldToScreenMatrix)
                                             }
+                                        }
+                                        vOptimistic.fastForEach { pending ->
+                                            if (pending.layer == InkLayer.HIGHLIGHT && !isPendingStrokeInCommitted(pending, vCommittedStrokes)) {
+                                                renderer.draw(this, pending.stroke, worldToScreenMatrix)
+                                            }
+                                        }
+                                        if (vWetActive && wetController.activeLayer == InkLayer.HIGHLIGHT) {
+                                            renderer.draw(this, wetController.inProgressStroke, worldToScreenMatrix)
                                         }
                                     }
                                 }
                             }
                             nativeCanvasV.withSave {
                                 clipRect(cL, cT, cR, cB)
-                                if (snap.images.isNotEmpty() && imageBitmapCache != null) {
+                                if (snap != null && snap.images.isNotEmpty() && imageBitmapCache != null) {
                                     snap.images.fastForEach { img ->
                                         val bmp = imageBitmapCache.getCached(img.mediaSha256)
                                         if (bmp != null) {
@@ -970,7 +1335,7 @@ fun DrawingSurface(
                                 }
                                 withSave {
                                     concat(worldToScreenMatrix)
-                                    snap.strokes.fastForEach { item ->
+                                    vCommittedStrokes.fastForEach { item ->
                                         if (item.layer == InkLayer.INK) {
                                             if ((item.lineStyle == LineStyle.DASHED || item.lineStyle == LineStyle.DASH_DOT) &&
                                                 item.dashPolyline != null && item.dashPolyline.size >= 2
@@ -984,29 +1349,58 @@ fun DrawingSurface(
                                             }
                                         }
                                     }
-                                }
-                                snap.stampLabels.fastForEach { label ->
-                                    val scr = vTx.projectStampLabelScreen(
-                                        worldX = label.worldX,
-                                        worldY = label.worldY,
-                                    )
-                                    val textPx = (label.fontSizeUnits * scale).coerceIn(8f * density.density, 96f * density.density)
-                                    stampLabelPaint.textSize = textPx
-                                    stampLabelPaint.color = label.colorArgb
-                                    withSave {
-                                        translate(scr.x, scr.y)
-                                        if (label.rotationDeg != 0f) rotate(label.rotationDeg)
-                                        drawText(label.text, 0f, textPx * 0.15f, stampLabelPaint)
+                                    vOptimistic.fastForEach { pending ->
+                                        if (pending.layer == InkLayer.INK && !isPendingStrokeInCommitted(pending, vCommittedStrokes)) {
+                                            if ((pending.lineStyle == LineStyle.DASHED || pending.lineStyle == LineStyle.DASH_DOT) &&
+                                                pending.dashPolyline != null && pending.dashPolyline.size >= 2
+                                            ) {
+                                                drawDashedPolylineNative(
+                                                    this, pending.dashPolyline, pending.lineStyle, pending.strokeWidthUnits,
+                                                    pending.displayColorArgb, dashPath, dashPaint, dashEffectCache,
+                                                )
+                                            } else {
+                                                renderer.draw(this, pending.stroke, worldToScreenMatrix)
+                                            }
+                                        }
+                                    }
+                                    if (vWetActive && wetController.activeLayer == InkLayer.INK) {
+                                        if ((wetController.activeLineStyle == LineStyle.DASHED || wetController.activeLineStyle == LineStyle.DASH_DOT) &&
+                                            wetController.dashPoints.size >= 2
+                                        ) {
+                                            drawDashedPolylineNative(
+                                                this, wetController.dashPoints, wetController.activeLineStyle,
+                                                wetController.activeWidthUnits, wetController.activeColorArgb,
+                                                dashPath, dashPaint, dashEffectCache,
+                                            )
+                                        } else {
+                                            renderer.draw(this, wetController.inProgressStroke, worldToScreenMatrix)
+                                        }
                                     }
                                 }
-                                snap.textBoxes.fastForEach { tb ->
-                                    TextBoxCanvasRenderer.drawTextBoxNative(this, tb, worldToScreenMatrix)
-                                }
-                                snap.stickyNotes.fastForEach { note ->
-                                    StickyNoteCanvasRenderer.drawStickyNoteNative(this, note, vPaper, worldToScreenMatrix)
-                                }
-                                snap.mathFormulaCards.fastForEach { card ->
-                                    MathFormulaCardRenderer.drawCardNative(this, card, worldToScreenMatrix)
+                                if (snap != null) {
+                                    snap.stampLabels.fastForEach { label ->
+                                        val scr = vTx.projectStampLabelScreen(
+                                            worldX = label.worldX,
+                                            worldY = label.worldY,
+                                        )
+                                        val textPx = (label.fontSizeUnits * scale).coerceIn(8f * density.density, 96f * density.density)
+                                        stampLabelPaint.textSize = textPx
+                                        stampLabelPaint.color = label.colorArgb
+                                        withSave {
+                                            translate(scr.x, scr.y)
+                                            if (label.rotationDeg != 0f) rotate(label.rotationDeg)
+                                            drawText(label.text, 0f, textPx * 0.15f, stampLabelPaint)
+                                        }
+                                    }
+                                    snap.textBoxes.fastForEach { tb ->
+                                        TextBoxCanvasRenderer.drawTextBoxNative(this, tb, worldToScreenMatrix)
+                                    }
+                                    snap.stickyNotes.fastForEach { note ->
+                                        StickyNoteCanvasRenderer.drawStickyNoteNative(this, note, vPaper, worldToScreenMatrix)
+                                    }
+                                    snap.mathFormulaCards.fastForEach { card ->
+                                        MathFormulaCardRenderer.drawCardNative(this, card, worldToScreenMatrix)
+                                    }
                                 }
                             }
                         }
@@ -1194,8 +1588,13 @@ fun DrawingSurface(
                 }
 
                 // Layer 3: Behind-ink Smart Highlighters composited in one saveLayer, clipped strictly to paper bounds
+                val activeOptimistic = optimisticStrokesByPage[pageId].orEmpty()
+                val activeWetOnPage = wetController.hasActiveStroke &&
+                    wetController.activePageId == pageId &&
+                    snapPreviewState.value == null
                 val hasHighlights = strokes.any { it.layer == InkLayer.HIGHLIGHT } ||
-                    pendingStrokes.any { it.layer == InkLayer.HIGHLIGHT }
+                    activeOptimistic.any { it.layer == InkLayer.HIGHLIGHT } ||
+                    (activeWetOnPage && wetController.activeLayer == InkLayer.HIGHLIGHT)
                 if (hasHighlights) {
                     val pageLayerRect = Rect(clipLeft, clipTop, clipRight, clipBottom)
                     drawContext.canvas.withSaveLayer(pageLayerRect, highlightPaint) {
@@ -1215,14 +1614,17 @@ fun DrawingSurface(
                                         )
                                     }
                                 }
-                                pendingStrokes.fastForEach { pending ->
-                                    if (pending.layer == InkLayer.HIGHLIGHT) {
+                                activeOptimistic.fastForEach { pending ->
+                                    if (pending.layer == InkLayer.HIGHLIGHT && !isPendingStrokeInCommitted(pending, strokes)) {
                                         renderer.draw(
                                             canvas = this,
                                             stroke = pending.stroke,
                                             strokeToScreenTransform = worldToScreenMatrix,
                                         )
                                     }
+                                }
+                                if (activeWetOnPage && wetController.activeLayer == InkLayer.HIGHLIGHT) {
+                                    renderer.draw(this, wetController.inProgressStroke, worldToScreenMatrix)
                                 }
                             } else {
                                 strokes.fastForEach { item ->
@@ -1244,8 +1646,8 @@ fun DrawingSurface(
                                         }
                                     }
                                 }
-                                pendingStrokes.fastForEach { pending ->
-                                    if (pending.layer == InkLayer.HIGHLIGHT) {
+                                activeOptimistic.fastForEach { pending ->
+                                    if (pending.layer == InkLayer.HIGHLIGHT && !isPendingStrokeInCommitted(pending, strokes)) {
                                         withSave {
                                             concat(worldToScreenMatrix)
                                             renderer.draw(
@@ -1254,6 +1656,12 @@ fun DrawingSurface(
                                                 strokeToScreenTransform = worldToScreenMatrix,
                                             )
                                         }
+                                    }
+                                }
+                                if (activeWetOnPage && wetController.activeLayer == InkLayer.HIGHLIGHT) {
+                                    withSave {
+                                        concat(worldToScreenMatrix)
+                                        renderer.draw(this, wetController.inProgressStroke, worldToScreenMatrix)
                                     }
                                 }
                             }
@@ -1392,8 +1800,8 @@ fun DrawingSurface(
                                     }
                                 }
                             }
-                            pendingStrokes.fastForEach { pending ->
-                                if (pending.layer == InkLayer.INK) {
+                            activeOptimistic.fastForEach { pending ->
+                                if (pending.layer == InkLayer.INK && !isPendingStrokeInCommitted(pending, strokes)) {
                                     if ((pending.lineStyle == LineStyle.DASHED || pending.lineStyle == LineStyle.DASH_DOT) &&
                                         pending.dashPolyline != null && pending.dashPolyline.size >= 2
                                     ) {
@@ -1414,6 +1822,24 @@ fun DrawingSurface(
                                             strokeToScreenTransform = worldToScreenMatrix,
                                         )
                                     }
+                                }
+                            }
+                            if (activeWetOnPage && wetController.activeLayer == InkLayer.INK) {
+                                if ((wetController.activeLineStyle == LineStyle.DASHED || wetController.activeLineStyle == LineStyle.DASH_DOT) &&
+                                    wetController.dashPoints.size >= 2
+                                ) {
+                                    drawDashedPolylineNative(
+                                        nativeCanvas = this,
+                                        pts = wetController.dashPoints,
+                                        lineStyle = wetController.activeLineStyle,
+                                        strokeWidthUnits = wetController.activeWidthUnits,
+                                        colorArgb = wetController.activeColorArgb,
+                                        dashPath = dashPath,
+                                        dashPaint = dashPaint,
+                                        cache = dashEffectCache,
+                                    )
+                                } else {
+                                    renderer.draw(this, wetController.inProgressStroke, worldToScreenMatrix)
                                 }
                             }
                         }
@@ -1454,8 +1880,8 @@ fun DrawingSurface(
                             }
                         }
                         flushForegroundImagesUpTo(Long.MAX_VALUE)
-                        pendingStrokes.fastForEach { pending ->
-                            if (pending.layer == InkLayer.INK) {
+                        activeOptimistic.fastForEach { pending ->
+                            if (pending.layer == InkLayer.INK && !isPendingStrokeInCommitted(pending, strokes)) {
                                 withSave {
                                     concat(worldToScreenMatrix)
                                     if ((pending.lineStyle == LineStyle.DASHED || pending.lineStyle == LineStyle.DASH_DOT) &&
@@ -1478,6 +1904,27 @@ fun DrawingSurface(
                                             strokeToScreenTransform = worldToScreenMatrix,
                                         )
                                     }
+                                }
+                            }
+                        }
+                        if (activeWetOnPage && wetController.activeLayer == InkLayer.INK) {
+                            withSave {
+                                concat(worldToScreenMatrix)
+                                if ((wetController.activeLineStyle == LineStyle.DASHED || wetController.activeLineStyle == LineStyle.DASH_DOT) &&
+                                    wetController.dashPoints.size >= 2
+                                ) {
+                                    drawDashedPolylineNative(
+                                        nativeCanvas = this,
+                                        pts = wetController.dashPoints,
+                                        lineStyle = wetController.activeLineStyle,
+                                        strokeWidthUnits = wetController.activeWidthUnits,
+                                        colorArgb = wetController.activeColorArgb,
+                                        dashPath = dashPath,
+                                        dashPaint = dashPaint,
+                                        cache = dashEffectCache,
+                                    )
+                                } else {
+                                    renderer.draw(this, wetController.inProgressStroke, worldToScreenMatrix)
                                 }
                             }
                         }
@@ -2002,126 +2449,9 @@ fun DrawingSurface(
             cameraState = cameraState,
         )
 
-        // Layer 6: Front-buffered Wet Ink (`InProgressStrokes` 1.0.0 stable)
-        // Kept mounted so front-buffered surface stays warm; only stylus pen/highlighter events
-        // reach it unconsumed (verified by Spike S-1 + double-defense nextBrush gate).
-        key(cacheGen) {
-            InProgressStrokes(
-                defaultBrush = if (isStylusInkingTool) currentWetBrush else null,
-                nextBrush = {
-                    if (latestIsInking && routerState.allowNextStylusBrush) {
-                        latestWetBrush
-                    } else {
-                        null
-                    }
-                },
-                pointerEventToWorldTransform = pointerToWorldMatrix,
-                textureBitmapStore = textureStore,
-                onStrokesFinished = { finished ->
-                    if (routerState.consumeSuppressFinishedWetStroke()) {
-                        return@InProgressStrokes
-                    }
-                    val layer = if (latestIsHighlighter) InkLayer.HIGHLIGHT else InkLayer.INK
-                    val rev = latestRevision
-                    val snapped = if (latestIsHighlighter) null else routerState.consumeSnappedShape()
-                    if (snapped != null) {
-                        // Hold-to-snap: discard the freehand wet stroke; commit the editable VectorShape instead.
-                        snapPreviewState.value = null
-                        val display = latestOnShapeSnapped(snapped)
-                        if (display != null) {
-                            pendingStrokes = pendingStrokes + PendingWetStroke(display, InkLayer.INK, rev)
-                        }
-                        return@InProgressStrokes
-                    }
-                    val straightEndpoints = if (latestIsHighlighter) {
-                        routerState.consumeStraightenedHighlighterEndpoints()
-                    } else {
-                        null
-                    }
-                    val finalStrokes = if (straightEndpoints != null && finished.size == 1) {
-                        val (s, e) = SketchGeometry.straightenHighlighterEndpoints(
-                            straightEndpoints.first,
-                            straightEndpoints.second,
-                        )
-                        listOf(
-                            GeometryStrokeFactory.createStraightSegmentStroke(
-                                start = s,
-                                end = e,
-                                brush = finished.first().brush,
-                            ),
-                        )
-                    } else {
-                        finished
-                    }
-                    // Resolve target page and exact page-local world transform (zero double-offset / zero wet-to-dry shift)
-                    val wetTx = inFlightWetTransforms.removeFirstOrNull() ?: latestWetTransform
-                    val vLayout = latestVerticalLayout
-                    val resolvedTarget = if (latestScrollingDirection == ScrollingDirection.VERTICAL &&
-                        vLayout != null &&
-                        vLayout.pageCount > 0 &&
-                        finalStrokes.isNotEmpty()
-                    ) {
-                        val samplePt = GeometryStrokeFactory.strokeInputPoints(finalStrokes.first()).firstOrNull()
-                        vLayout.resolveFinishedStrokeTarget(
-                            wetSamplePoint = samplePt,
-                            wetTransform = wetTx,
-                            fallbackPageId = latestPageId,
-                            panX = cameraState.panX,
-                            panY = cameraState.panY,
-                            pxPerUnit = cameraState.pxPerUnit,
-                            zoom = cameraState.zoom,
-                        )
-                    } else {
-                        null
-                    }
-                    val targetPageId = resolvedTarget?.pageId ?: latestPageId
-                    val targetTx = resolvedTarget?.targetTransform ?: activePageTransform()
-                    val reprojectedStrokes = finalStrokes.map { stroke ->
-                        GeometryStrokeFactory.reprojectStrokeBetweenTransforms(
-                            stroke = stroke,
-                            fromTransform = wetTx,
-                            toTransform = targetTx,
-                        )
-                    }
-                    // Synchronous same-frame Snapshot State handoff (ZERO flicker!)
-                    // CRITICAL: Never chain `onStrokesFinishedForPage` and `onStrokesFinished` with `?:`.
-                    // A `null` return means the stroke was intentionally discarded (e.g. Scribble-to-Erase);
-                    // falling back via `?:` would re-invoke `onStrokesFinished` after target erasure and
-                    // commit the scribble stroke as regular ink.
-                    val committedDisplayStrokes = dispatchFinishedWetStrokes(
-                        strokes = reprojectedStrokes,
-                        targetPageId = targetPageId,
-                        onStrokesFinishedForPage = latestOnFinishedForPage,
-                        onStrokesFinished = latestOnFinished,
-                    )
-                    if (committedDisplayStrokes == null) {
-                        // Explicitly clear any residual wet stroke on InProgressStrokesView so
-                        // discarded gestures (e.g. Scribble-to-Erase) never linger on the surface.
-                        cancelActiveWetStrokes(view)
-                    } else if (targetPageId == latestPageId) {
-                        val curStyle = latestActiveLineStyle
-                        val curColorArgb = latestActiveStrokeColor.toArgb()
-                        val curWidthUnits = latestActiveStrokeWidth
-                        val needsDashPath = (layer == InkLayer.INK) &&
-                            (curStyle == LineStyle.DASHED || curStyle == LineStyle.DASH_DOT)
-                        pendingStrokes = pendingStrokes + committedDisplayStrokes.map { stroke ->
-                            val pts = if (needsDashPath) GeometryStrokeFactory.strokeInputPoints(stroke) else null
-                            PendingWetStroke(
-                                stroke = stroke,
-                                layer = layer,
-                                submittedAtRevision = rev,
-                                lineStyle = if (needsDashPath) curStyle else LineStyle.SOLID,
-                                displayColorArgb = curColorArgb,
-                                strokeWidthUnits = curWidthUnits,
-                                dashPolyline = pts,
-                            )
-                        }
-                    }
-                },
-            )
-        }
-
-        // Layer 6b: Ephemeral Dual-Mode Laser Pointer Overlay (Dot & 1.5s fading Line — never persisted)
+        // Layer 6: Ephemeral Dual-Mode Laser Pointer Overlay (Dot & 1.5s fading Line — never persisted)
+        // (Dual-layer InProgressStrokes overlay has been eliminated; live wet ink now renders inside
+        // the exact same Canvas above with the exact same PageViewportTransform.)
         LaserPointerOverlay(
             state = laserPointerState,
             modifier = Modifier.fillMaxSize(),
@@ -2297,10 +2627,101 @@ fun DrawingSurface(
                                 }
                             }
                         },
-                        onStylusInkDown = {
-                            val liveTx = activePageTransform()
-                            liveTx.populateScreenToWorldComposeMatrix(pointerToWorldMatrix)
-                            inFlightWetTransforms.addLast(liveTx)
+                        onStylusInkDownAt = { pos, uptimeMs, pressure, tiltRad, orientRad ->
+                            // Hit-test exact rendered page rects on ACTION_DOWN and lock activePageId +
+                            // activeScreenToPageMatrix for the entire stroke duration.
+                            val vLayout = latestVerticalLayout
+                            val hit = if (latestScrollingDirection == ScrollingDirection.VERTICAL && vLayout != null) {
+                                vLayout.hitTestScreenPoint(
+                                    screenX = pos.x,
+                                    screenY = pos.y,
+                                    panX = cameraState.panX,
+                                    panY = cameraState.panY,
+                                    pxPerUnit = cameraState.pxPerUnit,
+                                    zoom = cameraState.zoom,
+                                )
+                            } else {
+                                null
+                            }
+                            val lockedPageId = hit?.pageId ?: latestPageId
+                            val lockedTx = hit?.pageTransform ?: activePageTransform()
+                            val layer = if (latestIsHighlighter) InkLayer.HIGHLIGHT else InkLayer.INK
+                            val lineStyle = if (layer == InkLayer.INK) latestActiveLineStyle else LineStyle.SOLID
+                            wetController.begin(
+                                pageId = lockedPageId,
+                                transform = lockedTx,
+                                brush = latestWetBrush,
+                                layer = layer,
+                                lineStyle = lineStyle,
+                                colorArgb = latestActiveStrokeColor.toArgb(),
+                                widthUnits = latestActiveStrokeWidth,
+                                screenPos = pos,
+                                uptimeMs = uptimeMs,
+                                rawPressure = pressure,
+                                rawTilt = tiltRad,
+                                rawOrientation = orientRad,
+                            )
+                        },
+                        onStylusInkMove = { change, motionEvent ->
+                            wetController.move(change, motionEvent)
+                        },
+                        onStylusInkUp = { pos, uptimeMs, pressure, tiltRad, orientRad, isCancel ->
+                            val finished = wetController.finish(
+                                screenPos = pos,
+                                uptimeMs = uptimeMs,
+                                rawPressure = pressure,
+                                rawTilt = tiltRad,
+                                rawOrientation = orientRad,
+                                isCancel = isCancel,
+                            )
+                            if (finished != null) {
+                                val rev = latestRevision
+                                val straightEndpoints = if (finished.layer == InkLayer.HIGHLIGHT) {
+                                    routerState.consumeStraightenedHighlighterEndpoints()
+                                } else {
+                                    null
+                                }
+                                val finalStroke = if (straightEndpoints != null) {
+                                    val (s, e) = SketchGeometry.straightenHighlighterEndpoints(
+                                        straightEndpoints.first,
+                                        straightEndpoints.second,
+                                    )
+                                    GeometryStrokeFactory.createStraightSegmentStroke(
+                                        start = s,
+                                        end = e,
+                                        brush = finished.stroke.brush,
+                                    )
+                                } else {
+                                    finished.stroke
+                                }
+                                val committedDisplayStrokes = dispatchFinishedWetStrokes(
+                                    strokes = listOf(finalStroke),
+                                    targetPageId = finished.pageId,
+                                    onStrokesFinishedForPage = latestOnFinishedForPage,
+                                    onStrokesFinished = latestOnFinished,
+                                )
+                                // SYNCHRONOUS optimistic commit BEFORE clearing activeWetStroke (ZERO vanishing / ZERO flicker!)
+                                if (committedDisplayStrokes != null) {
+                                    val needsDashPath = (finished.layer == InkLayer.INK) &&
+                                        (finished.lineStyle == LineStyle.DASHED || finished.lineStyle == LineStyle.DASH_DOT)
+                                    addOptimisticStrokes(
+                                        targetPageId = finished.pageId,
+                                        items = committedDisplayStrokes.map { stroke ->
+                                            val pts = if (needsDashPath) GeometryStrokeFactory.strokeInputPoints(stroke) else null
+                                            PendingWetStroke.fromStroke(
+                                                stroke = stroke,
+                                                layer = finished.layer,
+                                                submittedAtRevision = rev,
+                                                lineStyle = if (needsDashPath) finished.lineStyle else LineStyle.SOLID,
+                                                displayColorArgb = finished.displayColorArgb,
+                                                strokeWidthUnits = finished.strokeWidthUnits,
+                                                dashPolyline = pts,
+                                            )
+                                        },
+                                    )
+                                }
+                                wetController.clear()
+                            }
                         },
                         isHorizontalSwipeEnabled = {
                             latestScrollingDirection == ScrollingDirection.HORIZONTAL
@@ -2689,15 +3110,18 @@ fun DrawingSurface(
                             }
                         },
                         onCancelWetStroke = {
-                            inFlightWetTransforms.clear()
-                            cancelActiveWetStrokes(view)
+                            wetController.clear()
                         },
                         onCommitSnappedShape = { snapped ->
                             snapPreviewState.value = null
                             val rev = latestRevision
+                            val targetPageId = wetController.activePageId ?: latestPageId
                             val display = runCatching { latestOnShapeSnapped(snapped) }.getOrNull()
                             if (display != null) {
-                                pendingStrokes = pendingStrokes + PendingWetStroke(display, InkLayer.INK, rev)
+                                addOptimisticStrokes(
+                                    targetPageId = targetPageId,
+                                    items = listOf(PendingWetStroke.fromStroke(display, InkLayer.INK, rev)),
+                                )
                                 true
                             } else {
                                 false
@@ -2706,20 +3130,24 @@ fun DrawingSurface(
                         onFallbackHoldStroke = { rawWorldPoints ->
                             if (rawWorldPoints.size >= 2) {
                                 val rev = latestRevision
+                                val targetPageId = wetController.activePageId ?: latestPageId
                                 val fallbackStroke = runCatching {
                                     GeometryStrokeFactory.createPolylineStroke(rawWorldPoints, latestWetBrush)
                                 }.getOrNull()
                                 if (fallbackStroke != null) {
                                     val committed = dispatchFinishedWetStrokes(
                                         strokes = listOf(fallbackStroke),
-                                        targetPageId = latestPageId,
+                                        targetPageId = targetPageId,
                                         onStrokesFinishedForPage = latestOnFinishedForPage,
                                         onStrokesFinished = latestOnFinished,
                                     )
                                     if (committed != null) {
-                                        pendingStrokes = pendingStrokes + committed.map { s ->
-                                            PendingWetStroke(s, InkLayer.INK, rev)
-                                        }
+                                        addOptimisticStrokes(
+                                            targetPageId = targetPageId,
+                                            items = committed.map { s ->
+                                                PendingWetStroke.fromStroke(s, InkLayer.INK, rev)
+                                            },
+                                        )
                                     }
                                 }
                             }
@@ -2744,14 +3172,19 @@ fun DrawingSurface(
                                 val curWidthUnits = latestActiveStrokeWidth
                                 val needsDashPath = (curStyle == LineStyle.DASHED || curStyle == LineStyle.DASH_DOT)
                                 val pts = if (needsDashPath) GeometryStrokeFactory.strokeInputPoints(displayStroke) else null
-                                pendingStrokes = pendingStrokes + PendingWetStroke(
-                                    stroke = displayStroke,
-                                    layer = InkLayer.INK,
-                                    submittedAtRevision = rev,
-                                    lineStyle = if (needsDashPath) curStyle else LineStyle.SOLID,
-                                    displayColorArgb = curColorArgb,
-                                    strokeWidthUnits = curWidthUnits,
-                                    dashPolyline = pts,
+                                addOptimisticStrokes(
+                                    targetPageId = latestPageId,
+                                    items = listOf(
+                                        PendingWetStroke.fromStroke(
+                                            stroke = displayStroke,
+                                            layer = InkLayer.INK,
+                                            submittedAtRevision = rev,
+                                            lineStyle = if (needsDashPath) curStyle else LineStyle.SOLID,
+                                            displayColorArgb = curColorArgb,
+                                            strokeWidthUnits = curWidthUnits,
+                                            dashPolyline = pts,
+                                        ),
+                                    ),
                                 )
                             }
                         },
@@ -2882,27 +3315,6 @@ fun <T> dispatchFinishedWetStrokes(
     onStrokesFinishedForPage(strokes, targetPageId)
 } else {
     onStrokesFinished(strokes)
-}
-
-@OptIn(ExperimentalCustomShapeWorkflowApi::class)
-private fun ensureWetInkViewIdentityTransform(view: View) {
-    when (view) {
-        is InProgressShapesView<*, *, *> -> {
-            if (!view.motionEventToViewTransform.isIdentity) {
-                view.motionEventToViewTransform = AndroidMatrix()
-            }
-        }
-        is InProgressStrokesView -> {
-            if (!view.motionEventToViewTransform.isIdentity) {
-                view.motionEventToViewTransform = AndroidMatrix()
-            }
-        }
-        is ViewGroup -> {
-            for (i in 0 until view.childCount) {
-                ensureWetInkViewIdentityTransform(view.getChildAt(i))
-            }
-        }
-    }
 }
 
 @Composable
@@ -3100,25 +3512,6 @@ private fun VerticalFastScrollScrubber(
 
 private const val PDF_HIGH_DPI_TILE_SETTLE_DELAY_MS = 120L
 private const val SCRUBBER_IDLE_FADE_MS = 1500L
-
-@OptIn(ExperimentalCustomShapeWorkflowApi::class)
-private fun cancelActiveWetStrokes(view: View) {
-    when (view) {
-        is InProgressShapesView<*, *, *> -> {
-            view.cancelUnfinishedShapes()
-            view.invalidate()
-        }
-        is InProgressStrokesView -> {
-            view.cancelUnfinishedStrokes()
-            view.invalidate()
-        }
-        is ViewGroup -> {
-            for (i in 0 until view.childCount) {
-                cancelActiveWetStrokes(view.getChildAt(i))
-            }
-        }
-    }
-}
 
 private enum class ActiveExternalHandle {
     NONE,

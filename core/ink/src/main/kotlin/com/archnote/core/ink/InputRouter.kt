@@ -153,8 +153,8 @@ class InputRouterState(
             snapped
         }.getOrNull() ?: return
         snapShape = result.shape
-        suppressNextFinishedWetStroke = true
-        callbacks.onCancelWetStroke()
+        // Do NOT cancel/discard the live wet stroke here — keep it intact until
+        // onCommitSnappedShape actually inserts a replacement shape on pen lift.
         callbacks.onSnapHaptic()
         callbacks.onSnapPreview(SnapPreview(result.shape, badgeFor(result.shape), result.snapIndicators))
     }
@@ -221,21 +221,22 @@ class InputRouterState(
         }
     }
 
-    private fun endHold(callbacks: Callbacks) {
+    private fun endHold(callbacks: Callbacks): Boolean {
         val shape = snapShape
+        var shapeInserted = false
         if (shape != null) {
             callbacks.onSnapPreview(null)
             val committed = callbacks.onCommitSnappedShape(shape)
             if (committed) {
+                shapeInserted = true
+                callbacks.onCancelWetStroke()
                 callbacks.onSnapCommitHaptic()
-            } else if (holdPoints.size >= 2) {
-                // Fail-safe: HoldToShape MUST NEVER delete the original stroke if shape commit fails
-                callbacks.onFallbackHoldStroke(holdPoints.toList())
             }
         }
         snapShape = null
         holdActive = false
         holdTracker.reset()
+        return shapeInserted
     }
     // Dedicated Shapes Tool drag state
     private var shapeDrawStartWorld: Point2D? = null
@@ -450,6 +451,10 @@ class InputRouterState(
         val onStylusDownAt: (Offset) -> Unit = {},
         /** Invoked strictly on `STYLUS_INK_FALLTHROUGH` down so wet-stroke transform queues stay 1:1. */
         val onStylusInkDown: () -> Unit = {},
+        /** Direct single-canvas wet-ink input callbacks (replaces dual-layer InProgressStrokes). */
+        val onStylusInkDownAt: (position: Offset, uptimeMillis: Long, pressure: Float, tiltRadians: Float, orientationRadians: Float) -> Unit = { _, _, _, _, _ -> },
+        val onStylusInkMove: (change: PointerInputChange, motionEvent: MotionEvent?) -> Unit = { _, _ -> },
+        val onStylusInkUp: (position: Offset, uptimeMillis: Long, pressure: Float, tiltRadians: Float, orientationRadians: Float, isCancel: Boolean) -> Unit = { _, _, _, _, _, _ -> },
         val isHorizontalSwipeEnabled: () -> Boolean = { true },
         val isReadOnlyMode: () -> Boolean = { false },
         val isTwoFingerPanInEditMode: () -> Boolean = { false },
@@ -676,11 +681,21 @@ class InputRouterState(
 
             when (route) {
                 PointerRoute.STYLUS_INK_FALLTHROUGH -> {
-                    // DO NOT consume — let InProgressStrokes receive raw high-frequency stylus points!
+                    // Consume stylus ink directly in Initial pass so NO scroll/zoom/gesture detector
+                    // can ever steal or cancel an active stylus stroke!
+                    change.consume()
                     if (isNewDown) {
                         // Never allow a prior hold-to-snap cancellation flag to swallow a new stroke
                         suppressNextFinishedWetStroke = false
+                        val (tiltRad, orientRad) = extractStylusTiltAndOrientation(motionEvent, change)
                         callbacks.onStylusInkDown()
+                        callbacks.onStylusInkDownAt(
+                            change.position,
+                            change.uptimeMillis,
+                            change.pressure,
+                            tiltRad,
+                            orientRad,
+                        )
                         callbacks.onInkOrEraseDown()
                         callbacks.onStylusDown()
                         if (change.type == PointerType.Stylus) {
@@ -698,35 +713,53 @@ class InputRouterState(
                             highlighterStraightenedEndpoints = null
                             beginHold(callbacks.screenToWorld(change.position), change.position, nowMs)
                         }
-                    } else if (change.pressed && callbacks.isHighlighterTool()) {
-                        val w = callbacks.screenToWorld(change.position)
-                        val anchor = highlighterAnchorWorld
-                        val start = highlighterStartWorld
-                        if (anchor != null && start != null) {
-                            val dist = hypot((w.x - anchor.x).toDouble(), (w.y - anchor.y).toDouble())
-                            // 1.5 mm = 15 world units dwell radius (PROJECT_SPEC §7 Phase 1)
-                            if (dist > 15.0) {
-                                highlighterAnchorWorld = w
-                                highlighterAnchorTimeMs = nowMs
-                            } else if (nowMs - highlighterAnchorTimeMs >= ArchNoteMotion.HIGHLIGHTER_HOLD_MS) {
-                                val totalLen = hypot((w.x - start.x).toDouble(), (w.y - start.y).toDouble())
-                                if (totalLen >= 30.0) { // at least 3 mm
-                                    highlighterStraightenedEndpoints = start to w
+                    } else if (change.pressed) {
+                        callbacks.onStylusInkMove(change, motionEvent)
+                        if (callbacks.isHighlighterTool()) {
+                            val w = callbacks.screenToWorld(change.position)
+                            val anchor = highlighterAnchorWorld
+                            val start = highlighterStartWorld
+                            if (anchor != null && start != null) {
+                                val dist = hypot((w.x - anchor.x).toDouble(), (w.y - anchor.y).toDouble())
+                                // 1.5 mm = 15 world units dwell radius (PROJECT_SPEC §7 Phase 1)
+                                if (dist > 15.0) {
+                                    highlighterAnchorWorld = w
+                                    highlighterAnchorTimeMs = nowMs
+                                } else if (nowMs - highlighterAnchorTimeMs >= ArchNoteMotion.HIGHLIGHTER_HOLD_MS) {
+                                    val totalLen = hypot((w.x - start.x).toDouble(), (w.y - start.y).toDouble())
+                                    if (totalLen >= 30.0) { // at least 3 mm
+                                        highlighterStraightenedEndpoints = start to w
+                                    }
                                 }
                             }
-                        }
-                    }
-                    if (!isNewDown && change.pressed && !callbacks.isHighlighterTool()) {
-                        continueHold(change, nowMs, callbacks)
-                        if (snapShape != null) {
-                            change.consume()
+                        } else {
+                            continueHold(change, nowMs, callbacks)
                         }
                     }
                     if (isUp) {
-                        if (snapShape != null) {
-                            change.consume()
+                        val isCancel = isMotionEventCanceled(motionEvent)
+                        val shapeInserted = if (holdActive && !isCancel) {
+                            endHold(callbacks)
+                        } else {
+                            if (holdActive) {
+                                callbacks.onSnapPreview(null)
+                                snapShape = null
+                                holdActive = false
+                                holdTracker.reset()
+                            }
+                            false
                         }
-                        if (holdActive) endHold(callbacks)
+                        if (!shapeInserted) {
+                            val (tiltRad, orientRad) = extractStylusTiltAndOrientation(motionEvent, change)
+                            callbacks.onStylusInkUp(
+                                change.position,
+                                change.uptimeMillis,
+                                change.pressure,
+                                tiltRad,
+                                orientRad,
+                                isCancel,
+                            )
+                        }
                         activeStylusPointers.remove(change.id)
                         lastStylusUpTimeMs = nowMs
                         pointerRoutes.remove(change.id)
@@ -1356,6 +1389,16 @@ class InputRouterState(
             motionEvent.actionIndex in 0 until motionEvent.pointerCount -> motionEvent.actionIndex
             else -> 0
         }
+    }
+
+    private fun extractStylusTiltAndOrientation(motionEvent: MotionEvent?, change: PointerInputChange): Pair<Float, Float> {
+        if (motionEvent == null || motionEvent.pointerCount <= 0) {
+            return Float.NaN to Float.NaN
+        }
+        val idx = resolvePointerIndex(motionEvent, change)
+        val tilt = motionEvent.getAxisValue(MotionEvent.AXIS_TILT, idx)
+        val orient = motionEvent.getOrientation(idx)
+        return tilt to orient
     }
 
     private fun extractTouchMajorMm(motionEvent: MotionEvent?, change: PointerInputChange): Float {
